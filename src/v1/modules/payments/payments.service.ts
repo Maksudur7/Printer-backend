@@ -152,6 +152,8 @@ export class PaymentsService {
           isColor: updatedOrder.isColor,
           isDuplex: updatedOrder.isDuplex,
           orientation: updatedOrder.orientation,
+          paperSize: (updatedOrder as any).paperSize || 'A4',
+          fitMode: (updatedOrder as any).fitMode || 'fit',
           targetPrinter: selectedPrinter?.windowsName || null,
           totalAmount: updatedOrder.totalAmount,
         });

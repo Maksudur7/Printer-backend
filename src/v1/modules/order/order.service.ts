@@ -23,6 +23,8 @@ export interface CreateOrderInput {
   isColor?: string | boolean;
   isDuplex?: string | boolean;
   orientation?: string;
+  paperSize?: string;
+  fitMode?: string;
   paymentMethod?: string;
   isCash?: string | boolean;
   paymentType?: string;
@@ -178,6 +180,8 @@ export class OrderService {
         isColor: isColor,
         isDuplex: isDuplex,
         orientation: data.orientation || 'portrait',
+        paperSize: (data.paperSize || 'A4').toUpperCase(),
+        fitMode: (data.fitMode || 'fit').toLowerCase(),
         totalAmount: totalAmount,
         paymentStatus: isCashPayment
           ? PaymentStatus.COMPLETED
@@ -209,6 +213,8 @@ export class OrderService {
         isColor: order.isColor,
         isDuplex: order.isDuplex,
         orientation: order.orientation,
+        paperSize: (order as any).paperSize || 'A4',
+        fitMode: (order as any).fitMode || 'fit',
         targetPrinter: selectedPrinter?.windowsName || null,
         totalAmount: order.totalAmount,
       });

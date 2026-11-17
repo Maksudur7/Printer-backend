@@ -103,6 +103,8 @@ model Order {
   isColor   Boolean @default(false)
   isDuplex  Boolean @default(false)
   orientation String @default("portrait") // portrait ba landscape
+  paperSize   String @default("A4") // A4, LEGAL, LETTER, A3, A5, etc.
+  fitMode     String @default("fit") // "fit" (contain / no-crop) ba "fill" (cover / crop)
 
   // Money details
   totalAmount Float? // Mot koto taka bill holo

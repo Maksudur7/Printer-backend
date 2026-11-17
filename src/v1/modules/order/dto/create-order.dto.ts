@@ -41,4 +41,12 @@ export class CreateOrderDto {
   @IsString()
   @IsOptional()
   orientation?: string;
+
+  @IsString()
+  @IsOptional()
+  paperSize?: string;
+
+  @IsString()
+  @IsOptional()
+  fitMode?: string;
 }
