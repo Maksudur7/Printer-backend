@@ -57,6 +57,7 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
   ) {
     const { deviceId, name, printers } = data;
     this.kioskSockets.set(deviceId, client.id);
+    client.join(deviceId);
 
     try {
       // QR Code URL Generate koro (Frontend link)
@@ -156,6 +157,257 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
     } catch (error) {
       this.logger.error(`Failed to update order status: ${error.message}`);
     }
+  }
+
+  // ─── Photo Job Events ─────────────────────────────────────────────────────
+  @SubscribeMessage('photo_job_processed')
+  async handlePhotoJobProcessed(
+    @MessageBody()
+    data: {
+      jobId: string;
+      token?: string;
+      processedImagePath?: string;
+      sheetImagePath?: string;
+      thumbnailPath?: string;
+    },
+    @ConnectedSocket() _client: Socket,
+  ) {
+    this.logger.log(`Photo job processed: ${data.jobId} (${data.token || ''})`);
+    try {
+      const updateData: any = {
+        status: 'READY',
+      };
+      if (data.processedImagePath) updateData.processedImagePath = data.processedImagePath;
+      if (data.sheetImagePath) updateData.sheetImagePath = data.sheetImagePath;
+      if (data.thumbnailPath) updateData.thumbnailPath = data.thumbnailPath;
+
+      const job = await this.prisma.photoJob.update({
+        where: { id: data.jobId },
+        data: updateData,
+      });
+
+      this.server.emit(`photo_job:${data.jobId}:status`, { status: 'READY', job });
+      if (data.token) {
+        this.server.emit(`photo_job:token:${data.token}:status`, { status: 'READY', job });
+      }
+    } catch (error) {
+      this.logger.error(`Error updating photo_job_processed: ${error.message}`);
+    }
+  }
+
+  @SubscribeMessage('photo_job_failed')
+  async handlePhotoJobFailed(
+    @MessageBody()
+    data: { jobId: string; token?: string; error?: string },
+    @ConnectedSocket() _client: Socket,
+  ) {
+    this.logger.error(`Photo job failed: ${data.jobId} - ${data.error}`);
+    try {
+      const job = await this.prisma.photoJob.update({
+        where: { id: data.jobId },
+        data: { status: 'FAILED' },
+      });
+
+      this.server.emit(`photo_job:${data.jobId}:status`, { status: 'FAILED', error: data.error, job });
+      if (data.token) {
+        this.server.emit(`photo_job:token:${data.token}:status`, { status: 'FAILED', error: data.error, job });
+      }
+    } catch (error) {
+      this.logger.error(`Error updating photo_job_failed: ${error.message}`);
+    }
+  }
+
+  // ─── Design Studio Events ─────────────────────────────────────────────────
+  @SubscribeMessage('design_rendered')
+  async handleDesignRendered(
+    @MessageBody()
+    data: {
+      jobId: string;
+      token?: string;
+      printFilePath?: string;
+      previewImagePath?: string;
+    },
+    @ConnectedSocket() _client: Socket,
+  ) {
+    this.logger.log(`Design job rendered: ${data.jobId} (${data.token || ''})`);
+    try {
+      const updateData: any = {
+        status: 'READY',
+      };
+      if (data.printFilePath) updateData.printFilePath = data.printFilePath;
+      if (data.previewImagePath) updateData.previewImagePath = data.previewImagePath;
+
+      const job = await this.prisma.designJob.update({
+        where: { id: data.jobId },
+        data: updateData,
+      });
+
+      this.server.emit(`design_job:${data.jobId}:status`, { status: 'READY', job });
+      if (data.token) {
+        this.server.emit(`design_job:token:${data.token}:status`, { status: 'READY', job });
+      }
+    } catch (error) {
+      this.logger.error(`Error updating design_rendered: ${error.message}`);
+    }
+  }
+
+  @SubscribeMessage('design_render_failed')
+  async handleDesignRenderFailed(
+    @MessageBody()
+    data: { jobId: string; token?: string; error?: string },
+    @ConnectedSocket() _client: Socket,
+  ) {
+    this.logger.error(`Design render failed: ${data.jobId} - ${data.error}`);
+    try {
+      const job = await this.prisma.designJob.update({
+        where: { id: data.jobId },
+        data: { status: 'FAILED' },
+      });
+
+      this.server.emit(`design_job:${data.jobId}:status`, { status: 'FAILED', error: data.error, job });
+      if (data.token) {
+        this.server.emit(`design_job:token:${data.token}:status`, { status: 'FAILED', error: data.error, job });
+      }
+    } catch (error) {
+      this.logger.error(`Error updating design_render_failed: ${error.message}`);
+    }
+  }
+
+  // ─── Document Studio Events ───────────────────────────────────────────────
+  @SubscribeMessage('document_rendered')
+  async handleDocumentRendered(
+    @MessageBody()
+    data: {
+      jobId: string;
+      token?: string;
+      outputFilePath?: string;
+    },
+    @ConnectedSocket() _client: Socket,
+  ) {
+    this.logger.log(`Document job rendered: ${data.jobId} (${data.token || ''})`);
+    try {
+      const updateData: any = {
+        status: 'READY',
+      };
+      if (data.outputFilePath) updateData.outputFilePath = data.outputFilePath;
+
+      const job = await this.prisma.documentJob.update({
+        where: { id: data.jobId },
+        data: updateData,
+      });
+
+      this.server.emit(`document_job:${data.jobId}:status`, { status: 'READY', job });
+      if (data.token) {
+        this.server.emit(`document_job:token:${data.token}:status`, { status: 'READY', job });
+      }
+    } catch (error) {
+      this.logger.error(`Error updating document_rendered: ${error.message}`);
+    }
+  }
+
+  @SubscribeMessage('document_render_failed')
+  async handleDocumentRenderFailed(
+    @MessageBody()
+    data: { jobId: string; token?: string; error?: string },
+    @ConnectedSocket() _client: Socket,
+  ) {
+    this.logger.error(`Document render failed: ${data.jobId} - ${data.error}`);
+    try {
+      const job = await this.prisma.documentJob.update({
+        where: { id: data.jobId },
+        data: { status: 'FAILED' },
+      });
+
+      this.server.emit(`document_job:${data.jobId}:status`, { status: 'FAILED', error: data.error, job });
+      if (data.token) {
+        this.server.emit(`document_job:token:${data.token}:status`, { status: 'FAILED', error: data.error, job });
+      }
+    } catch (error) {
+      this.logger.error(`Error updating document_render_failed: ${error.message}`);
+    }
+  }
+
+  // ─── Print Completed Event ────────────────────────────────────────────────
+  @SubscribeMessage('print_completed')
+  async handlePrintCompleted(
+    @MessageBody()
+    data: {
+      jobId?: string;
+      orderId?: string;
+      token?: string;
+      serviceType?: string;
+      status?: string;
+    },
+    @ConnectedSocket() _client: Socket,
+  ) {
+    this.logger.log(`Print completed notification received: ${JSON.stringify(data)}`);
+    try {
+      if (data.token) {
+        const prefix = data.token.slice(0, 2).toUpperCase();
+        if (prefix === 'PH') {
+          await this.prisma.photoJob.update({
+            where: { token: data.token },
+            data: { status: 'COMPLETED' },
+          }).catch(() => null);
+        } else if (prefix === 'DS') {
+          await this.prisma.designJob.update({
+            where: { token: data.token },
+            data: { status: 'COMPLETED' },
+          }).catch(() => null);
+        } else if (prefix === 'DC') {
+          await this.prisma.documentJob.update({
+            where: { token: data.token },
+            data: { status: 'COMPLETED' },
+          }).catch(() => null);
+        }
+      }
+
+      if (data.jobId) {
+        if (data.serviceType === 'PHOTO_STUDIO') {
+          await this.prisma.photoJob.update({
+            where: { id: data.jobId },
+            data: { status: 'COMPLETED' },
+          }).catch(() => null);
+        } else if (data.serviceType === 'DESIGN_STUDIO') {
+          await this.prisma.designJob.update({
+            where: { id: data.jobId },
+            data: { status: 'COMPLETED' },
+          }).catch(() => null);
+        } else if (data.serviceType === 'DOCUMENT_SERVICE') {
+          await this.prisma.documentJob.update({
+            where: { id: data.jobId },
+            data: { status: 'COMPLETED' },
+          }).catch(() => null);
+        }
+      }
+
+      if (data.orderId) {
+        await this.prisma.order.update({
+          where: { id: data.orderId },
+          data: { printStatus: 'COMPLETED' },
+        }).catch(() => null);
+      }
+
+      this.server.emit('print:job_completed', data);
+    } catch (error) {
+      this.logger.error(`Error handling print_completed: ${error.message}`);
+    }
+  }
+
+  // ─── Emit To Kiosk Helper ─────────────────────────────────────────────────
+  emitToKiosk(deviceId: string, event: string, payload: any): boolean {
+    const socketId = this.kioskSockets.get(deviceId);
+    if (!socketId && !this.server) {
+      this.logger.warn(`Kiosk offline or socket server not ready: ${deviceId}`);
+    }
+    // Emit to room (works for any socket in room `deviceId`)
+    this.server.to(deviceId).emit(event, payload);
+    // Also emit directly to socketId if tracked
+    if (socketId) {
+      this.server.to(socketId).emit(event, payload);
+    }
+    this.logger.log(`Emitted [${event}] to Kiosk: ${deviceId}`);
+    return true;
   }
 
   // ─── Send Print Job to Kiosk ──────────────────────────────────────────────

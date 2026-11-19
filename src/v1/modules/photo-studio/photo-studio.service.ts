@@ -1,0 +1,458 @@
+import {
+  Injectable,
+  NotFoundException,
+  BadRequestException,
+  Logger,
+} from '@nestjs/common';
+import { PrismaService } from '../../shared/prisma/prisma.service';
+import { PrintGateway } from '../print-gateway/print.gateway';
+import { CustomerService } from '../customer/customer.service';
+import { generateUniqueToken } from '../../common/utils/token.util';
+import { normalizeBdPhoneNumber } from '../../common/utils/phone.util';
+import {
+  toStorageRelativePath,
+  toStorageAbsolutePath,
+} from '../../common/utils/path.util';
+import { CreatePhotoJobDto } from './dto/create-photo-job.dto';
+import { ReprintPhotoJobDto } from './dto/reprint-photo-job.dto';
+import { UpdateSettingsDto } from './dto/update-settings.dto';
+import * as path from 'path';
+import * as fs from 'fs';
+import sharp from 'sharp';
+
+@Injectable()
+export class PhotoStudioService {
+  private readonly logger = new Logger(PhotoStudioService.name);
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly printGateway: PrintGateway,
+    private readonly customerService: CustomerService,
+  ) {}
+
+  /**
+   * Helper to resolve kiosk entity and deviceId
+   */
+  private async resolveKiosk(kioskIdInput: string) {
+    const rawId = (kioskIdInput || '').trim();
+    let kiosk = await this.prisma.kiosk.findUnique({
+      where: { deviceId: rawId },
+    });
+    if (!kiosk) {
+      kiosk = await this.prisma.kiosk.findUnique({
+        where: { id: rawId },
+      });
+    }
+    if (!kiosk) {
+      throw new BadRequestException(
+        `সিস্টেমে কিওস্ক (${rawId}) নিবন্ধিত পাওয়া যায়নি`,
+      );
+    }
+    return kiosk;
+  }
+
+  /**
+   * ১. নতুন Photo Job তৈরি ও কাস্টমার ও অর্ডারের সাথে লিংক
+   */
+  async createPhotoJob(dto: CreatePhotoJobDto, file?: Express.Multer.File) {
+    if (!file) {
+      throw new BadRequestException('ছবি আপলোড করা বাধ্যতামূলক');
+    }
+
+    const kiosk = await this.resolveKiosk(dto.kioskId);
+
+    // Customer Lookup / Registration
+    let customer: any = null;
+    if (dto.phone) {
+      try {
+        customer = await this.customerService.findOrCreate(
+          dto.phone,
+          dto.name,
+        );
+        // Increment customer total jobs
+        await this.prisma.customer.update({
+          where: { id: customer.id },
+          data: { totalJobs: { increment: 1 } },
+        });
+      } catch (err) {
+        this.logger.warn(`Customer lookup/upsert failed: ${err.message}`);
+      }
+    }
+
+    // Generate Guaranteed Unique Token (e.g. PH-20261119-8K7M)
+    const token = await generateUniqueToken('PH', async (t) => {
+      const exists = await this.prisma.photoJob.findUnique({
+        where: { token: t },
+      });
+      return !!exists;
+    });
+
+    // Organize directory structure: uploads/photos/originals/YYYY/MM/DD/
+    const now = new Date();
+    const dateDir = `${now.getFullYear()}/${String(now.getMonth() + 1).padStart(2, '0')}/${String(now.getDate()).padStart(2, '0')}`;
+    const targetDir = path.resolve(process.cwd(), 'uploads', 'photos', 'originals', dateDir);
+    const thumbDir = path.resolve(process.cwd(), 'uploads', 'photos', 'thumbnails', dateDir);
+
+    fs.mkdirSync(targetDir, { recursive: true });
+    fs.mkdirSync(thumbDir, { recursive: true });
+
+    // Target file path
+    const fileExt = path.extname(file.originalname) || '.jpg';
+    const baseFilename = `${token}_orig${fileExt}`;
+    const finalOriginalFullPath = path.join(targetDir, baseFilename);
+
+    // Move file if currently at temporary multer location
+    if (file.path && file.path !== finalOriginalFullPath) {
+      try {
+        fs.renameSync(file.path, finalOriginalFullPath);
+      } catch {
+        fs.copyFileSync(file.path, finalOriginalFullPath);
+      }
+    } else if (file.buffer) {
+      fs.writeFileSync(finalOriginalFullPath, file.buffer);
+    }
+
+    // Generate thumbnail using sharp
+    const thumbFilename = `${token}_thumb.jpg`;
+    const finalThumbFullPath = path.join(thumbDir, thumbFilename);
+    let thumbnailStoredPath: string | null = null;
+
+    try {
+      await sharp(finalOriginalFullPath)
+        .resize(300, 300, { fit: 'inside', withoutEnlargement: true })
+        .jpeg({ quality: 80 })
+        .toFile(finalThumbFullPath);
+      thumbnailStoredPath = toStorageRelativePath(finalThumbFullPath);
+    } catch (sharpError) {
+      this.logger.warn(`Thumbnail generation failed: ${sharpError.message}. Using original.`);
+      thumbnailStoredPath = toStorageRelativePath(finalOriginalFullPath);
+    }
+
+    const originalImagePath = toStorageRelativePath(finalOriginalFullPath);
+
+    const copyCount = Number(dto.copyCount) || 1;
+    const unitPrice = Number(dto.unitPrice) || 20.0;
+    const totalAmount = unitPrice * copyCount;
+
+    // Create Order record for unified billing
+    const order = await this.prisma.order.create({
+      data: {
+        kioskId: kiosk.deviceId,
+        customerId: customer?.id ?? null,
+        serviceType: 'PHOTO_STUDIO',
+        filePath: originalImagePath,
+        fileName: file.originalname,
+        copyCount,
+        isColor: true,
+        paperSize: '4R',
+        totalAmount,
+        paymentStatus: 'PENDING',
+        printStatus: 'WAITING_FOR_PAYMENT',
+      },
+    });
+
+    // Create PhotoJob record
+    const photoJob = await this.prisma.photoJob.create({
+      data: {
+        token,
+        orderId: order.id,
+        customerId: customer?.id ?? null,
+        kioskId: kiosk.deviceId,
+        originalImagePath,
+        thumbnailPath: thumbnailStoredPath,
+        bgColor: dto.bgColor || '#FFFFFF',
+        bgRemoved: true,
+        suitType: dto.suitType || 'none',
+        layoutPreset: dto.layoutPreset || '4_passport',
+        govtPreset: dto.govtPreset || null,
+        brightness: Number(dto.brightness) || 0,
+        contrast: Number(dto.contrast) || 0,
+        saturation: Number(dto.saturation) || 0,
+        sharpness: Number(dto.sharpness) || 0,
+        smoothing: Number(dto.smoothing) || 0,
+        paperType: dto.paperType || 'GLOSSY',
+        copyCount,
+        unitPrice,
+        totalAmount,
+        printerName: dto.printerName || null,
+        status: 'PROCESSING',
+      },
+    });
+
+    // Notify Kiosk via WebSocket to initiate AI processing
+    this.printGateway.emitToKiosk(kiosk.deviceId, 'process_photo_job', {
+      jobId: photoJob.id,
+      token: photoJob.token,
+      orderId: order.id,
+      imagePath: originalImagePath,
+      absoluteImagePath: finalOriginalFullPath,
+      settings: {
+        bgColor: photoJob.bgColor,
+        bgRemoved: photoJob.bgRemoved,
+        suitType: photoJob.suitType,
+        brightness: photoJob.brightness,
+        contrast: photoJob.contrast,
+        saturation: photoJob.saturation,
+        sharpness: photoJob.sharpness,
+        smoothing: photoJob.smoothing,
+        layoutPreset: photoJob.layoutPreset,
+        govtPreset: photoJob.govtPreset,
+      },
+    });
+
+    return {
+      success: true,
+      jobId: photoJob.id,
+      token: photoJob.token,
+      orderId: order.id,
+      customer,
+      job: photoJob,
+    };
+  }
+
+  /**
+   * ২. টোকেন দিয়ে জব খোঁজা
+   */
+  async findByToken(token: string) {
+    const job = await this.prisma.photoJob.findUnique({
+      where: { token: token.trim().toUpperCase() },
+      include: {
+        customer: {
+          select: { id: true, phone: true, name: true, totalJobs: true },
+        },
+        order: {
+          select: { id: true, orderNumber: true, paymentStatus: true, printStatus: true },
+        },
+      },
+    });
+
+    if (!job) {
+      throw new NotFoundException(`Token ${token} পাওয়া যায়নি`);
+    }
+
+    return job;
+  }
+
+  /**
+   * ৩. জব আইডি দিয়ে খোঁজা
+   */
+  async findById(jobId: string) {
+    const job = await this.prisma.photoJob.findUnique({
+      where: { id: jobId },
+      include: {
+        customer: true,
+        order: true,
+      },
+    });
+
+    if (!job) {
+      throw new NotFoundException(`Photo Job ${jobId} পাওয়া যায়নি`);
+    }
+
+    return job;
+  }
+
+  /**
+   * ৪. AI Processing শুরু করা
+   */
+  async triggerProcessing(jobId: string) {
+    const job = await this.findById(jobId);
+    const kiosk = await this.resolveKiosk(job.kioskId);
+
+    const fullOriginalPath = toStorageAbsolutePath(job.originalImagePath);
+
+    await this.prisma.photoJob.update({
+      where: { id: jobId },
+      data: { status: 'PROCESSING' },
+    });
+
+    this.printGateway.emitToKiosk(kiosk.deviceId, 'process_photo_job', {
+      jobId: job.id,
+      token: job.token,
+      orderId: job.orderId,
+      imagePath: job.originalImagePath,
+      absoluteImagePath: fullOriginalPath,
+      settings: {
+        bgColor: job.bgColor,
+        bgRemoved: job.bgRemoved,
+        suitType: job.suitType,
+        brightness: job.brightness,
+        contrast: job.contrast,
+        saturation: job.saturation,
+        sharpness: job.sharpness,
+        smoothing: job.smoothing,
+        layoutPreset: job.layoutPreset,
+        govtPreset: job.govtPreset,
+      },
+    });
+
+    return {
+      success: true,
+      message: 'AI প্রসেসিং শুরু হয়েছে',
+      jobId: job.id,
+      status: 'PROCESSING',
+    };
+  }
+
+  /**
+   * ৫. রিপ্রিন্ট — পুরনো টোকেন দিয়ে আবার প্রিন্ট
+   */
+  async reprint(token: string, dto: ReprintPhotoJobDto) {
+    const job = await this.findByToken(token);
+    const kiosk = await this.resolveKiosk(dto.kioskId || job.kioskId);
+
+    // Identify printable file path (sheet image > processed image > original)
+    const relativePrintPath =
+      job.sheetImagePath || job.processedImagePath || job.originalImagePath;
+
+    if (!relativePrintPath) {
+      throw new BadRequestException('প্রিন্ট করার কোনো ইমেজ ফাইল পাওয়া যায়নি');
+    }
+
+    const absolutePrintPath = toStorageAbsolutePath(relativePrintPath);
+    if (!fs.existsSync(absolutePrintPath)) {
+      throw new BadRequestException(
+        'প্রিন্ট ফাইল সার্ভারে আর পাওয়া যাচ্ছে না। পুনরায় প্রসেস করতে হবে।',
+      );
+    }
+
+    const copyCount = Number(dto.copyCount) || job.copyCount || 1;
+    const paperType = dto.paperType || job.paperType;
+    const printerName = dto.printerName || job.printerName;
+    const reprintAmount = (job.unitPrice || 20) * copyCount;
+
+    // Update PhotoJob reprint metadata
+    const updatedJob = await this.prisma.photoJob.update({
+      where: { token: job.token },
+      data: {
+        reprintCount: { increment: 1 },
+        lastReprintAt: new Date(),
+        status: 'PRINTING',
+      },
+    });
+
+    // Create Audit Reprint Log
+    const reprintLog = await this.prisma.reprintLog.create({
+      data: {
+        token: job.token,
+        serviceType: 'PHOTO_STUDIO',
+        jobId: job.id,
+        kioskId: kiosk.deviceId,
+        copyCount,
+        amountPaid: reprintAmount,
+      },
+    });
+
+    // Create new Order for this reprint so billing tracks it
+    const reprintOrder = await this.prisma.order.create({
+      data: {
+        kioskId: kiosk.deviceId,
+        customerId: job.customerId,
+        serviceType: 'REPRINT',
+        filePath: relativePrintPath,
+        fileName: `Reprint-${job.token}`,
+        copyCount,
+        isColor: true,
+        paperSize: '4R',
+        totalAmount: reprintAmount,
+        paymentStatus: 'COMPLETED',
+        printStatus: 'PRINTING',
+      },
+    });
+
+    // Send print command to kiosk
+    this.printGateway.emitToKiosk(kiosk.deviceId, 'print_photo_job', {
+      jobId: job.id,
+      orderId: reprintOrder.id,
+      reprintLogId: reprintLog.id,
+      token: job.token,
+      filePath: relativePrintPath,
+      absoluteFilePath: absolutePrintPath,
+      printerName,
+      copyCount,
+      paperType,
+    });
+
+    // Also emit generic reprint_job event
+    this.printGateway.emitToKiosk(kiosk.deviceId, 'reprint_job', {
+      type: 'photo',
+      jobId: job.id,
+      orderId: reprintOrder.id,
+      token: job.token,
+      filePath: relativePrintPath,
+      absoluteFilePath: absolutePrintPath,
+      printerName,
+      copyCount,
+      paperType,
+    });
+
+    return {
+      success: true,
+      message: `${job.token} সফলভাবে রিপ্রিন্ট কিউতে পাঠানো হয়েছে`,
+      reprintCount: updatedJob.reprintCount,
+      orderId: reprintOrder.id,
+      job: updatedJob,
+    };
+  }
+
+  /**
+   * ৬. Settings Update (AI প্রসেসিং প্যারামিটার পরিবর্তন)
+   */
+  async updateSettings(jobId: string, dto: UpdateSettingsDto) {
+    const job = await this.findById(jobId);
+
+    const updatePayload: any = {};
+    if (dto.bgColor !== undefined) updatePayload.bgColor = dto.bgColor;
+    if (dto.layoutPreset !== undefined) updatePayload.layoutPreset = dto.layoutPreset;
+    if (dto.govtPreset !== undefined) updatePayload.govtPreset = dto.govtPreset;
+    if (dto.suitType !== undefined) updatePayload.suitType = dto.suitType;
+    if (dto.brightness !== undefined) updatePayload.brightness = Number(dto.brightness);
+    if (dto.contrast !== undefined) updatePayload.contrast = Number(dto.contrast);
+    if (dto.saturation !== undefined) updatePayload.saturation = Number(dto.saturation);
+    if (dto.sharpness !== undefined) updatePayload.sharpness = Number(dto.sharpness);
+    if (dto.smoothing !== undefined) updatePayload.smoothing = Number(dto.smoothing);
+    if (dto.copyCount !== undefined) updatePayload.copyCount = Number(dto.copyCount);
+    if (dto.paperType !== undefined) updatePayload.paperType = dto.paperType;
+    if (dto.printerName !== undefined) updatePayload.printerName = dto.printerName;
+
+    if (dto.triggerProcess !== false) {
+      updatePayload.status = 'PROCESSING';
+    }
+
+    const updated = await this.prisma.photoJob.update({
+      where: { id: jobId },
+      data: updatePayload,
+    });
+
+    if (dto.triggerProcess !== false) {
+      const kiosk = await this.resolveKiosk(updated.kioskId);
+      const fullOriginalPath = toStorageAbsolutePath(updated.originalImagePath);
+
+      this.printGateway.emitToKiosk(kiosk.deviceId, 'process_photo_job', {
+        jobId: updated.id,
+        token: updated.token,
+        orderId: updated.orderId,
+        imagePath: updated.originalImagePath,
+        absoluteImagePath: fullOriginalPath,
+        settings: {
+          bgColor: updated.bgColor,
+          bgRemoved: updated.bgRemoved,
+          suitType: updated.suitType,
+          brightness: updated.brightness,
+          contrast: updated.contrast,
+          saturation: updated.saturation,
+          sharpness: updated.sharpness,
+          smoothing: updated.smoothing,
+          layoutPreset: updated.layoutPreset,
+          govtPreset: updated.govtPreset,
+        },
+      });
+    }
+
+    return {
+      success: true,
+      message: 'সেটিংস সফলভাবে আপডেট করা হয়েছে',
+      job: updated,
+    };
+  }
+}
