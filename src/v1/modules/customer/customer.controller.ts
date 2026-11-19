@@ -46,6 +46,11 @@ export class CustomerController {
     );
   }
 
+  @Get(':id/export')
+  async exportData(@Param('id') id: string) {
+    return this.customerService.exportCustomerData(id);
+  }
+
   @Get(':id')
   async findById(@Param('id') id: string) {
     return this.customerService.findById(id);

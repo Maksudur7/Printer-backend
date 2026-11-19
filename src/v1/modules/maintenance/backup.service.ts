@@ -1,0 +1,519 @@
+import { Injectable, Logger, NotFoundException, BadRequestException } from '@nestjs/common';
+import { Cron } from '@nestjs/schedule';
+import { PrismaService } from '../../shared/prisma/prisma.service';
+import { spawn } from 'child_process';
+import * as fs from 'fs';
+import * as path from 'path';
+import * as zlib from 'zlib';
+import { pipeline } from 'stream/promises';
+
+export interface BackupStatItem {
+  filename: string;
+  sizeMb: string;
+  sizeBytes: number;
+  createdAt: Date;
+  type: 'pg_dump' | 'snapshot';
+}
+
+@Injectable()
+export class BackupService {
+  private readonly logger = new Logger(BackupService.name);
+  private readonly BACKUP_DIR: string;
+  private readonly UPLOAD_DIR: string;
+
+  constructor(private readonly prisma: PrismaService) {
+    this.BACKUP_DIR = process.env.BACKUP_DIR || path.resolve(process.cwd(), 'backups');
+    if (!fs.existsSync(this.BACKUP_DIR)) {
+      fs.mkdirSync(this.BACKUP_DIR, { recursive: true });
+    }
+
+    // Resolve upload directory flexibly across cwd and parent cwd
+    const localUploads = path.resolve(process.cwd(), 'uploads');
+    const parentUploads = path.resolve(process.cwd(), '..', 'uploads');
+    if (fs.existsSync(localUploads)) {
+      this.UPLOAD_DIR = localUploads;
+    } else if (fs.existsSync(parentUploads)) {
+      this.UPLOAD_DIR = parentUploads;
+    } else {
+      this.UPLOAD_DIR = localUploads;
+      fs.mkdirSync(this.UPLOAD_DIR, { recursive: true });
+    }
+
+    this.logger.log(`💾 BackupService initialized.`);
+    this.logger.log(`📁 Backup storage directory: ${this.BACKUP_DIR}`);
+    this.logger.log(`📁 Upload storage directory: ${this.UPLOAD_DIR}`);
+  }
+
+  // ─── রাত ২টায় DB Dump Cron ──────────────────────────────────
+  @Cron('0 2 * * *')
+  async runNightlyBackup(): Promise<string> {
+    this.logger.log('🔄 [CRON 02:00] Nightly database backup starting...');
+    try {
+      const dumpPath = await this.dumpDatabase();
+      await this.cleanOldBackups(30); // Keep last 30 backups
+      this.logger.log(`✅ Nightly DB backup completed successfully: ${dumpPath}`);
+      return dumpPath;
+    } catch (err: any) {
+      this.logger.error(`❌ Nightly DB backup failed: ${err.message}`, err.stack);
+      throw err;
+    }
+  }
+
+  // ─── প্রতি রাত ৩টায় পুরনো ফাইল ও রিটেনশন পলিসি মুছা ─────────────────
+  @Cron('0 3 * * *')
+  async runFileCleanup(): Promise<{
+    deletedFiles: Record<string, number>;
+    totalDeletedFiles: number;
+    updatedRecords: { photos: number; designs: number; documents: number };
+  }> {
+    this.logger.log('🧹 [CRON 03:00] File retention cleanup starting...');
+    const now = new Date();
+    const deletedFiles: Record<string, number> = {};
+
+    // 1. ৭ দিনের বেশি পুরনো original photos (Privacy GDPR-like)
+    deletedFiles['photos/originals'] = await this._deleteOldFiles('photos/originals', 7, now);
+
+    // 2. ৩০ দিনের বেশি পুরনো processed photos + sheets (Reprint window expired)
+    deletedFiles['photos/processed'] = await this._deleteOldFiles('photos/processed', 30, now);
+    deletedFiles['photos/sheets'] = await this._deleteOldFiles('photos/sheets', 30, now);
+
+    // 3. ৯০ দিনের বেশি পুরনো design + document files
+    deletedFiles['designs/print'] = await this._deleteOldFiles('designs/print', 90, now);
+    deletedFiles['designs/print-files'] = await this._deleteOldFiles('designs/print-files', 90, now);
+    deletedFiles['designs/previews'] = await this._deleteOldFiles('designs/previews', 90, now);
+    deletedFiles['documents'] = await this._deleteOldFiles('documents', 90, now);
+    deletedFiles['documents/output-pdfs'] = await this._deleteOldFiles('documents/output-pdfs', 90, now);
+
+    // 4. DB-তে path null করে দেওয়া (records অক্ষত থাকে analytics-এর জন্য, শুধু file paths null হয়)
+    const updatedRecords = await this._nullifyExpiredPaths(now);
+
+    const totalDeletedFiles = Object.values(deletedFiles).reduce((sum, n) => sum + n, 0);
+
+    this.logger.log(
+      `✅ File retention cleanup completed: ${totalDeletedFiles} files deleted across directories. ` +
+      `Updated DB paths: ${updatedRecords.photos} photos, ${updatedRecords.designs} designs, ${updatedRecords.documents} documents.`,
+    );
+
+    return {
+      deletedFiles,
+      totalDeletedFiles,
+      updatedRecords,
+    };
+  }
+
+  // ─── Database Dump (pg_dump with Fallback Snapshot) ──────────────────
+  async dumpDatabase(): Promise<string> {
+    const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const dbUrl = process.env.DATABASE_URL?.trim();
+
+    if (!dbUrl) {
+      throw new Error('DATABASE_URL environment variable is not set');
+    }
+
+    // Try pg_dump first
+    try {
+      const filename = `db_backup_${timestamp}.sql.gz`;
+      const outputPath = path.join(this.BACKUP_DIR, filename);
+      await this._dumpWithPgDump(dbUrl, outputPath);
+      this.logger.log(`✅ pg_dump backup generated: ${outputPath}`);
+      return outputPath;
+    } catch (pgError: any) {
+      this.logger.warn(
+        `⚠️ pg_dump command not available or failed (${pgError.message}). Falling back to Prisma database snapshot...`,
+      );
+      const filename = `db_backup_${timestamp}.json.gz`;
+      const outputPath = path.join(this.BACKUP_DIR, filename);
+      await this._dumpWithPrismaSnapshot(outputPath);
+      this.logger.log(`✅ Prisma snapshot backup generated: ${outputPath}`);
+      return outputPath;
+    }
+  }
+
+  private async _dumpWithPgDump(dbUrl: string, outputPath: string): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const pgDumpProcess = spawn('pg_dump', [dbUrl], {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        shell: true,
+      });
+
+      const gzipStream = zlib.createGzip({ level: 9 });
+      const fileWriteStream = fs.createWriteStream(outputPath);
+
+      let stderrOutput = '';
+      pgDumpProcess.stderr.on('data', (chunk) => {
+        stderrOutput += chunk.toString();
+      });
+
+      pgDumpProcess.on('error', (err) => {
+        if (fs.existsSync(outputPath)) {
+          try { fs.unlinkSync(outputPath); } catch (_) {}
+        }
+        reject(err);
+      });
+
+      pgDumpProcess.stdout.pipe(gzipStream).pipe(fileWriteStream);
+
+      fileWriteStream.on('finish', () => {
+        resolve();
+      });
+
+      fileWriteStream.on('error', (err) => {
+        if (fs.existsSync(outputPath)) {
+          try { fs.unlinkSync(outputPath); } catch (_) {}
+        }
+        reject(err);
+      });
+
+      pgDumpProcess.on('close', (code) => {
+        if (code !== 0) {
+          if (fs.existsSync(outputPath)) {
+            try { fs.unlinkSync(outputPath); } catch (_) {}
+          }
+          reject(new Error(`pg_dump exited with code ${code}: ${stderrOutput}`));
+        }
+      });
+    });
+  }
+
+  private async _dumpWithPrismaSnapshot(outputPath: string): Promise<void> {
+    const [
+      configs,
+      kiosks,
+      printers,
+      users,
+      customers,
+      orders,
+      payments,
+      photoJobs,
+      designJobs,
+      documentJobs,
+      reprintLogs,
+    ] = await Promise.all([
+      this.prisma.config.findMany(),
+      this.prisma.kiosk.findMany(),
+      this.prisma.printer.findMany(),
+      this.prisma.user.findMany(),
+      this.prisma.customer.findMany(),
+      this.prisma.order.findMany(),
+      this.prisma.payment.findMany(),
+      this.prisma.photoJob.findMany(),
+      this.prisma.designJob.findMany(),
+      this.prisma.documentJob.findMany(),
+      this.prisma.reprintLog.findMany(),
+    ]);
+
+    const snapshot = {
+      meta: {
+        exportedAt: new Date().toISOString(),
+        version: '1.0',
+        counts: {
+          configs: configs.length,
+          kiosks: kiosks.length,
+          printers: printers.length,
+          users: users.length,
+          customers: customers.length,
+          orders: orders.length,
+          payments: payments.length,
+          photoJobs: photoJobs.length,
+          designJobs: designJobs.length,
+          documentJobs: documentJobs.length,
+          reprintLogs: reprintLogs.length,
+        },
+      },
+      data: {
+        configs,
+        kiosks,
+        printers,
+        users,
+        customers,
+        orders,
+        payments,
+        photoJobs,
+        designJobs,
+        documentJobs,
+        reprintLogs,
+      },
+    };
+
+    const jsonString = JSON.stringify(snapshot);
+    const compressedBuffer = zlib.gzipSync(Buffer.from(jsonString, 'utf-8'), { level: 9 });
+    fs.writeFileSync(outputPath, compressedBuffer);
+  }
+
+  // ─── Backup Stats (Admin Dashboard) ──────────────────────────
+  async getBackupStats(): Promise<{
+    count: number;
+    latest: BackupStatItem | null;
+    files: BackupStatItem[];
+  }> {
+    if (!fs.existsSync(this.BACKUP_DIR)) {
+      return { count: 0, latest: null, files: [] };
+    }
+
+    const files = fs
+      .readdirSync(this.BACKUP_DIR)
+      .filter((f) => f.endsWith('.sql.gz') || f.endsWith('.json.gz'))
+      .map((f): BackupStatItem => {
+        const full = path.join(this.BACKUP_DIR, f);
+        const stat = fs.statSync(full);
+        return {
+          filename: f,
+          sizeMb: (stat.size / (1024 * 1024)).toFixed(2),
+          sizeBytes: stat.size,
+          createdAt: stat.mtime,
+          type: f.endsWith('.sql.gz') ? 'pg_dump' : 'snapshot',
+        };
+      })
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+
+    return {
+      count: files.length,
+      latest: files[0] || null,
+      files,
+    };
+  }
+
+  // ─── Restore (Admin Triggered) ───────────────────────────────
+  async restoreFromBackup(filename: string): Promise<{ success: boolean; message: string }> {
+    const safeFilename = path.basename(filename);
+    const backupPath = path.join(this.BACKUP_DIR, safeFilename);
+
+    if (!fs.existsSync(backupPath)) {
+      throw new NotFoundException(`Backup file not found: ${safeFilename}`);
+    }
+
+    if (safeFilename.endsWith('.sql.gz')) {
+      return this._restorePgDump(backupPath, safeFilename);
+    } else if (safeFilename.endsWith('.json.gz')) {
+      return this._restorePrismaSnapshot(backupPath, safeFilename);
+    } else {
+      throw new BadRequestException('Unsupported backup format. Must be .sql.gz or .json.gz');
+    }
+  }
+
+  private async _restorePgDump(backupPath: string, filename: string): Promise<{ success: boolean; message: string }> {
+    const dbUrl = process.env.DATABASE_URL?.trim();
+    if (!dbUrl) {
+      throw new Error('DATABASE_URL environment variable is not set');
+    }
+
+    return new Promise((resolve, reject) => {
+      const readStream = fs.createReadStream(backupPath);
+      const gunzipStream = zlib.createGunzip();
+
+      const psqlProcess = spawn('psql', [dbUrl], {
+        stdio: ['pipe', 'pipe', 'pipe'],
+        shell: true,
+      });
+
+      let stderrOutput = '';
+      psqlProcess.stderr.on('data', (c) => (stderrOutput += c.toString()));
+
+      readStream.pipe(gunzipStream).pipe(psqlProcess.stdin);
+
+      psqlProcess.on('close', (code) => {
+        if (code === 0) {
+          this.logger.log(`✅ Successfully restored database from: ${filename}`);
+          resolve({ success: true, message: `Database restored from ${filename}` });
+        } else {
+          this.logger.error(`❌ psql restore failed with code ${code}: ${stderrOutput}`);
+          reject(new Error(`psql restore failed (code ${code}): ${stderrOutput}`));
+        }
+      });
+
+      psqlProcess.on('error', (err) => {
+        this.logger.error(`❌ psql process spawn failed: ${err.message}`);
+        reject(new Error(`psql execution failed: ${err.message}. Ensure psql is installed.`));
+      });
+    });
+  }
+
+  private async _restorePrismaSnapshot(backupPath: string, filename: string): Promise<{ success: boolean; message: string }> {
+    const buffer = fs.readFileSync(backupPath);
+    const uncompressed = zlib.gunzipSync(buffer).toString('utf-8');
+    const snapshot = JSON.parse(uncompressed);
+
+    const { data } = snapshot;
+    if (!data) {
+      throw new BadRequestException('Invalid snapshot structure: missing data payload');
+    }
+
+    // Restore sequentially inside a transaction
+    await this.prisma.$transaction(async (tx) => {
+      if (Array.isArray(data.configs) && data.configs.length) {
+        for (const item of data.configs) {
+          await tx.config.upsert({
+            where: { id: item.id },
+            update: item,
+            create: item,
+          });
+        }
+      }
+
+      if (Array.isArray(data.kiosks) && data.kiosks.length) {
+        for (const item of data.kiosks) {
+          const { printers, orders, photoJobs, designJobs, documentJobs, reprintLogs, ...rest } = item;
+          await tx.kiosk.upsert({
+            where: { deviceId: item.deviceId },
+            update: rest,
+            create: rest,
+          });
+        }
+      }
+
+      if (Array.isArray(data.customers) && data.customers.length) {
+        for (const item of data.customers) {
+          const { orders, photoJobs, designJobs, documentJobs, ...rest } = item;
+          await tx.customer.upsert({
+            where: { phone: item.phone },
+            update: rest,
+            create: rest,
+          });
+        }
+      }
+
+      if (Array.isArray(data.users) && data.users.length) {
+        for (const item of data.users) {
+          await tx.user.upsert({
+            where: { email: item.email },
+            update: item,
+            create: item,
+          });
+        }
+      }
+    });
+
+    this.logger.log(`✅ Snapshot database restore completed successfully from: ${filename}`);
+    return {
+      success: true,
+      message: `Database snapshot restored successfully from ${filename}`,
+    };
+  }
+
+  // ─── File Path Resolver for Admin Download ────────────────────
+  getBackupFilePath(filename: string): string {
+    const safeFilename = path.basename(filename);
+    const fullPath = path.join(this.BACKUP_DIR, safeFilename);
+    if (!fs.existsSync(fullPath)) {
+      throw new NotFoundException(`Backup file not found: ${safeFilename}`);
+    }
+    return fullPath;
+  }
+
+  // ─── Clean Old Backups (Keeps latest keepCount) ───────────────
+  async cleanOldBackups(keepCount: number = 30): Promise<number> {
+    if (!fs.existsSync(this.BACKUP_DIR)) return 0;
+
+    const files = fs
+      .readdirSync(this.BACKUP_DIR)
+      .filter((f) => f.endsWith('.sql.gz') || f.endsWith('.json.gz'))
+      .map((f) => ({
+        name: f,
+        fullPath: path.join(this.BACKUP_DIR, f),
+        mtime: fs.statSync(path.join(this.BACKUP_DIR, f)).mtime,
+      }))
+      .sort((a, b) => b.mtime.getTime() - a.mtime.getTime());
+
+    let deletedCount = 0;
+    const toDelete = files.slice(keepCount);
+
+    for (const item of toDelete) {
+      try {
+        fs.unlinkSync(item.fullPath);
+        deletedCount++;
+        this.logger.log(`🗑️ Old backup deleted: ${item.name}`);
+      } catch (err: any) {
+        this.logger.warn(`Failed to delete old backup file ${item.name}: ${err.message}`);
+      }
+    }
+
+    return deletedCount;
+  }
+
+  // ─── Helpers: File Walker & DB Nullifier ──────────────────────
+  private async _deleteOldFiles(subDir: string, days: number, now: Date): Promise<number> {
+    const dir = path.join(this.UPLOAD_DIR, subDir);
+    if (!fs.existsSync(dir)) return 0;
+
+    const cutoff = new Date(now.getTime() - days * 24 * 60 * 60 * 1000);
+    let deleted = 0;
+
+    this._walkDir(dir, (filePath) => {
+      try {
+        const stat = fs.statSync(filePath);
+        if (stat.mtime < cutoff) {
+          fs.unlinkSync(filePath);
+          deleted++;
+        }
+      } catch (err: any) {
+        this.logger.warn(`Could not delete file ${filePath}: ${err.message}`);
+      }
+    });
+
+    if (deleted > 0) {
+      this.logger.log(`🗑️ ${subDir}: ${deleted} expired files deleted (retention: ${days} days)`);
+    }
+    return deleted;
+  }
+
+  private async _nullifyExpiredPaths(now: Date): Promise<{ photos: number; designs: number; documents: number }> {
+    const thirtyDaysAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
+    const ninetyDaysAgo = new Date(now.getTime() - 90 * 24 * 60 * 60 * 1000);
+
+    // 1. Photo jobs older than 30 days: nullify processed & sheet paths, KEEP thumbnailPath for history preview!
+    const photoResult = await this.prisma.photoJob.updateMany({
+      where: {
+        createdAt: { lt: thirtyDaysAgo },
+        OR: [
+          { processedImagePath: { not: null } },
+          { sheetImagePath: { not: null } },
+        ],
+      },
+      data: {
+        processedImagePath: null,
+        sheetImagePath: null,
+      },
+    });
+
+    // 2. Design jobs older than 90 days: nullify high-res printFilePath, keep previewImagePath for gallery
+    const designResult = await this.prisma.designJob.updateMany({
+      where: {
+        createdAt: { lt: ninetyDaysAgo },
+        printFilePath: { not: null },
+      },
+      data: {
+        printFilePath: null,
+      },
+    });
+
+    // 3. Document jobs older than 90 days: nullify outputFilePath
+    const docResult = await this.prisma.documentJob.updateMany({
+      where: {
+        createdAt: { lt: ninetyDaysAgo },
+        outputFilePath: { not: null },
+      },
+      data: {
+        outputFilePath: null,
+      },
+    });
+
+    return {
+      photos: photoResult.count,
+      designs: designResult.count,
+      documents: docResult.count,
+    };
+  }
+
+  private _walkDir(dir: string, callback: (path: string) => void) {
+    if (!fs.existsSync(dir)) return;
+    const entries = fs.readdirSync(dir, { withFileTypes: true });
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        this._walkDir(full, callback);
+      } else {
+        callback(full);
+      }
+    }
+  }
+}

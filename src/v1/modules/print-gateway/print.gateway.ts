@@ -394,6 +394,157 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
     }
   }
 
+  // ─── Offline Sync: Kiosk sends unsynced offline jobs upon reconnect ─────────
+  @SubscribeMessage('sync_job')
+  async handleSyncJob(
+    @MessageBody()
+    data: {
+      id: string;
+      token: string;
+      type: string;
+      customer_phone?: string;
+      customer_name?: string;
+      data?: any;
+      file_paths?: any;
+      status?: string;
+      created_at?: string;
+      deviceId?: string;
+    },
+    @ConnectedSocket() client: Socket,
+  ) {
+    this.logger.log(`📥 Received sync_job from kiosk: [${data.token}] (${data.type})`);
+    try {
+      let customerId: string | undefined = undefined;
+      if (data.customer_phone) {
+        const phone = data.customer_phone.trim();
+        const customer = await this.prisma.customer.upsert({
+          where: { phone },
+          update: {
+            name: data.customer_name || undefined,
+            lastVisitAt: new Date(),
+          },
+          create: {
+            phone,
+            name: data.customer_name || null,
+            lastVisitAt: new Date(),
+          },
+        });
+        customerId = customer.id;
+      }
+
+      // Upsert based on service type
+      const jobData = data.data || {};
+      const filePaths = data.file_paths || {};
+      const kioskDeviceId =
+        data.deviceId ||
+        Array.from(this.kioskSockets.entries()).find(([_, sId]) => sId === client.id)?.[0] ||
+        'default-kiosk';
+
+      // Ensure Kiosk exists
+      await this.prisma.kiosk.upsert({
+        where: { deviceId: kioskDeviceId },
+        update: { lastHeartbeat: new Date() },
+        create: {
+          deviceId: kioskDeviceId,
+          name: `Kiosk ${kioskDeviceId}`,
+          status: 'ONLINE',
+        },
+      });
+
+      if (data.type === 'photo' || data.token?.startsWith('PH-')) {
+        await this.prisma.photoJob.upsert({
+          where: { token: data.token },
+          update: {
+            status: (data.status as any) || 'COMPLETED',
+            processedImagePath: filePaths.processed || filePaths.processedImagePath || undefined,
+            sheetImagePath: filePaths.sheet || filePaths.sheetImagePath || undefined,
+            thumbnailPath: filePaths.thumb || filePaths.thumbnailPath || undefined,
+          },
+          create: {
+            token: data.token,
+            kioskId: kioskDeviceId,
+            customerId,
+            originalImagePath:
+              filePaths.original || filePaths.originalImagePath || 'photos/originals/offline_uploaded.jpg',
+            processedImagePath: filePaths.processed || filePaths.processedImagePath || null,
+            sheetImagePath: filePaths.sheet || filePaths.sheetImagePath || null,
+            thumbnailPath: filePaths.thumb || filePaths.thumbnailPath || null,
+            layoutPreset: jobData.layoutPreset || '4_passport',
+            paperType: jobData.paperType || 'GLOSSY',
+            copyCount: jobData.copyCount || 1,
+            unitPrice: jobData.unitPrice || 20,
+            totalAmount: jobData.totalAmount || 20,
+            status: (data.status as any) || 'COMPLETED',
+            createdAt: data.created_at ? new Date(data.created_at) : new Date(),
+          },
+        });
+      } else if (data.type === 'design' || data.token?.startsWith('DS-')) {
+        await this.prisma.designJob.upsert({
+          where: { token: data.token },
+          update: {
+            status: (data.status as any) || 'COMPLETED',
+            printFilePath: filePaths.print || filePaths.printFilePath || undefined,
+            previewImagePath: filePaths.preview || filePaths.previewImagePath || undefined,
+          },
+          create: {
+            token: data.token,
+            kioskId: kioskDeviceId,
+            customerId,
+            templateId: jobData.templateId || 'offline-template',
+            templateName: jobData.templateName || 'Offline Graphic Design',
+            serviceType: jobData.serviceType || 'VISITING_CARD',
+            designData: jobData.designData || {},
+            printFilePath: filePaths.print || filePaths.printFilePath || null,
+            previewImagePath: filePaths.preview || filePaths.previewImagePath || null,
+            paperSize: jobData.paperSize || 'A4',
+            copyCount: jobData.copyCount || 1,
+            unitPrice: jobData.unitPrice || 50,
+            totalAmount: jobData.totalAmount || 50,
+            status: (data.status as any) || 'COMPLETED',
+            createdAt: data.created_at ? new Date(data.created_at) : new Date(),
+          },
+        });
+      } else if (data.type === 'document' || data.token?.startsWith('DC-')) {
+        await this.prisma.documentJob.upsert({
+          where: { token: data.token },
+          update: {
+            status: (data.status as any) || 'COMPLETED',
+            outputFilePath: filePaths.output || filePaths.outputFilePath || undefined,
+          },
+          create: {
+            token: data.token,
+            kioskId: kioskDeviceId,
+            customerId,
+            docType: jobData.docType || 'CV_RESUME',
+            docData: jobData.docData || {},
+            outputFilePath: filePaths.output || filePaths.outputFilePath || null,
+            pageCount: jobData.pageCount || 1,
+            copyCount: jobData.copyCount || 1,
+            totalAmount: jobData.totalAmount || 10,
+            status: (data.status as any) || 'COMPLETED',
+            createdAt: data.created_at ? new Date(data.created_at) : new Date(),
+          },
+        });
+      }
+
+      // Send ACK back so client can mark synced = 1
+      client.emit('sync_job_ack', {
+        token: data.token,
+        id: data.id,
+        success: true,
+      });
+      this.logger.log(`✅ sync_job processed and ACK emitted: [${data.token}]`);
+    } catch (err: any) {
+      this.logger.error(`❌ Failed processing sync_job [${data.token}]: ${err.message}`);
+      client.emit('sync_job_ack', {
+        token: data.token,
+        id: data.id,
+        success: false,
+        error: err.message,
+      });
+    }
+  }
+
   // ─── Emit To Kiosk Helper ─────────────────────────────────────────────────
   emitToKiosk(deviceId: string, event: string, payload: any): boolean {
     const socketId = this.kioskSockets.get(deviceId);

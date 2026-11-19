@@ -27,6 +27,7 @@
     "@nestjs/mapped-types": "*",
     "@nestjs/platform-express": "^11.0.1",
     "@nestjs/platform-socket.io": "^11.1.21",
+    "@nestjs/schedule": "^12.0.4",
     "@nestjs/websockets": "^11.1.21",
     "@prisma/adapter-better-sqlite3": "^7.4.1",
     "@prisma/adapter-neon": "^7.4.1",

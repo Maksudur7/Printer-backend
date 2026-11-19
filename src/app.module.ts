@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { ScheduleModule } from '@nestjs/schedule';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { KioskModule } from './v1/modules/kiosk/kiosk.module';
@@ -12,9 +13,11 @@ import { PhotoStudioModule } from './v1/modules/photo-studio/photo-studio.module
 import { DesignStudioModule } from './v1/modules/design-studio/design-studio.module';
 import { DocumentStudioModule } from './v1/modules/document-studio/document-studio.module';
 import { JobSearchModule } from './v1/modules/job-search/job-search.module';
+import { MaintenanceModule } from './v1/modules/maintenance/maintenance.module';
 
 @Module({
   imports: [
+    ScheduleModule.forRoot(),
     KioskModule,
     OrderModule,
     AuthModule,
@@ -26,6 +29,7 @@ import { JobSearchModule } from './v1/modules/job-search/job-search.module';
     DesignStudioModule, // Graphic Design Studio
     DocumentStudioModule, // Document Studio & WeasyPrint
     JobSearchModule,    // Unified Job Search & Reprint
+    MaintenanceModule,  // Automated Backup, Retention & Recovery
   ],
   controllers: [AppController],
   providers: [AppService],

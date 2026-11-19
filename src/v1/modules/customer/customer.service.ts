@@ -286,4 +286,104 @@ export class CustomerService {
     }
     return true;
   }
+
+  /**
+   * GDPR-like customer full data export
+   */
+  async exportCustomerData(id: string) {
+    const customer = await this.prisma.customer.findUnique({
+      where: { id },
+      include: {
+        photoJobs: {
+          orderBy: { createdAt: 'desc' },
+        },
+        designJobs: {
+          orderBy: { createdAt: 'desc' },
+        },
+        documentJobs: {
+          orderBy: { createdAt: 'desc' },
+        },
+        orders: {
+          orderBy: { createdAt: 'desc' },
+          include: { payments: true },
+        },
+      },
+    });
+
+    if (!customer) {
+      throw new NotFoundException(`Customer ID ${id} পাওয়া যায়নি`);
+    }
+
+    return {
+      exportedAt: new Date().toISOString(),
+      compliance: 'Personal Data Protection & Privacy Export (GDPR-like)',
+      customer: {
+        id: customer.id,
+        phone: customer.phone,
+        name: customer.name,
+        email: customer.email,
+        totalJobs: customer.totalJobs,
+        totalSpent: customer.totalSpent,
+        lastVisitAt: customer.lastVisitAt,
+        createdAt: customer.createdAt,
+      },
+      summary: {
+        totalPhotoJobs: customer.photoJobs.length,
+        totalDesignJobs: customer.designJobs.length,
+        totalDocumentJobs: customer.documentJobs.length,
+        totalOrders: customer.orders.length,
+      },
+      jobs: {
+        photoJobs: customer.photoJobs.map((j) => ({
+          token: j.token,
+          layoutPreset: j.layoutPreset,
+          paperType: j.paperType,
+          copyCount: j.copyCount,
+          totalAmount: j.totalAmount,
+          status: j.status,
+          createdAt: j.createdAt,
+          reprintCount: j.reprintCount,
+          hasProcessedImage: !!j.processedImagePath,
+          hasThumbnail: !!j.thumbnailPath,
+        })),
+        designJobs: customer.designJobs.map((j) => ({
+          token: j.token,
+          templateName: j.templateName,
+          serviceType: j.serviceType,
+          copyCount: j.copyCount,
+          totalAmount: j.totalAmount,
+          status: j.status,
+          createdAt: j.createdAt,
+          reprintCount: j.reprintCount,
+          hasPrintFile: !!j.printFilePath,
+        })),
+        documentJobs: customer.documentJobs.map((j) => ({
+          token: j.token,
+          docType: j.docType,
+          copyCount: j.copyCount,
+          totalAmount: j.totalAmount,
+          status: j.status,
+          createdAt: j.createdAt,
+          reprintCount: j.reprintCount,
+          hasOutputFile: !!j.outputFilePath,
+        })),
+      },
+      orders: customer.orders.map((o) => ({
+        id: o.id,
+        orderNumber: o.orderNumber,
+        serviceType: o.serviceType,
+        totalAmount: o.totalAmount,
+        paidAmount: o.paidAmount,
+        paymentStatus: o.paymentStatus,
+        printStatus: o.printStatus,
+        createdAt: o.createdAt,
+        payments: o.payments.map((p) => ({
+          amount: p.amount,
+          method: p.method,
+          transactionId: p.transactionId,
+          createdAt: p.createdAt,
+        })),
+      })),
+    };
+  }
 }
