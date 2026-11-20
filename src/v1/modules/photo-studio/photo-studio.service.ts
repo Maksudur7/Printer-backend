@@ -19,6 +19,8 @@ import { UpdateSettingsDto } from './dto/update-settings.dto';
 import * as path from 'path';
 import * as fs from 'fs';
 import sharp from 'sharp';
+import { generatePrintSheet, saveSheetAndPdf } from './sheetGenerator';
+import { computeSheetLayout, LayoutPlan } from './layoutEngine';
 
 @Injectable()
 export class PhotoStudioService {
@@ -469,5 +471,69 @@ export class PhotoStudioService {
     } catch (e) {
       return { hasFace: false, error: e.message };
     }
+  }
+
+  /**
+   * ৮. 300 DPI শিট ও প্রিন্ট-রেডি PDF কম্পোজিশন
+   */
+  async composePrintSheet(
+    file: Express.Multer.File,
+    layoutJson?: string,
+    drawBorder: boolean = true,
+  ) {
+    if (!file) {
+      throw new BadRequestException('ছবি আবশ্যক');
+    }
+
+    const photoBuffer = file.buffer || (file.path ? fs.readFileSync(file.path) : null);
+    if (!photoBuffer) {
+      throw new BadRequestException('ছবির বাফার পাওয়া যায়নি');
+    }
+
+    let layout: LayoutPlan;
+    if (layoutJson) {
+      try {
+        layout = JSON.parse(layoutJson);
+      } catch {
+        layout = computeSheetLayout({
+          paperWidthPx: 1200,
+          paperHeightPx: 1800,
+          photoWidthPx: 450,
+          photoHeightPx: 570,
+        });
+      }
+    } else {
+      layout = computeSheetLayout({
+        paperWidthPx: 1200,
+        paperHeightPx: 1800,
+        photoWidthPx: 450,
+        photoHeightPx: 570,
+      });
+    }
+
+    const output = await generatePrintSheet({
+      processedPhotoBuffer: photoBuffer,
+      layout,
+      drawBorder,
+      borderHex: '#333333',
+      borderWidthPx: 2,
+      cornerMarks: true,
+    });
+
+    const now = new Date();
+    const dateDir = `${now.getFullYear()}/${String(now.getMonth() + 1).padStart(2, '0')}/${String(now.getDate()).padStart(2, '0')}`;
+    const targetDir = path.resolve(process.cwd(), 'uploads', 'photos', 'sheets', dateDir);
+    const baseName = `sheet_${Date.now()}_${Math.round(Math.random() * 1e6)}`;
+
+    const { sheetPath, pdfPath } = await saveSheetAndPdf(output, targetDir, baseName);
+
+    return {
+      success: true,
+      sheetUrl: toStorageRelativePath(sheetPath),
+      pdfUrl: toStorageRelativePath(pdfPath),
+      widthPx: output.widthPx,
+      heightPx: output.heightPx,
+      dpi: 300,
+    };
   }
 }

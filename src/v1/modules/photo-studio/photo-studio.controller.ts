@@ -103,4 +103,20 @@ export class PhotoStudioController {
   async detectFace(@UploadedFile() file: Express.Multer.File) {
     return this.photoStudioService.detectFace(file);
   }
+
+  @Post('compose-sheet')
+  @HttpCode(HttpStatus.OK)
+  @UseInterceptors(
+    FileInterceptor('photo', {
+      limits: { fileSize: 25 * 1024 * 1024 },
+    }),
+  )
+  async composeSheet(
+    @UploadedFile() file: Express.Multer.File,
+    @Body('layout') layoutJson?: string,
+    @Body('drawBorder') drawBorder?: string,
+  ) {
+    const shouldDrawBorder = drawBorder !== 'false';
+    return this.photoStudioService.composePrintSheet(file, layoutJson, shouldDrawBorder);
+  }
 }
