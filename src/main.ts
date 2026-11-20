@@ -33,7 +33,7 @@ async function bootstrap() {
   // ── Security Middleware ──────────────────────────────────────────────
   app.use(helmet());
 
-  // CORS Enable with secured origin control
+  // CORS Enable with secured origin control including preview deployments
   const allowedOrigins = [
     process.env.FRONTEND_URL || 'https://printer-client.vercel.app',
     'http://localhost:3000',
@@ -42,7 +42,12 @@ async function bootstrap() {
 
   app.enableCors({
     origin: (origin, callback) => {
-      if (!origin || allowedOrigins.indexOf(origin) !== -1 || process.env.NODE_ENV !== 'production') {
+      if (
+        !origin ||
+        allowedOrigins.indexOf(origin) !== -1 ||
+        /^https:\/\/.*\.vercel\.app$/.test(origin) ||
+        process.env.NODE_ENV !== 'production'
+      ) {
         callback(null, true);
       } else {
         callback(new Error('Not allowed by CORS'));

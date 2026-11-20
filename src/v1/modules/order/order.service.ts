@@ -188,8 +188,15 @@ export class OrderService {
     });
   }
 
-  async findAll(): Promise<Order[]> {
-    return this.prisma.order.findMany({ orderBy: { createdAt: 'desc' } });
+  async findAll(page = 1, limit = 50): Promise<Order[]> {
+    const pageNum = Math.max(1, page);
+    const limitNum = Math.min(100, Math.max(1, limit));
+    const skip = (pageNum - 1) * limitNum;
+    return this.prisma.order.findMany({
+      skip,
+      take: limitNum,
+      orderBy: { createdAt: 'desc' },
+    });
   }
 
   async findOne(id: string): Promise<Order> {

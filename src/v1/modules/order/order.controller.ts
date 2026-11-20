@@ -2,7 +2,7 @@ import { FileInterceptor } from '@nestjs/platform-express';
 import { OrderService } from './order.service';
 import { diskStorage } from 'multer';
 import { extname } from 'path';
-import { Controller, Delete, Get, Logger, Param, Patch, Post, UploadedFile, UseInterceptors, Body, Res, UseGuards, BadRequestException } from '@nestjs/common';
+import { Controller, Delete, Get, Logger, Param, Patch, Post, UploadedFile, UseInterceptors, Body, Res, UseGuards, BadRequestException, Query } from '@nestjs/common';
 import type { Response } from 'express';
 import * as path from 'path';
 import * as fs from 'fs';
@@ -76,8 +76,10 @@ export class OrderController {
   }
 
   @Get()
-  async findAll() {
-    return await this.orderService.findAll();
+  async findAll(@Query('page') page?: string, @Query('limit') limit?: string) {
+    const pageNum = page ? parseInt(page, 10) : 1;
+    const limitNum = limit ? parseInt(limit, 10) : 50;
+    return await this.orderService.findAll(pageNum, limitNum);
   }
 
   @Get(':id')

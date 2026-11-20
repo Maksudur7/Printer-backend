@@ -1,4 +1,5 @@
 import { Controller, Get, Post, Body, Patch, Param, UseGuards } from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
 import { AuthService } from './auth.service';
 import { RegisterDto, LoginDto } from './dto/auth.dto';
 import { JwtAuthGuard } from '../../shared/guards/jwt-auth.guard';
@@ -8,13 +9,15 @@ import { RolesGuard, Roles } from '../../shared/guards/roles.guard';
 export class AuthController {
   constructor(private readonly authService: AuthService) {}
 
-  // POST /v1/auth/register
+  // POST /v1/auth/register (Rate-limited: 5 attempts per min)
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
   @Post('register')
   register(@Body() dto: RegisterDto) {
     return this.authService.register(dto);
   }
 
-  // POST /v1/auth/login → returns { user, token }
+  // POST /v1/auth/login → returns { user, token } (Rate-limited: 5 attempts per min)
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
   @Post('login')
   login(@Body() dto: LoginDto) {
     return this.authService.login(dto);

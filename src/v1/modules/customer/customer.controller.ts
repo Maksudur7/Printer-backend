@@ -9,6 +9,7 @@ import {
   HttpStatus,
   UseGuards,
 } from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
 import { CustomerService } from './customer.service';
 import { CreateCustomerDto } from './dto/create-customer.dto';
 import { JwtAuthGuard } from '../../shared/guards/jwt-auth.guard';
@@ -69,6 +70,7 @@ export class CustomerController {
     return this.customerService.findById(id);
   }
 
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
   @Post('verify-pin')
   @HttpCode(HttpStatus.OK)
   async verifyPin(@Body() body: { phone: string; pin: string }) {

@@ -275,8 +275,15 @@ export class PaymentsService {
   }
 
   // To fetch all payments (admin use)
-  async findAll() {
-    return this.prisma.payment.findMany({ orderBy: { createdAt: 'desc' } });
+  async findAll(page = 1, limit = 50) {
+    const pageNum = Math.max(1, page);
+    const limitNum = Math.min(100, Math.max(1, limit));
+    const skip = (pageNum - 1) * limitNum;
+    return this.prisma.payment.findMany({
+      skip,
+      take: limitNum,
+      orderBy: { createdAt: 'desc' },
+    });
   }
 
   async findOne(id: string) {

@@ -58,8 +58,10 @@ export class PaymentsController {
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('ADMIN', 'SUPER_ADMIN')
   @Get()
-  findAll() {
-    return this.paymentsService.findAll();
+  findAll(@Query('page') page?: string, @Query('limit') limit?: string) {
+    const pageNum = page ? parseInt(page, 10) : 1;
+    const limitNum = limit ? parseInt(limit, 10) : 50;
+    return this.paymentsService.findAll(pageNum, limitNum);
   }
 
   @UseGuards(JwtAuthGuard, RolesGuard)

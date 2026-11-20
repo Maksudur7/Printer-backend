@@ -121,35 +121,37 @@ export class KioskService {
     return kiosk;
   }
 
-  // ৪. কিওস্ক ডিলিট করা (Cascade: Orders + Payments + Printers আগে ডিলিট হবে)
+  // ৪. কিওস্ক ডিলিট করা (Cascade with atomic $transaction)
   async remove(deviceId: string) {
     const kiosk = await this.prisma.kiosk.findUnique({ where: { deviceId } });
     if (!kiosk) throw new NotFoundException('Kiosk not found');
 
-    // Step 1: এই kiosk-এর সব Orders খোঁজো
-    const orders = await this.prisma.order.findMany({
-      where: { kioskId: deviceId },
-      select: { id: true },
-    });
-    const orderIds = orders.map((o) => o.id);
-
-    // Step 2: সেই Orders-এর সব Payments ডিলিট করো
-    if (orderIds.length > 0) {
-      await this.prisma.payment.deleteMany({
-        where: { orderId: { in: orderIds } },
+    return this.prisma.$transaction(async (tx) => {
+      // Step 1: এই kiosk-এর সব Orders খোঁজো
+      const orders = await tx.order.findMany({
+        where: { kioskId: deviceId },
+        select: { id: true },
       });
-    }
+      const orderIds = orders.map((o) => o.id);
 
-    // Step 3: সব Orders ডিলিট করো
-    await this.prisma.order.deleteMany({ where: { kioskId: deviceId } });
+      // Step 2: সেই Orders-এর সব Payments ডিলিট করো
+      if (orderIds.length > 0) {
+        await tx.payment.deleteMany({
+          where: { orderId: { in: orderIds } },
+        });
+      }
 
-    // Step 4: সব Printers ডিলিট করো (relation: kiosk.id দিয়ে)
-    await this.prisma.printer.deleteMany({ where: { kioskId: kiosk.id } });
+      // Step 3: সব Orders ডিলিট করো
+      await tx.order.deleteMany({ where: { kioskId: deviceId } });
 
-    // Step 5: এখন Kiosk ডিলিট করো
-    await this.prisma.kiosk.delete({ where: { deviceId } });
+      // Step 4: সব Printers ডিলিট করো (relation: kiosk.id দিয়ে)
+      await tx.printer.deleteMany({ where: { kioskId: kiosk.id } });
 
-    return { message: 'Kiosk and all related data deleted successfully' };
+      // Step 5: এখন Kiosk ডিলিট করো
+      await tx.kiosk.delete({ where: { deviceId } });
+
+      return { message: 'Kiosk and all related data deleted successfully' };
+    });
   }
 
   // ৫. কিওস্ক ইনফো আপডেট করা
