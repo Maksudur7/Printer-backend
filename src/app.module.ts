@@ -16,6 +16,8 @@ import { DesignStudioModule } from './v1/modules/design-studio/design-studio.mod
 import { DocumentStudioModule } from './v1/modules/document-studio/document-studio.module';
 import { JobSearchModule } from './v1/modules/job-search/job-search.module';
 import { MaintenanceModule } from './v1/modules/maintenance/maintenance.module';
+import { PrismaModule } from './v1/shared/prisma/prisma.module';
+import { StorageModule } from './v1/shared/storage/storage.module';
 
 @Module({
   imports: [
@@ -24,6 +26,8 @@ import { MaintenanceModule } from './v1/modules/maintenance/maintenance.module';
       ttl: 60000,  // 1 minute window
       limit: 100,  // 100 requests per minute default
     }]),
+    PrismaModule,
+    StorageModule,
     KioskModule,
     OrderModule,
     AuthModule,

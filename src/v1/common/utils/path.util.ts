@@ -7,7 +7,7 @@ import * as path from 'path';
 export function toStorageRelativePath(fullPath: string): string {
   const uploadsBase = path.resolve(process.cwd(), 'uploads');
   const relative = path.relative(uploadsBase, fullPath);
-  return relative.split(path.sep).join('/');
+  return 'uploads/' + relative.split(path.sep).join('/');
 }
 
 /**
@@ -15,5 +15,7 @@ export function toStorageRelativePath(fullPath: string): string {
  */
 export function toStorageAbsolutePath(dbRelativePath: string): string {
   const cleanPath = dbRelativePath.replace(/^\/+/, '');
-  return path.resolve(process.cwd(), 'uploads', ...cleanPath.split('/'));
+  // Normalize if path already starts with uploads/
+  const normalized = cleanPath.startsWith('uploads/') ? cleanPath.slice(8) : cleanPath;
+  return path.resolve(process.cwd(), 'uploads', ...normalized.split('/'));
 }

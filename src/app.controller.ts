@@ -1,15 +1,29 @@
 import { Controller, Get, Query, Res, BadRequestException } from '@nestjs/common';
 import { AppService } from './app.service';
+import { PrismaService } from './v1/shared/prisma/prisma.service';
 import type { Response } from 'express';
 import * as QRCode from 'qrcode';
 
 @Controller()
 export class AppController {
-  constructor(private readonly appService: AppService) {}
+  constructor(
+    private readonly appService: AppService,
+    private readonly prismaService: PrismaService,
+  ) {}
 
   @Get()
   getHello(): string {
     return this.appService.getHello();
+  }
+
+  @Get('health')
+  async healthCheck() {
+    try {
+      await this.prismaService.$queryRawUnsafe('SELECT 1');
+      return { status: 'ok', timestamp: new Date().toISOString(), database: 'connected' };
+    } catch (error) {
+      return { status: 'error', timestamp: new Date().toISOString(), database: 'disconnected' };
+    }
   }
 
   @Get('v1/qr')
