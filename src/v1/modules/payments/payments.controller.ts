@@ -42,7 +42,7 @@ export class PaymentsController {
     }
 
     const result = await this.paymentsService.paymentSuccess({ session_id, orderId });
-    const frontendUrl = process.env.FRONTEND_URL || 'https://printer-client.vercel.app';
+    const frontendUrl = process.env.FRONTEND_URL || ' http://localhost:3000';
 
     return res.redirect(`${frontendUrl}/payment/success?orderId=${result.orderId}`);
   }

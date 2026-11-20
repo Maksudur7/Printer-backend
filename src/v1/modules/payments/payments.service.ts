@@ -186,7 +186,7 @@ export class PaymentsService {
     }
   }
 
-  // Cash payment intent — record the intent without completing payment
+  // Cash payment intent — record payment, mark order COMPLETED, and dispatch to kiosk
   async recordCashIntent(orderId: string) {
     const order = await this.prisma.order.findUnique({ where: { id: orderId } });
     if (!order) throw new NotFoundException('Order not found');
@@ -194,7 +194,7 @@ export class PaymentsService {
       return { message: 'Order already paid', orderId };
     }
 
-    // Record intent — kiosk hardware will confirm actual cash collection
+    // Record cash payment
     await this.prisma.payment.create({
       data: {
         orderId: order.id,
@@ -204,10 +204,59 @@ export class PaymentsService {
       },
     });
 
+    // Mark order as COMPLETED and QUEUED
+    const updatedOrder = await this.prisma.order.update({
+      where: { id: orderId },
+      data: {
+        paymentStatus: 'COMPLETED',
+        printStatus: 'QUEUED',
+        paidAmount: order.totalAmount || 0,
+      },
+    });
+
+    // Dispatch print job to kiosk
+    const kiosk: any = await this.prisma.kiosk.findUnique({
+      where: { deviceId: updatedOrder.kioskId },
+      include: {
+        printers: {
+          where: { isActive: true },
+        },
+      },
+    });
+
+    let selectedPrinter: any = null;
+    if (kiosk?.printers && kiosk.printers.length > 0) {
+      if (updatedOrder.isColor) {
+        selectedPrinter =
+          kiosk.printers.find((p: any) => p.supportsColor) ||
+          kiosk.printers[0];
+      } else {
+        selectedPrinter =
+          kiosk.printers.find((p: any) => p.supportsBW) ||
+          kiosk.printers[0];
+      }
+    }
+
+    this.printGateway.sendPrintJob(updatedOrder.kioskId, {
+      orderId: updatedOrder.id,
+      orderNumber: updatedOrder.orderNumber,
+      fileUrl: updatedOrder.fileUrl,
+      fileName: updatedOrder.fileName,
+      pageCount: updatedOrder.pageCount,
+      copyCount: updatedOrder.copyCount,
+      isColor: updatedOrder.isColor,
+      isDuplex: updatedOrder.isDuplex,
+      orientation: updatedOrder.orientation,
+      paperSize: (updatedOrder as any).paperSize || 'A4',
+      fitMode: (updatedOrder as any).fitMode || 'fit',
+      targetPrinter: selectedPrinter?.windowsName || null,
+      totalAmount: updatedOrder.totalAmount,
+    });
+
     return {
-      message: 'Cash payment intent recorded. Please insert cash at the kiosk.',
+      message: 'Cash payment recorded and print job queued.',
       orderId,
-      requiresKioskConfirmation: true,
+      success: true,
     };
   }
 

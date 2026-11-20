@@ -9,9 +9,9 @@ import helmet from 'helmet';
 
 // Polyfills for Vercel
 if (process.env.VERCEL) {
-  (global as any).DOMMatrix = class {};
-  (global as any).ImageData = class {};
-  (global as any).Path2D = class {};
+  (global as any).DOMMatrix = class { };
+  (global as any).ImageData = class { };
+  (global as any).Path2D = class { };
 }
 
 async function bootstrap() {
@@ -35,7 +35,7 @@ async function bootstrap() {
 
   // CORS Enable with secured origin control including preview deployments
   const allowedOrigins = [
-    process.env.FRONTEND_URL || 'https://printer-client.vercel.app',
+    process.env.FRONTEND_URL || ' http://localhost:3000',
     'http://localhost:3000',
     'http://127.0.0.1:3000',
   ];

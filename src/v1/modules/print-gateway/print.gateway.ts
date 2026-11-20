@@ -16,7 +16,7 @@ import { PrismaService } from '../../shared/prisma/prisma.service';
   cors: {
     origin: (
       process.env.ALLOWED_ORIGINS ||
-      `${process.env.FRONTEND_URL || 'https://printer-client.vercel.app'},http://localhost:3000,http://127.0.0.1:3000`
+      `${process.env.FRONTEND_URL || ' http://localhost:3000'},http://localhost:3000,http://127.0.0.1:3000`
     )
       .split(',')
       .map((o) => o.trim())
@@ -32,31 +32,28 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
   private readonly logger = new Logger(PrintGateway.name);
   private kioskSockets = new Map<string, string>();
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(private readonly prisma: PrismaService) { }
 
   // ─── Connection Events (with Authentication) ─────────────────────────────
   async handleConnection(client: Socket) {
     const token = client.handshake.auth?.token ||
-                  client.handshake.headers?.['x-kiosk-token'];
+      client.handshake.headers?.['x-kiosk-token'];
+    const deviceId = client.handshake.auth?.deviceId ||
+      client.handshake.query?.deviceId;
 
-    if (!token) {
-      this.logger.warn(`Unauthorized connection attempt: ${client.id}`);
-      client.disconnect(true);
-      return;
-    }
-
-    // Verify against kiosk's stored API secret
-    const deviceId = client.handshake.auth?.deviceId;
+    // Verify against kiosk's stored API secret if one is configured in DB
     if (deviceId) {
       const kiosk = await this.prisma.kiosk.findUnique({ where: { deviceId } });
-      if (!kiosk || (kiosk as any).apiSecret !== token) {
-        this.logger.warn(`Invalid kiosk token for ${deviceId}`);
-        client.disconnect(true);
-        return;
+      if (kiosk && (kiosk as any).apiSecret) {
+        if (!token || (kiosk as any).apiSecret !== token) {
+          this.logger.warn(`Invalid kiosk token for ${deviceId}: ${client.id}`);
+          client.disconnect(true);
+          return;
+        }
       }
     }
 
-    this.logger.log(`Authenticated client connected: ${client.id}`);
+    this.logger.log(`Client connected to /kiosk: ${client.id} (device: ${deviceId || 'unspecified'})`);
   }
 
   handleDisconnect(client: Socket) {
@@ -91,8 +88,8 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
       // ১. Kiosk Upsert (Thakle update, na thakle create)
       const kiosk = await this.prisma.kiosk.upsert({
         where: { deviceId },
-        update: { 
-          lastHeartbeat: new Date(), 
+        update: {
+          lastHeartbeat: new Date(),
           status: 'ONLINE',
           qrCodeUrl // Update QR code if changed
         },
@@ -118,21 +115,21 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
             },
             update: {
               supportsColor: !!p.supportsColor,
-              supportsBW:    !!p.supportsBW,
-              isActive:      true,
-              driverName:    p.driverName  || null,
-              portName:      p.portName    || null,
-              isNetwork:     !!p.isNetwork,
+              supportsBW: !!p.supportsBW,
+              isActive: true,
+              driverName: p.driverName || null,
+              portName: p.portName || null,
+              isNetwork: !!p.isNetwork,
             },
             create: {
-              windowsName:  p.windowsName,
-              displayName:  p.displayName || p.windowsName,
+              windowsName: p.windowsName,
+              displayName: p.displayName || p.windowsName,
               supportsColor: !!p.supportsColor,
-              supportsBW:    !!p.supportsBW,
-              isActive:      true,
-              driverName:    p.driverName  || null,
-              portName:      p.portName    || null,
-              isNetwork:     !!p.isNetwork,
+              supportsBW: !!p.supportsBW,
+              isActive: true,
+              driverName: p.driverName || null,
+              portName: p.portName || null,
+              isNetwork: !!p.isNetwork,
               kiosk: { connect: { id: kiosk.id } },
             },
           });
