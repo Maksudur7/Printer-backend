@@ -7,9 +7,12 @@ import {
   Query,
   HttpCode,
   HttpStatus,
+  UseGuards,
 } from '@nestjs/common';
 import { CustomerService } from './customer.service';
 import { CreateCustomerDto } from './dto/create-customer.dto';
+import { JwtAuthGuard } from '../../shared/guards/jwt-auth.guard';
+import { RolesGuard, Roles } from '../../shared/guards/roles.guard';
 
 @Controller('v1/customers')
 export class CustomerController {
@@ -21,16 +24,22 @@ export class CustomerController {
     return this.customerService.create(dto);
   }
 
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('ADMIN', 'SUPER_ADMIN')
   @Get('phone/:phone')
   async searchByPhone(@Param('phone') phone: string) {
     return this.customerService.searchByPhone(phone);
   }
 
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('ADMIN', 'SUPER_ADMIN')
   @Get(':id/jobs')
   async getCustomerJobs(@Param('id') id: string) {
     return this.customerService.getCustomerJobs(id);
   }
 
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('ADMIN', 'SUPER_ADMIN')
   @Get(':id/history')
   async getCustomerHistory(
     @Param('id') id: string,
@@ -46,11 +55,15 @@ export class CustomerController {
     );
   }
 
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('ADMIN', 'SUPER_ADMIN')
   @Get(':id/export')
   async exportData(@Param('id') id: string) {
     return this.customerService.exportCustomerData(id);
   }
 
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('ADMIN', 'SUPER_ADMIN')
   @Get(':id')
   async findById(@Param('id') id: string) {
     return this.customerService.findById(id);

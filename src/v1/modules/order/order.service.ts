@@ -25,9 +25,6 @@ export interface CreateOrderInput {
   orientation?: string;
   paperSize?: string;
   fitMode?: string;
-  paymentMethod?: string;
-  isCash?: string | boolean;
-  paymentType?: string;
   [key: string]: any;
 }
 
@@ -151,21 +148,6 @@ export class OrderService {
     const fileNameOnDisk = file.filename || file.originalname;
     const fileUrl = `${appUrl.replace(/\/$/, '')}/uploads/${fileNameOnDisk}`;
 
-    const isCashPayment =
-      String(data.paymentMethod || '').toUpperCase() === 'CASH' ||
-      String(data.isCash || '').toLowerCase() === 'true' ||
-      String(data.paymentType || '').toUpperCase() === 'CASH';
-
-    // ১. কিওস্কের printers লোড করে নেওয়া
-    const kioskWithPrinters = await this.prisma.kiosk.findUnique({
-      where: { deviceId: kiosk.deviceId },
-      include: {
-        printers: {
-          where: { isActive: true },
-        },
-      },
-    });
-
     const order = await this.prisma.order.create({
       data: {
         userId: data.userId || null,
@@ -183,48 +165,10 @@ export class OrderService {
         paperSize: (data.paperSize || 'A4').toUpperCase(),
         fitMode: (data.fitMode || 'fit').toLowerCase(),
         totalAmount: totalAmount,
-        paymentStatus: isCashPayment
-          ? PaymentStatus.COMPLETED
-          : PaymentStatus.PENDING,
-        printStatus: isCashPayment
-          ? PrintStatus.QUEUED
-          : PrintStatus.WAITING_FOR_PAYMENT,
+        paymentStatus: PaymentStatus.PENDING,
+        printStatus: PrintStatus.WAITING_FOR_PAYMENT,
       },
     });
-
-    // ২. যদি Cash পেমেন্ট হয়, তবে কোনো এপ্রুভাল ছাড়াই সাথে সাথে প্রিন্ট জব কিওস্কে পাঠিয়ে দাও!
-    if (isCashPayment) {
-      this.logger.log(
-        `[CASH_BYPASS] Instant Printing for Order #${order.orderNumber} (Cash selected, no approval needed)`,
-      );
-
-      const selectedPrinter = this.selectPrinter(
-        kioskWithPrinters?.printers,
-        order.isColor,
-      );
-
-      const jobSent = this.printGateway.sendPrintJob(order.kioskId, {
-        orderId: order.id,
-        orderNumber: order.orderNumber,
-        fileUrl: order.fileUrl,
-        fileName: order.fileName,
-        pageCount: order.pageCount,
-        copyCount: order.copyCount,
-        isColor: order.isColor,
-        isDuplex: order.isDuplex,
-        orientation: order.orientation,
-        paperSize: (order as any).paperSize || 'A4',
-        fitMode: (order as any).fitMode || 'fit',
-        targetPrinter: selectedPrinter?.windowsName || null,
-        totalAmount: order.totalAmount,
-      });
-
-      if (!jobSent) {
-        this.logger.warn(
-          `[CASH_BYPASS] Kiosk ${order.kioskId} is OFFLINE. Order #${order.orderNumber} queued in DB.`,
-        );
-      }
-    }
 
     return order;
   }

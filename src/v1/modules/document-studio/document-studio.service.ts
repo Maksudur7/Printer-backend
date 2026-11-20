@@ -266,39 +266,18 @@ export class DocumentStudioService {
         isColor: job.isColor,
         paperSize: job.paperSize,
         totalAmount: reprintAmount,
-        paymentStatus: 'COMPLETED',
-        printStatus: 'PRINTING',
+        paymentStatus: 'PENDING',
+        printStatus: 'WAITING_FOR_PAYMENT',
       },
-    });
-
-    this.printGateway.emitToKiosk(kiosk.deviceId, 'print_document_job', {
-      jobId: job.id,
-      orderId: reprintOrder.id,
-      reprintLogId: reprintLog.id,
-      token: job.token,
-      filePath: relativePrintPath,
-      absoluteFilePath: absolutePrintPath,
-      pageCount: job.pageCount,
-      copyCount,
-      isColor: job.isColor,
-      paperSize: job.paperSize,
-    });
-
-    this.printGateway.emitToKiosk(kiosk.deviceId, 'reprint_job', {
-      type: 'document',
-      jobId: job.id,
-      orderId: reprintOrder.id,
-      token: job.token,
-      filePath: relativePrintPath,
-      absoluteFilePath: absolutePrintPath,
-      copyCount,
     });
 
     return {
       success: true,
-      message: `${job.token} ডকুমেন্ট সফলভাবে রিপ্রিন্ট কিউতে পাঠানো হয়েছে`,
+      message: `${job.token} ডকুমেন্ট রিপ্রিন্ট অর্ডারে যুক্ত হয়েছে। অনুগ্রহ করে পেমেন্ট সম্পন্ন করুন।`,
       reprintCount: updatedJob.reprintCount,
       orderId: reprintOrder.id,
+      requiresPayment: true,
+      totalAmount: reprintAmount,
       job: updatedJob,
     };
   }

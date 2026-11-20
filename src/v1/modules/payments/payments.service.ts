@@ -105,6 +105,18 @@ export class PaymentsService {
       // ১. সেশন ভেরিফাই করা
       const session = await this.stripe.checkout.sessions.retrieve(session_id);
 
+      // Validate session matches order (prevent session reuse)
+      if (session.metadata?.orderId !== orderId) {
+        throw new BadRequestException('Session does not match order');
+      }
+
+      // Idempotency check
+      const existingOrder = await this.prisma.order.findUnique({ where: { id: orderId } });
+      if (!existingOrder) throw new NotFoundException('Order not found');
+      if (existingOrder.paymentStatus === 'COMPLETED') {
+        return { message: 'Already processed', orderId };
+      }
+
       if (session.payment_status === 'paid') {
         // ২. অর্ডার এবং পেমেন্ট স্ট্যাটাস আপডেট করা
         const updatedOrder = await this.prisma.$transaction(async (prisma) => {
@@ -169,8 +181,97 @@ export class PaymentsService {
 
       throw new BadRequestException('Payment not completed');
     } catch (error) {
+      if (error instanceof BadRequestException || error instanceof NotFoundException) throw error;
       throw new BadRequestException(`Stripe Verification Error: ${error.message}`);
     }
+  }
+
+  // Cash payment intent — record the intent without completing payment
+  async recordCashIntent(orderId: string) {
+    const order = await this.prisma.order.findUnique({ where: { id: orderId } });
+    if (!order) throw new NotFoundException('Order not found');
+    if (order.paymentStatus === 'COMPLETED') {
+      return { message: 'Order already paid', orderId };
+    }
+
+    // Record intent — kiosk hardware will confirm actual cash collection
+    await this.prisma.payment.create({
+      data: {
+        orderId: order.id,
+        amount: order.totalAmount || 0,
+        method: 'CASH',
+        transactionId: `CASH-INTENT-${Date.now()}-${order.id.slice(0, 8)}`,
+      },
+    });
+
+    return {
+      message: 'Cash payment intent recorded. Please insert cash at the kiosk.',
+      orderId,
+      requiresKioskConfirmation: true,
+    };
+  }
+
+  // Stripe Webhook handler with signature verification
+  async handleWebhook(rawBody: Buffer, signature: string) {
+    const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
+    if (!webhookSecret) throw new Error('STRIPE_WEBHOOK_SECRET not configured');
+
+    let event: any;
+    try {
+      event = this.stripe.webhooks.constructEvent(rawBody, signature, webhookSecret);
+    } catch (err: any) {
+      throw new BadRequestException(`Webhook signature verification failed: ${err.message}`);
+    }
+
+    if (event.type === 'checkout.session.completed') {
+      const session = event.data.object as any;
+      const orderId = session.metadata?.orderId;
+      if (!orderId) return { received: true };
+
+      // Idempotency check
+      const order = await this.prisma.order.findUnique({ where: { id: orderId } });
+      if (!order || order.paymentStatus === 'COMPLETED') return { received: true };
+
+      await this.prisma.$transaction(async (prisma) => {
+        await prisma.order.update({
+          where: { id: orderId },
+          data: {
+            paymentStatus: 'COMPLETED',
+            printStatus: 'QUEUED',
+            paidAmount: (session.amount_total || 0) / 100,
+          },
+        });
+      });
+
+      // Dispatch print job
+      const kiosk: any = await this.prisma.kiosk.findUnique({
+        where: { deviceId: order.kioskId },
+        include: { printers: { where: { isActive: true } } },
+      });
+
+      let selectedPrinter: any = null;
+      if (kiosk?.printers?.length > 0) {
+        selectedPrinter = order.isColor
+          ? kiosk.printers.find((p: any) => p.supportsColor) || kiosk.printers[0]
+          : kiosk.printers.find((p: any) => p.supportsBW) || kiosk.printers[0];
+      }
+
+      this.printGateway.sendPrintJob(order.kioskId, {
+        orderId: order.id,
+        orderNumber: order.orderNumber,
+        fileUrl: order.fileUrl,
+        fileName: order.fileName,
+        pageCount: order.pageCount,
+        copyCount: order.copyCount,
+        isColor: order.isColor,
+        isDuplex: order.isDuplex,
+        orientation: order.orientation,
+        targetPrinter: selectedPrinter?.windowsName || null,
+        totalAmount: order.totalAmount,
+      });
+    }
+
+    return { received: true };
   }
 
   // To fetch all payments (admin use)

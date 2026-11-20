@@ -2,11 +2,13 @@ import { FileInterceptor } from '@nestjs/platform-express';
 import { OrderService } from './order.service';
 import { diskStorage } from 'multer';
 import { extname } from 'path';
-import { Controller, Delete, Get, Logger, Param, Patch, Post, UploadedFile, UseInterceptors, Body, Res } from '@nestjs/common';
+import { Controller, Delete, Get, Logger, Param, Patch, Post, UploadedFile, UseInterceptors, Body, Res, UseGuards, BadRequestException } from '@nestjs/common';
 import type { Response } from 'express';
 import * as path from 'path';
 import * as fs from 'fs';
 import { UpdateOrderDto } from './dto/update-order.dto';
+import { JwtAuthGuard } from '../../shared/guards/jwt-auth.guard';
+import { RolesGuard, Roles } from '../../shared/guards/roles.guard';
 
 @Controller('v1/order')
 export class OrderController {
@@ -16,16 +18,22 @@ export class OrderController {
   @Get('download/:filename')
   async downloadFile(@Param('filename') filename: string, @Res() res: Response) {
     try {
-      const folder = 'uploads';
-      const filePath = path.join(process.cwd(), folder, filename);
+      // Sanitize: strip directory components to prevent path traversal
+      const safeFilename = path.basename(filename);
+      const uploadsDir = path.resolve(process.cwd(), 'uploads');
+      const resolvedPath = path.resolve(uploadsDir, safeFilename);
 
-      if (!fs.existsSync(filePath)) {
-        this.logger.error(`File not found: ${filePath}`);
+      // Verify path stays within uploads directory
+      if (!resolvedPath.startsWith(uploadsDir + path.sep) && resolvedPath !== uploadsDir) {
+        return res.status(403).json({ message: 'Access denied' });
+      }
+
+      if (!fs.existsSync(resolvedPath)) {
+        this.logger.error(`File not found: ${resolvedPath}`);
         return res.status(404).json({ message: 'File not found' });
       }
 
-      // res.download ব্যবহার করা বেশি নিরাপদ
-      return res.download(filePath, filename, (err) => {
+      return res.download(resolvedPath, safeFilename, (err) => {
         if (err) {
           this.logger.error(`Download stream error: ${err.message}`);
           if (!res.headersSent) {
@@ -49,6 +57,14 @@ export class OrderController {
         cb(null, `${randomName}${extname(file.originalname)}`);
       },
     }),
+    limits: { fileSize: 50 * 1024 * 1024 }, // 50MB max
+    fileFilter: (req, file, cb) => {
+      const allowed = /\/(pdf|jpeg|jpg|png|gif|bmp|tiff|msword|vnd\.openxmlformats-officedocument\.wordprocessingml\.document)$/i;
+      if (!allowed.test(file.mimetype)) {
+        return cb(new BadRequestException('Only PDF, Word, and Image files allowed'), false);
+      }
+      cb(null, true);
+    },
   }))
   async create(@UploadedFile() file: Express.Multer.File, @Body() body: any) {
     return await this.orderService.createOrder(body, file);
@@ -69,11 +85,15 @@ export class OrderController {
     return await this.orderService.findOne(id);
   }
 
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('ADMIN', 'SUPER_ADMIN')
   @Patch(':id')
   async update(@Param('id') id: string, @Body() updateOrderDto: UpdateOrderDto) {
     return await this.orderService.update(id, updateOrderDto);
   }
 
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('ADMIN', 'SUPER_ADMIN')
   @Delete(':id')
   async remove(@Param('id') id: string) {
     return await this.orderService.remove(id);

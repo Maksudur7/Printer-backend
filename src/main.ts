@@ -5,6 +5,7 @@ import { NestExpressApplication } from '@nestjs/platform-express';
 import { ValidationPipe } from '@nestjs/common';
 import * as fs from 'fs';
 import * as path from 'path';
+import helmet from 'helmet';
 
 // Polyfills for Vercel
 if (process.env.VERCEL) {
@@ -14,8 +15,24 @@ if (process.env.VERCEL) {
 }
 
 async function bootstrap() {
-  const app = await NestFactory.create<NestExpressApplication>(AppModule);
-  
+  // ── Environment Validation ──────────────────────────────────────────
+  const requiredEnvVars = ['JWT_SECRET', 'DATABASE_URL'];
+  for (const envVar of requiredEnvVars) {
+    if (!process.env[envVar]) {
+      throw new Error(`FATAL: ${envVar} environment variable is required`);
+    }
+  }
+  if (process.env.NODE_ENV === 'production' && !process.env.STRIPE_WEBHOOK_SECRET) {
+    console.warn('⚠️ STRIPE_WEBHOOK_SECRET not set — Stripe webhooks will fail');
+  }
+
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, {
+    rawBody: true, // Required for Stripe webhook signature verification
+  });
+
+  // ── Security Middleware ──────────────────────────────────────────────
+  app.use(helmet());
+
   // CORS Enable with secured origin control
   const allowedOrigins = [
     process.env.FRONTEND_URL || 'https://printer-client.vercel.app',
@@ -38,6 +55,7 @@ async function bootstrap() {
   app.useGlobalPipes(new ValidationPipe({
     whitelist: true,
     transform: true,
+    forbidNonWhitelisted: true,
   }));
 
   // Static Assets
@@ -65,9 +83,12 @@ if (!process.env.VERCEL) {
   bootstrap();
 }
 
+let cachedServer: any;
 export default async (req: any, res: any) => {
-  const instance = await bootstrap();
-  if (instance) {
-    instance(req, res);
+  if (!cachedServer) {
+    cachedServer = await bootstrap();
+  }
+  if (cachedServer) {
+    cachedServer(req, res);
   }
 };

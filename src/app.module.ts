@@ -1,5 +1,7 @@
 import { Module } from '@nestjs/common';
 import { ScheduleModule } from '@nestjs/schedule';
+import { ThrottlerModule, ThrottlerGuard } from '@nestjs/throttler';
+import { APP_GUARD } from '@nestjs/core';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { KioskModule } from './v1/modules/kiosk/kiosk.module';
@@ -18,6 +20,10 @@ import { MaintenanceModule } from './v1/modules/maintenance/maintenance.module';
 @Module({
   imports: [
     ScheduleModule.forRoot(),
+    ThrottlerModule.forRoot([{
+      ttl: 60000,  // 1 minute window
+      limit: 100,  // 100 requests per minute default
+    }]),
     KioskModule,
     OrderModule,
     AuthModule,
@@ -32,6 +38,12 @@ import { MaintenanceModule } from './v1/modules/maintenance/maintenance.module';
     MaintenanceModule,  // Automated Backup, Retention & Recovery
   ],
   controllers: [AppController],
-  providers: [AppService],
+  providers: [
+    AppService,
+    {
+      provide: APP_GUARD,
+      useClass: ThrottlerGuard,
+    },
+  ],
 })
 export class AppModule {}

@@ -34,9 +34,29 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
 
   constructor(private readonly prisma: PrismaService) {}
 
-  // ─── Connection Events ────────────────────────────────────────────────────
-  handleConnection(client: Socket) {
-    this.logger.log(`Client connected: ${client.id}`);
+  // ─── Connection Events (with Authentication) ─────────────────────────────
+  async handleConnection(client: Socket) {
+    const token = client.handshake.auth?.token ||
+                  client.handshake.headers?.['x-kiosk-token'];
+
+    if (!token) {
+      this.logger.warn(`Unauthorized connection attempt: ${client.id}`);
+      client.disconnect(true);
+      return;
+    }
+
+    // Verify against kiosk's stored API secret
+    const deviceId = client.handshake.auth?.deviceId;
+    if (deviceId) {
+      const kiosk = await this.prisma.kiosk.findUnique({ where: { deviceId } });
+      if (!kiosk || (kiosk as any).apiSecret !== token) {
+        this.logger.warn(`Invalid kiosk token for ${deviceId}`);
+        client.disconnect(true);
+        return;
+      }
+    }
+
+    this.logger.log(`Authenticated client connected: ${client.id}`);
   }
 
   handleDisconnect(client: Socket) {
@@ -547,16 +567,8 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
 
   // ─── Emit To Kiosk Helper ─────────────────────────────────────────────────
   emitToKiosk(deviceId: string, event: string, payload: any): boolean {
-    const socketId = this.kioskSockets.get(deviceId);
-    if (!socketId && !this.server) {
-      this.logger.warn(`Kiosk offline or socket server not ready: ${deviceId}`);
-    }
-    // Emit to room (works for any socket in room `deviceId`)
+    // Only emit to room — socket already joined the room on register (no duplicate)
     this.server.to(deviceId).emit(event, payload);
-    // Also emit directly to socketId if tracked
-    if (socketId) {
-      this.server.to(socketId).emit(event, payload);
-    }
     this.logger.log(`Emitted [${event}] to Kiosk: ${deviceId}`);
     return true;
   }

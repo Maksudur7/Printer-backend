@@ -1,5 +1,9 @@
-import { Controller, Get, Post, Body, Param, Res, Query, NotFoundException } from '@nestjs/common';
+import { Controller, Get, Post, Body, Param, Res, Query, NotFoundException, UseGuards, Req, BadRequestException } from '@nestjs/common';
+import type { RawBodyRequest } from '@nestjs/common';
 import { PaymentsService } from './payments.service';
+import { JwtAuthGuard } from '../../shared/guards/jwt-auth.guard';
+import { RolesGuard, Roles } from '../../shared/guards/roles.guard';
+import type { Request } from 'express';
 
 @Controller('v1/payments')
 export class PaymentsController {
@@ -18,6 +22,15 @@ export class PaymentsController {
     return this.paymentsService.initPayment(orderId, body?.method);
   }
 
+  // Cash payment intent — records intent without marking COMPLETED
+  @Post('cash-intent')
+  async cashIntent(@Body() body: { orderId: string }) {
+    if (!body?.orderId) {
+      throw new BadRequestException('Order ID is required');
+    }
+    return this.paymentsService.recordCashIntent(body.orderId);
+  }
+
   @Get('success')
   async paymentSuccess(
     @Query('session_id') session_id: string,
@@ -34,11 +47,23 @@ export class PaymentsController {
     return res.redirect(`${frontendUrl}/payment/success?orderId=${result.orderId}`);
   }
 
+  // Stripe Webhook with signature verification
+  @Post('webhook')
+  async stripeWebhook(@Req() req: RawBodyRequest<Request>) {
+    const sig = req.headers['stripe-signature'];
+    if (!sig) throw new BadRequestException('Missing Stripe signature');
+    return this.paymentsService.handleWebhook(req.rawBody!, sig as string);
+  }
+
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('ADMIN', 'SUPER_ADMIN')
   @Get()
   findAll() {
     return this.paymentsService.findAll();
   }
 
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('ADMIN', 'SUPER_ADMIN')
   @Get(':id')
   findOne(@Param('id') id: string) {
     return this.paymentsService.findOne(id);

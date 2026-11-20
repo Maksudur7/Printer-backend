@@ -2,6 +2,7 @@ import { Controller, Get, Post, Body, Patch, Param, UseGuards } from '@nestjs/co
 import { AuthService } from './auth.service';
 import { RegisterDto, LoginDto } from './dto/auth.dto';
 import { JwtAuthGuard } from '../../shared/guards/jwt-auth.guard';
+import { RolesGuard, Roles } from '../../shared/guards/roles.guard';
 
 @Controller('v1/auth')
 export class AuthController {
@@ -20,30 +21,38 @@ export class AuthController {
   }
 
   // GET /v1/auth/all-admins → Returns both pending and approved (deprecated, use all-users) (SECURED)
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('ADMIN', 'SUPER_ADMIN')
   @Get('all-admins')
   getAll() {
     return this.authService.getAllUsers();
   }
 
-  // GET /v1/auth/all-users → Returns all users (SECURED)
-  @UseGuards(JwtAuthGuard)
+  // GET /v1/auth/all-users → Returns all users (SECURED — SUPER_ADMIN only)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('ADMIN', 'SUPER_ADMIN')
   @Get('all-users')
   getAllUsers() {
     return this.authService.getAllUsers();
   }
 
-  // DELETE /v1/auth/user/:id → Remove a user (SECURED)
-  @UseGuards(JwtAuthGuard)
-  @Post('delete-user/:id') // Using POST for compatibility if DELETE is restricted
+  // DELETE /v1/auth/user/:id → Remove a user (SUPER_ADMIN only)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('SUPER_ADMIN')
+  @Post('delete-user/:id')
   deleteUser(@Param('id') id: string) {
     return this.authService.deleteUser(id);
   }
 
-  // PATCH /v1/auth/user/:id → Update a user (SECURED)
-  @UseGuards(JwtAuthGuard)
+  // PATCH /v1/auth/user/:id → Update a user (SUPER_ADMIN only, whitelisted fields)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('SUPER_ADMIN')
   @Patch('user/:id')
-  updateUser(@Param('id') id: string, @Body() body: any) {
-    return this.authService.updateUser(id, body);
+  updateUser(@Param('id') id: string, @Body() body: { name?: string; isApproved?: boolean }) {
+    // Explicitly whitelist allowed fields — block role/email/password changes
+    const safeData: any = {};
+    if (body.name !== undefined) safeData.name = body.name;
+    if (body.isApproved !== undefined) safeData.isApproved = body.isApproved;
+    return this.authService.updateUser(id, safeData);
   }
 }

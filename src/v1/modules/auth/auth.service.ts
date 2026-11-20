@@ -6,17 +6,20 @@ import { UserRole } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
 import * as jwt from 'jsonwebtoken';
 
-const JWT_SECRET = process.env.JWT_SECRET || 'smart-print-kiosk-secret-key-2024';
+const JWT_SECRET: string = process.env.JWT_SECRET || '';
+if (!JWT_SECRET) {
+  throw new Error('FATAL: JWT_SECRET environment variable is required.');
+}
 
 @Injectable()
 export class AuthService {
   constructor(private prisma: PrismaService) {}
 
-  private generateToken(user: { id: string; email: string; role: string }) {
+  private generateToken(user: { id: string; email: string; role: string; isApproved: boolean }) {
     return jwt.sign(
-      { sub: user.id, email: user.email, role: user.role },
+      { sub: user.id, email: user.email, role: user.role, isApproved: user.isApproved },
       JWT_SECRET,
-      { expiresIn: '7d' }
+      { algorithm: 'HS256', expiresIn: '7d' }
     );
   }
 
@@ -132,8 +135,8 @@ export class AuthService {
     return { message: 'User deleted successfully.' };
   }
 
-  // ৫. ইউজার আপডেট করা (Admin/User profile update)
-  async updateUser(userId: string, data: { name?: string; email?: string; role?: UserRole }) {
+  // ৫. ইউজার আপডেট করা (Admin/User profile update) — whitelist safe fields only
+  async updateUser(userId: string, data: { name?: string; isApproved?: boolean }) {
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
     if (!user) throw new NotFoundException('User not found.');
 
@@ -144,7 +147,13 @@ export class AuthService {
 
     return {
       message: 'User updated successfully.',
-      user: updatedUser
+      user: {
+        id: updatedUser.id,
+        email: updatedUser.email,
+        name: updatedUser.name,
+        role: updatedUser.role,
+        isApproved: updatedUser.isApproved,
+      },
     };
   }
 

@@ -28,6 +28,7 @@ model Kiosk {
   lastError      String?     // Recording specific error messages
   totalRevenue   Float       @default(0)   // Total earnings of this device
   lastHeartbeat  DateTime    @default(now())
+  apiSecret      String?     // Shared secret for WebSocket auth
 
   // ── Network System Fields ──────────────────
   connectionType String?     @default("WIFI") // "WIFI" or "ETHERNET"

@@ -355,42 +355,18 @@ export class PhotoStudioService {
         isColor: true,
         paperSize: '4R',
         totalAmount: reprintAmount,
-        paymentStatus: 'COMPLETED',
-        printStatus: 'PRINTING',
+        paymentStatus: 'PENDING',
+        printStatus: 'WAITING_FOR_PAYMENT',
       },
-    });
-
-    // Send print command to kiosk
-    this.printGateway.emitToKiosk(kiosk.deviceId, 'print_photo_job', {
-      jobId: job.id,
-      orderId: reprintOrder.id,
-      reprintLogId: reprintLog.id,
-      token: job.token,
-      filePath: relativePrintPath,
-      absoluteFilePath: absolutePrintPath,
-      printerName,
-      copyCount,
-      paperType,
-    });
-
-    // Also emit generic reprint_job event
-    this.printGateway.emitToKiosk(kiosk.deviceId, 'reprint_job', {
-      type: 'photo',
-      jobId: job.id,
-      orderId: reprintOrder.id,
-      token: job.token,
-      filePath: relativePrintPath,
-      absoluteFilePath: absolutePrintPath,
-      printerName,
-      copyCount,
-      paperType,
     });
 
     return {
       success: true,
-      message: `${job.token} সফলভাবে রিপ্রিন্ট কিউতে পাঠানো হয়েছে`,
+      message: `${job.token} সফলভাবে রিপ্রিন্ট অর্ডারে যুক্ত হয়েছে। অনুগ্রহ করে পেমেন্ট সম্পন্ন করুন।`,
       reprintCount: updatedJob.reprintCount,
       orderId: reprintOrder.id,
+      requiresPayment: true,
+      totalAmount: reprintAmount,
       job: updatedJob,
     };
   }

@@ -1,5 +1,7 @@
-import { Controller, Get, Post, Body } from '@nestjs/common';
+import { Controller, Get, Post, Body, UseGuards } from '@nestjs/common';
 import { ConfigService } from './config.service';
+import { JwtAuthGuard } from '../../shared/guards/jwt-auth.guard';
+import { RolesGuard, Roles } from '../../shared/guards/roles.guard';
 
 @Controller('v1/config')
 export class ConfigController {
@@ -10,8 +12,10 @@ export class ConfigController {
     return this.configService.get();
   }
 
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('ADMIN', 'SUPER_ADMIN')
   @Post()
-  updateConfig(@Body() data: any) {
+  updateConfig(@Body() data: { bwPrice?: number; colorPrice?: number; photo4RPrice?: number }) {
     return this.configService.update(data);
   }
 }
