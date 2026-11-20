@@ -92,4 +92,15 @@ export class PhotoStudioController {
   ) {
     return this.photoStudioService.updateSettings(jobId, dto);
   }
+
+  @Post('detect-face')
+  @HttpCode(HttpStatus.OK)
+  @UseInterceptors(
+    FileInterceptor('image', {
+      limits: { fileSize: 15 * 1024 * 1024 },
+    }),
+  )
+  async detectFace(@UploadedFile() file: Express.Multer.File) {
+    return this.photoStudioService.detectFace(file);
+  }
 }

@@ -28,6 +28,28 @@ export class UpdateSettingsDto {
   suitType?: string;
 
   @IsOptional()
+  @IsString()
+  photoCategory?: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  customWidthMm?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  customHeightMm?: number;
+
+  @IsOptional()
+  @IsString()
+  sheetSize?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  autoCorrect?: boolean;
+
+  @IsOptional()
   @Type(() => Number)
   @IsNumber()
   @Min(-50)

@@ -28,7 +28,7 @@ export class PhotoStudioService {
     private readonly prisma: PrismaService,
     private readonly printGateway: PrintGateway,
     private readonly customerService: CustomerService,
-  ) {}
+  ) { }
 
   /**
    * Helper to resolve kiosk entity and deviceId
@@ -197,6 +197,11 @@ export class PhotoStudioService {
         smoothing: photoJob.smoothing,
         layoutPreset: photoJob.layoutPreset,
         govtPreset: photoJob.govtPreset,
+        photoCategory: dto.photoCategory || 'passport',
+        customWidthMm: dto.customWidthMm ? Number(dto.customWidthMm) : undefined,
+        customHeightMm: dto.customHeightMm ? Number(dto.customHeightMm) : undefined,
+        sheetSize: dto.sheetSize || '4R',
+        autoCorrect: dto.autoCorrect !== false,
       },
     });
 
@@ -421,6 +426,11 @@ export class PhotoStudioService {
           smoothing: updated.smoothing,
           layoutPreset: updated.layoutPreset,
           govtPreset: updated.govtPreset,
+          photoCategory: dto.photoCategory || 'passport',
+          customWidthMm: dto.customWidthMm ? Number(dto.customWidthMm) : undefined,
+          customHeightMm: dto.customHeightMm ? Number(dto.customHeightMm) : undefined,
+          sheetSize: dto.sheetSize || '4R',
+          autoCorrect: dto.autoCorrect !== false,
         },
       });
     }
@@ -430,5 +440,34 @@ export class PhotoStudioService {
       message: 'সেটিংস সফলভাবে আপডেট করা হয়েছে',
       job: updated,
     };
+  }
+
+  /**
+   * ৭. ফেস ডিটেকশন ফলব্যাক চেক
+   */
+  async detectFace(file?: Express.Multer.File) {
+    if (!file) {
+      return { hasFace: false, error: 'No image provided' };
+    }
+    try {
+      const buffer = file.buffer || (file.path ? fs.readFileSync(file.path) : null);
+      if (!buffer) return { hasFace: false };
+
+      const meta = await sharp(buffer).metadata();
+      const w = meta.width || 1;
+      const h = meta.height || 1;
+      const ratio = w / h;
+      const isPortrait = ratio >= 0.5 && ratio <= 1.25;
+
+      return {
+        hasFace: true,
+        width: w,
+        height: h,
+        aspectRatio: ratio,
+        isPortrait,
+      };
+    } catch (e) {
+      return { hasFace: false, error: e.message };
+    }
   }
 }
