@@ -2,6 +2,7 @@ import {
   Injectable,
   NotFoundException,
   BadRequestException,
+  ServiceUnavailableException,
   Logger,
 } from '@nestjs/common';
 import { PrismaService } from '../../shared/prisma/prisma.service';
@@ -444,8 +445,145 @@ export class PhotoStudioService {
     };
   }
 
+  private getAiVisionConfig() {
+    const baseUrl = (process.env.AI_VISION_URL || 'http://localhost:8000')
+      .trim()
+      .replace(/\/+$/, '');
+    const apiKey = (process.env.AI_VISION_API_KEY || '').trim();
+    return { baseUrl, apiKey };
+  }
+
+  private buildAiHeaders(): Record<string, string> {
+    const { apiKey } = this.getAiVisionConfig();
+    return apiKey ? { 'X-API-Key': apiKey } : {};
+  }
+
+  async getAiVisionHealth() {
+    const { baseUrl } = this.getAiVisionConfig();
+    try {
+      const res = await fetch(`${baseUrl}/health`, {
+        headers: this.buildAiHeaders(),
+        signal: AbortSignal.timeout(3000),
+      });
+      if (!res.ok) {
+        throw new ServiceUnavailableException(`AI Vision health returned ${res.status}`);
+      }
+      return await res.json();
+    } catch (err: any) {
+      throw new ServiceUnavailableException(
+        `AI Vision service unreachable (${baseUrl}): ${err?.message || err}`,
+      );
+    }
+  }
+
+  async processPortraitViaAi(
+    file?: Express.Multer.File,
+    params?: Record<string, any>,
+  ): Promise<Buffer> {
+    const res = await this.processPortraitViaAiDetailed(file, params);
+    return res.buffer ?? Buffer.alloc(0);
+  }
+
+  async processPortraitViaAiDetailed(
+    file?: Express.Multer.File,
+    params?: Record<string, any>,
+  ): Promise<{
+    buffer?: Buffer;
+    json?: any;
+    contentType: string;
+    headers: Record<string, string>;
+  }> {
+    if (!file) {
+      throw new BadRequestException('ছবি আপলোড করা বাধ্যতামূলক');
+    }
+    const fileBuffer = file.buffer || (file.path ? fs.readFileSync(file.path) : null);
+    if (!fileBuffer) {
+      throw new BadRequestException('ছবির ডেটা পাওয়া যায়নি');
+    }
+
+    const { baseUrl } = this.getAiVisionConfig();
+    const form = new FormData();
+    const blob = new Blob([new Uint8Array(fileBuffer)], {
+      type: file.mimetype || 'image/jpeg',
+    });
+    form.append('file', blob, file.originalname || 'portrait.jpg');
+
+    const forwardFields = [
+      'bg_color_hex',
+      'backdrop_style',
+      'suit_type',
+      'target_width_px',
+      'target_height_px',
+      'auto_retouch',
+      'brightness',
+      'contrast',
+      'warmth',
+      'sharpness',
+      'response_format',
+    ];
+    for (const key of forwardFields) {
+      if (params && params[key] !== undefined && params[key] !== null) {
+        form.append(key, String(params[key]));
+      }
+    }
+
+    const wantJson =
+      String(params?.response_format || 'binary').trim().toLowerCase() === 'json';
+
+    try {
+      const res = await fetch(`${baseUrl}/api/v1/process-portrait`, {
+        method: 'POST',
+        headers: this.buildAiHeaders(),
+        body: form,
+        signal: AbortSignal.timeout(240000),
+      });
+
+      if (!res.ok) {
+        const text = await res.text().catch(() => res.statusText);
+        throw new BadRequestException(`AI Vision processing error: ${text}`);
+      }
+
+      const forwardedHeaders: Record<string, string> = {};
+      const headerNames = [
+        'x-needs-review',
+        'x-review-reasons',
+        'x-removed-area-pct',
+        'x-removed-max-blob-px',
+        'x-matting-model',
+        'x-inference-seconds',
+      ];
+      if (res.headers && typeof res.headers.get === 'function') {
+        for (const hn of headerNames) {
+          const val = res.headers.get(hn);
+          if (val) forwardedHeaders[hn] = val;
+        }
+      }
+
+      if (wantJson) {
+        const json = await res.json();
+        return {
+          json,
+          contentType: 'application/json',
+          headers: forwardedHeaders,
+        };
+      }
+
+      const arrayBuf = await res.arrayBuffer();
+      return {
+        buffer: Buffer.from(arrayBuf),
+        contentType: 'image/jpeg',
+        headers: forwardedHeaders,
+      };
+    } catch (err: any) {
+      if (err instanceof BadRequestException) throw err;
+      throw new ServiceUnavailableException(
+        `AI Vision service unavailable (${baseUrl}): ${err?.message || err}`,
+      );
+    }
+  }
+
   /**
-   * ৭. ফেস ডিটেকশন ফলব্যাক চেক
+   * ৭. ফেস ডিটেকশন (AI Vision Service -> Sharp Aspect Fallback)
    */
   async detectFace(file?: Express.Multer.File) {
     if (!file) {
@@ -454,6 +592,27 @@ export class PhotoStudioService {
     try {
       const buffer = file.buffer || (file.path ? fs.readFileSync(file.path) : null);
       if (!buffer) return { hasFace: false };
+
+      const { baseUrl } = this.getAiVisionConfig();
+      try {
+        const form = new FormData();
+        form.append(
+          'file',
+          new Blob([new Uint8Array(buffer)], { type: file.mimetype || 'image/jpeg' }),
+          file.originalname || 'face.jpg',
+        );
+        const aiRes = await fetch(`${baseUrl}/api/v1/detect-face`, {
+          method: 'POST',
+          headers: this.buildAiHeaders(),
+          body: form,
+          signal: AbortSignal.timeout(5000),
+        });
+        if (aiRes.ok) {
+          return await aiRes.json();
+        }
+      } catch {
+        // AI Vision offline — fall through to lightweight Sharp check
+      }
 
       const meta = await sharp(buffer).metadata();
       const w = meta.width || 1;
@@ -467,6 +626,7 @@ export class PhotoStudioService {
         height: h,
         aspectRatio: ratio,
         isPortrait,
+        source: 'sharp_fallback',
       };
     } catch (e) {
       return { hasFace: false, error: e.message };
