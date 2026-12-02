@@ -5,12 +5,14 @@ import {
   Patch,
   Body,
   Param,
+  Res,
   UseInterceptors,
   UploadedFile,
   HttpCode,
   HttpStatus,
   BadRequestException,
 } from '@nestjs/common';
+import type { Response } from 'express';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { diskStorage } from 'multer';
 import * as path from 'path';
@@ -91,6 +93,57 @@ export class PhotoStudioController {
     @Body() dto: UpdateSettingsDto,
   ) {
     return this.photoStudioService.updateSettings(jobId, dto);
+  }
+
+  @Get('ai-health')
+  async aiHealth() {
+    return this.photoStudioService.getAiVisionHealth();
+  }
+
+  @Post('ai-process')
+  @HttpCode(HttpStatus.OK)
+  @UseInterceptors(
+    FileInterceptor('file', {
+      limits: { fileSize: 20 * 1024 * 1024 },
+    }),
+  )
+  async aiProcess(
+    @UploadedFile() file: Express.Multer.File,
+    @Res() res: Response,
+    @Body('bg_color_hex') bg_color_hex?: string,
+    @Body('backdrop_style') backdrop_style?: string,
+    @Body('suit_type') suit_type?: string,
+    @Body('target_width_px') target_width_px?: string,
+    @Body('target_height_px') target_height_px?: string,
+    @Body('auto_retouch') auto_retouch?: string,
+    @Body('brightness') brightness?: string,
+    @Body('contrast') contrast?: string,
+    @Body('warmth') warmth?: string,
+    @Body('sharpness') sharpness?: string,
+    @Body('response_format') response_format?: string,
+  ) {
+    const result = await this.photoStudioService.processPortraitViaAiDetailed(file, {
+      bg_color_hex,
+      backdrop_style,
+      suit_type,
+      target_width_px,
+      target_height_px,
+      auto_retouch,
+      brightness,
+      contrast,
+      warmth,
+      sharpness,
+      response_format,
+    });
+    for (const [k, v] of Object.entries(result.headers)) {
+      if (v) res.setHeader(k, v);
+    }
+    if (result.json) {
+      res.json(result.json);
+      return;
+    }
+    res.setHeader('Content-Type', result.contentType || 'image/jpeg');
+    res.send(result.buffer);
   }
 
   @Post('detect-face')
