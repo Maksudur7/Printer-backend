@@ -19,7 +19,7 @@ import { ReprintDesignJobDto } from './dto/reprint-design-job.dto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { StorageService } from '../../shared/storage/storage.service';
-import { designTotal, designUnitPrice, designMinQuantity, normalizeDesignPaper } from './design-pricing';
+import { designTotal, designUnitPrice, designMinQuantity, normalizeDesignPaper, designChargedUnitPrice, designChargedTotal } from './design-pricing';
 
 @Injectable()
 export class DesignStudioService {
@@ -487,12 +487,14 @@ export class DesignStudioService {
         ],
       },
     ];
-    // Displayed price must equal charged price: derive from pricing table.
+    // Displayed price must equal charged price: derive from pricing
+    // table at the normalized print paper (banner charges A3 rates,
+    // so showing the A4 unit price understated it by half).
     return templates.map((t: any) => ({
       ...t,
       minQuantity: designMinQuantity(t.serviceType),
-      unitPrice: designUnitPrice(t.serviceType),
-      defaultPrice: designTotal(t.serviceType,
+      unitPrice: designChargedUnitPrice(t.serviceType),
+      defaultPrice: designChargedTotal(t.serviceType,
         designMinQuantity(t.serviceType)).totalAmount,
     }));
   }

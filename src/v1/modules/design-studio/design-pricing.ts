@@ -78,3 +78,26 @@ export function designSheets(serviceType: string, copyCount: number): number {
   return String(serviceType || '').toUpperCase() === 'VISITING_CARD'
     ? Math.ceil(copies / 10) : copies;
 }
+
+/** All design services / document types the pricing table must expose. */
+export const DESIGN_SERVICES = [
+  'VISITING_CARD', 'ID_CARD_STUDENT', 'ID_CARD_OFFICE', 'BANNER', 'POSTER',
+  'LEAFLET', 'WEDDING_CARD', 'MILAD_CARD', 'CASH_MEMO', 'INVOICE',
+] as const;
+export const DOCUMENT_TYPES = [
+  'CV_RESUME', 'BIODATA', 'LEGAL_DEED', 'AFFIDAVIT', 'GENERAL_TYPING',
+  'GOVT_FORM',
+] as const;
+
+/**
+ * Unit price actually charged for a design service: the order flow
+ * normalizes the paper first (banner -> A3, visiting card -> A4 sheet,
+ * ID -> CR80, memo -> MEMO), so display pricing must do the same or
+ * the shown price differs from the charged price.
+ */
+export function designChargedUnitPrice(serviceType: string, doubleSide?: boolean): number {
+  return designUnitPrice(serviceType, normalizeDesignPaper(serviceType), doubleSide);
+}
+export function designChargedTotal(serviceType: string, copyCount: number, doubleSide?: boolean) {
+  return designTotal(serviceType, copyCount, normalizeDesignPaper(serviceType), doubleSide);
+}

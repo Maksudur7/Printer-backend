@@ -24,7 +24,7 @@ import { Throttle } from '@nestjs/throttler';
 import { CreatePhotoJobDto } from './dto/create-photo-job.dto';
 import { ReprintPhotoJobDto } from './dto/reprint-photo-job.dto';
 import { UpdateSettingsDto } from './dto/update-settings.dto';
-import { KioskAuthGuard } from '../../shared/guards/kiosk-auth.guard';
+import { KioskAuthGuard, KioskOrAdminGuard } from '../../shared/guards/kiosk-auth.guard';
 
 const stagingUploadDir = path.resolve(process.cwd(), 'uploads', 'staging');
 fs.mkdirSync(stagingUploadDir, { recursive: true });
@@ -85,6 +85,36 @@ export class PhotoStudioController {
       kind || 'sheet',
       needsReview === undefined ? undefined : needsReview === 'true',
     );
+  }
+
+  // ─── Operator review of AI-flagged photos (NEEDS_REVIEW) ────────────
+  // Admin JWT sees every kiosk; a kiosk secret (x-kiosk-secret +
+  // x-device-id for the list, job-derived for approve/reject) sees and
+  // acts on only its own jobs.
+  @UseGuards(KioskOrAdminGuard)
+  @Get('review')
+  async listNeedsReview(@Req() req: any) {
+    return this.photoStudioService.listNeedsReview(req.kiosk?.deviceId);
+  }
+
+  @UseGuards(KioskOrAdminGuard)
+  @Post('review/:jobId/approve')
+  @HttpCode(HttpStatus.OK)
+  async approveReviewJob(@Param('jobId') jobId: string, @Req() req: any) {
+    return this.photoStudioService.approveReviewJob(jobId, req.kiosk?.deviceId);
+  }
+
+  @UseGuards(KioskOrAdminGuard)
+  @Post('review/:jobId/reject')
+  @HttpCode(HttpStatus.OK)
+  async rejectReviewJob(
+    @Param('jobId') jobId: string,
+    @Body('reason') reason: string | undefined,
+    @Req() req: any,
+  ) {
+    return this.photoStudioService.rejectReviewJob(
+      jobId, req.kiosk?.deviceId,
+      typeof reason === 'string' ? reason.slice(0, 500) : undefined);
   }
 
   @Post('process/:jobId')
