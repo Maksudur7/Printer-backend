@@ -5,6 +5,7 @@ import {
   IsEnum,
   IsBoolean,
   IsIn,
+  Matches,
   Min,
   Max,
 } from 'class-validator';
@@ -19,7 +20,7 @@ import {
 
 export class UpdateSettingsDto {
   @IsOptional()
-  @IsString()
+  @Matches(/^#[0-9A-Fa-f]{6}$/, { message: 'bgColor must be a #RRGGBB hex color' })
   bgColor?: string;
 
   @IsOptional()
@@ -31,7 +32,7 @@ export class UpdateSettingsDto {
   govtPreset?: string;
 
   @IsOptional()
-  @IsString()
+  @IsIn(['none', 'male_blazer', 'female_blazer', 'blazer', 'sharee', 'panjabi'])
   suitType?: string;
 
   @IsOptional()
@@ -95,6 +96,7 @@ export class UpdateSettingsDto {
   @Type(() => Number)
   @IsNumber()
   @Min(1)
+  @Max(100)
   copyCount?: number;
 
   @IsOptional()

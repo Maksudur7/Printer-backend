@@ -81,9 +81,11 @@ export class BackupService {
     deletedFiles['photos/sheets'] = await this._deleteOldFiles('photos/sheets', days('RETENTION_PROCESSED_DAYS', 30), now);
     deletedFiles['designs/print'] = await this._deleteOldFiles('designs/print', days('RETENTION_DESIGN_DAYS', 90), now);
     deletedFiles['designs/print-files'] = await this._deleteOldFiles('designs/print-files', days('RETENTION_DESIGN_DAYS', 90), now);
-    deletedFiles['designs/previews'] = await this._deleteOldFiles('designs/previews', days('RETENTION_DESIGN_DAYS', 90), now);
+    deletedFiles['designs/preview'] = await this._deleteOldFiles('designs/preview', days('RETENTION_DESIGN_DAYS', 90), now);
     deletedFiles['documents'] = await this._deleteOldFiles('documents', days('RETENTION_DOCUMENT_DAYS', 90), now);
-    deletedFiles['documents/output-pdfs'] = await this._deleteOldFiles('documents/output-pdfs', days('RETENTION_DOCUMENT_DAYS', 90), now);
+    deletedFiles['documents/output'] = await this._deleteOldFiles('documents/output', days('RETENTION_DOCUMENT_DAYS', 90), now);
+    deletedFiles['documents/preview'] = await this._deleteOldFiles('documents/preview', days('RETENTION_DOCUMENT_DAYS', 90), now);
+    deletedFiles['photos/thumbnails'] = await this._deleteOldFiles('photos/thumbnails', days('RETENTION_PROCESSED_DAYS', 30), now);
 
     // 4. DB-তে path null করে দেওয়া (records অক্ষত থাকে analytics-এর জন্য, শুধু file paths null হয়)
     const updatedRecords = await this._nullifyExpiredPaths(now);
@@ -134,7 +136,7 @@ export class BackupService {
     return new Promise((resolve, reject) => {
       const pgDumpProcess = spawn('pg_dump', [dbUrl], {
         stdio: ['ignore', 'pipe', 'pipe'],
-        shell: true,
+        shell: false,
       });
 
       const gzipStream = zlib.createGzip({ level: 9 });
@@ -304,7 +306,7 @@ export class BackupService {
 
       const psqlProcess = spawn('psql', [dbUrl], {
         stdio: ['pipe', 'pipe', 'pipe'],
-        shell: true,
+        shell: false,
       });
 
       let stderrOutput = '';

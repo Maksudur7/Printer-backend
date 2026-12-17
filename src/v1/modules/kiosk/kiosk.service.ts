@@ -20,11 +20,15 @@ export class KioskService {
   async create(createKioskDto: CreateKioskDto) {
     const { name, deviceId, location } = createKioskDto;
 
-    const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:3000';
-    const targetUrl = `${frontendUrl}/upload?deviceId=${deviceId}`;
+    const frontendUrl = (process.env.FRONTEND_URL || 'http://localhost:3000').trim().replace(/\/$/, '');
+    const targetUrl = `${frontendUrl}/upload?deviceId=${encodeURIComponent(deviceId)}`;
 
     const qrCodeImage = await QRCode.toDataURL(targetUrl);
 
+    const existing = await this.prisma.kiosk.findUnique({ where: { deviceId } });
+    if (existing) {
+      throw new BadRequestException(`Kiosk ${deviceId} is already registered`);
+    }
     const apiSecret = crypto.randomBytes(32).toString('hex');
     const kiosk = await this.prisma.kiosk.create({
       data: { name, deviceId, location, qrCodeUrl: qrCodeImage, status: 'ONLINE', apiSecret },
@@ -55,22 +59,34 @@ export class KioskService {
 
   // Network configuration update (Wi-Fi, IP, Port)
   async updateNetwork(deviceId: string, networkDto: any) {
-    const { connectionType, wifiSsid, wifiPassword, wifiSecurity, localIp, localPort } = networkDto;
+    const str = (v: any, max: number) =>
+      v === undefined || v === null ? undefined : String(v).slice(0, max);
+    const port = Math.floor(Number(networkDto?.localPort));
+    const kiosk = await this.prisma.kiosk.findUnique({ where: { deviceId } });
+    if (!kiosk) throw new NotFoundException('Kiosk not found');
     return publicKiosk(await this.prisma.kiosk.update({
       where: { deviceId },
       data: {
-        connectionType: connectionType || 'WIFI',
-        wifiSsid,
-        wifiPassword,
-        wifiSecurity: wifiSecurity || 'WPA',
-        localIp,
-        localPort: localPort ? Number(localPort) : 8765,
+        connectionType: ['WIFI', 'ETHERNET'].includes(
+          String(networkDto?.connectionType || 'WIFI').toUpperCase())
+          ? String(networkDto.connectionType).toUpperCase() : 'WIFI',
+        wifiSsid: str(networkDto?.wifiSsid, 64),
+        wifiPassword: str(networkDto?.wifiPassword, 128),
+        wifiSecurity: ['WPA', 'WEP', 'NONE'].includes(
+          String(networkDto?.wifiSecurity || 'WPA').toUpperCase())
+          ? String(networkDto.wifiSecurity).toUpperCase() : 'WPA',
+        localIp: str(networkDto?.localIp, 45),
+        localPort: Number.isFinite(port) && port >= 1 && port <= 65535 ? port : 8765,
       },
     }));
   }
 
   // ৩. Paper ba Ink level update (Hardware/System theke ashbe)
   async updateStatus(deviceId: string, updateDto: UpdateKioskStatusDto) {
+    const STATUSES = ['ONLINE', 'OFFLINE', 'MAINTENANCE', 'OUT_OF_PAPER', 'OUT_OF_INK', 'SYSTEM_ERROR'];
+    if (updateDto.status !== undefined && !STATUSES.includes(updateDto.status)) {
+      throw new BadRequestException(`Invalid kiosk status: ${updateDto.status}`);
+    }
     let finalStatus: KioskStatus = updateDto.status as KioskStatus || 'ONLINE';
 
     // --- AUTO-OFF LOGIC ---
@@ -93,6 +109,10 @@ export class KioskService {
 
   // Admin manually toggles status
   async adminToggleStatus(deviceId: string, status: KioskStatus) {
+    const STATUSES = ['ONLINE', 'OFFLINE', 'MAINTENANCE', 'OUT_OF_PAPER', 'OUT_OF_INK', 'SYSTEM_ERROR'];
+    if (!STATUSES.includes(status)) {
+      throw new BadRequestException(`Invalid kiosk status: ${status}`);
+    }
     return publicKiosk(await this.prisma.kiosk.update({
         where: { deviceId },
         data: { status }
@@ -163,10 +183,18 @@ export class KioskService {
   async updateInfo(deviceId: string, data: { name?: string; location?: string }) {
     const kiosk = await this.prisma.kiosk.findUnique({ where: { deviceId } });
     if (!kiosk) throw new NotFoundException('Kiosk not found');
-
+    // Whitelist: body is untyped, so apiSecret/status/totalRevenue/
+    // wifiPassword must never be mass-assignable through this route.
+    const safe: { name?: string; location?: string } = {};
+    if (typeof data?.name === 'string' && data.name.trim()) {
+      safe.name = data.name.trim().slice(0, 200);
+    }
+    if (typeof data?.location === 'string') {
+      safe.location = data.location.slice(0, 200);
+    }
     return publicKiosk(await this.prisma.kiosk.update({
       where: { deviceId },
-      data,
+      data: safe,
     }));
   }
 

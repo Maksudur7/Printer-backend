@@ -55,8 +55,13 @@ export class OrderController {
     storage: diskStorage({
       destination: process.env.VERCEL ? '/tmp' : './uploads',
       filename: (req, file, cb) => {
-        const randomName = Array(32).fill(null).map(() => (Math.round(Math.random() * 16)).toString(16)).join('');
-        cb(null, `${randomName}${extname(file.originalname)}`);
+        const randomName = require('crypto').randomBytes(16).toString('hex');
+        // Extension from an allowlist, never raw client input
+        // (stored-XSS / executable upload via crafted originalname).
+        const ext = extname(file.originalname || '').toLowerCase();
+        const safeExt = ['.pdf', '.jpg', '.jpeg', '.png', '.gif', '.bmp',
+          '.tif', '.tiff', '.doc', '.docx'].includes(ext) ? ext : '.bin';
+        cb(null, `${randomName}${safeExt}`);
       },
     }),
     limits: { fileSize: 50 * 1024 * 1024 }, // 50MB max

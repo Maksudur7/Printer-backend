@@ -117,6 +117,7 @@ export class PhotoStudioController {
       typeof reason === 'string' ? reason.slice(0, 500) : undefined);
   }
 
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
   @Post('process/:jobId')
   @HttpCode(HttpStatus.OK)
   async triggerProcess(@Param('jobId') jobId: string) {
@@ -125,7 +126,7 @@ export class PhotoStudioController {
 
   @Get('job/:jobId')
   async getJobById(@Param('jobId') jobId: string) {
-    return this.photoStudioService.findById(jobId);
+    return this.photoStudioService.findByIdPublic(jobId);
   }
 
   @Get('token/:token')
@@ -142,6 +143,7 @@ export class PhotoStudioController {
     return this.photoStudioService.reprint(token, dto);
   }
 
+  @Throttle({ default: { limit: 20, ttl: 60000 } })
   @Patch('settings/:jobId')
   async updateSettings(
     @Param('jobId') jobId: string,
@@ -224,6 +226,7 @@ export class PhotoStudioController {
     return this.photoStudioService.detectFace(file);
   }
 
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
   @Post('compose-sheet')
   @HttpCode(HttpStatus.OK)
   @UseInterceptors(

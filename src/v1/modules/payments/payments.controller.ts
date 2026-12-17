@@ -52,9 +52,9 @@ export class PaymentsController {
     }
 
     const result = await this.paymentsService.paymentSuccess({ session_id, orderId });
-    const frontendUrl = process.env.FRONTEND_URL || ' http://localhost:3000';
+    const frontendUrl = (process.env.FRONTEND_URL || 'http://localhost:3000').trim().replace(/\/$/, '');
 
-    return res.redirect(`${frontendUrl}/payment/success?orderId=${result.orderId}`);
+    return res.redirect(`${frontendUrl}/payment/success?orderId=${encodeURIComponent(result.orderId)}`);
   }
 
   // SSLCommerz IPN + success callback (server-validated in service)
@@ -67,17 +67,17 @@ export class PaymentsController {
   async sslcommerzSuccess(@Body() body: any, @Res() res: any) {
     const result: any = await this.paymentsService.completeGatewayPayment('SSLCOMMERZ', body);
     const frontendUrl = (process.env.FRONTEND_URL || 'http://localhost:3000').trim();
-    return res.redirect(`${frontendUrl}/payment/success?orderId=${result.orderId}`);
+    return res.redirect(`${frontendUrl}/payment/success?orderId=${encodeURIComponent(result.orderId)}`);
   }
 
   @Get('bkash/callback')
   async bkashCallback(@Query() query: any, @Res() res: any) {
     const frontendUrl = (process.env.FRONTEND_URL || 'http://localhost:3000').trim();
     if (query.status !== 'success') {
-      return res.redirect(`${frontendUrl}/checkout?orderId=${query.orderId}&status=failed`);
+      return res.redirect(`${frontendUrl}/checkout?orderId=${encodeURIComponent(query.orderId || '')}&status=failed`);
     }
     const result: any = await this.paymentsService.completeGatewayPayment('BKASH', query);
-    return res.redirect(`${frontendUrl}/payment/success?orderId=${result.orderId}`);
+    return res.redirect(`${frontendUrl}/payment/success?orderId=${encodeURIComponent(result.orderId)}`);
   }
 
   @Post('nagad/callback')
