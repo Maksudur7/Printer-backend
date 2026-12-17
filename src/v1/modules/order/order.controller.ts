@@ -9,12 +9,14 @@ import * as fs from 'fs';
 import { UpdateOrderDto } from './dto/update-order.dto';
 import { JwtAuthGuard } from '../../shared/guards/jwt-auth.guard';
 import { RolesGuard, Roles } from '../../shared/guards/roles.guard';
+import { KioskAuthGuard, KioskOrAdminGuard } from '../../shared/guards/kiosk-auth.guard';
 
 @Controller('v1/order')
 export class OrderController {
   private readonly logger = new Logger(OrderController.name);
   constructor(private readonly orderService: OrderService) {}
 
+  @UseGuards(KioskOrAdminGuard)
   @Get('download/:filename')
   async downloadFile(@Param('filename') filename: string, @Res() res: Response) {
     try {
@@ -70,11 +72,14 @@ export class OrderController {
     return await this.orderService.createOrder(body, file);
   }
 
+  @UseGuards(KioskAuthGuard)
   @Get('pending/:kioskId')
   async getPending(@Param('kioskId') kioskId: string) {
     return await this.orderService.getPendingOrders(kioskId);
   }
 
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('ADMIN', 'SUPER_ADMIN')
   @Get()
   async findAll(@Query('page') page?: string, @Query('limit') limit?: string) {
     const pageNum = page ? parseInt(page, 10) : 1;

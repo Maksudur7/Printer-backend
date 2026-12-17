@@ -20,6 +20,49 @@ export class PaymentsService {
     }
   }
 
+  /** Real downloadable URL for dispatch; studio orders may only have filePath. */
+  private async resolveFileUrl(order: any): Promise<string | null> {
+    if (order.fileUrl) return order.fileUrl;
+    let rel = order.filePath as string | null;
+    if (!rel && order.serviceType === 'PHOTO_STUDIO') {
+      const job = await this.prisma.photoJob.findUnique({ where: { orderId: order.id } });
+      rel = job?.sheetImagePath || job?.processedImagePath || job?.originalImagePath || null;
+    }
+    if (!rel) return null;
+    const appUrl = (process.env.BACKEND_URL || process.env.APP_URL || 'http://localhost:5000').replace(/\/$/, '');
+    const clean = String(rel).replace(/\\/g, '/').replace(/^\.?\/?uploads\//, '');
+    return `${appUrl}/uploads/${clean}`;
+  }
+
+  private async dispatchPrint(order: any) {
+    const kiosk: any = await this.prisma.kiosk.findUnique({
+      where: { deviceId: order.kioskId },
+      include: { printers: { where: { isActive: true } } },
+    });
+    let selectedPrinter: any = null;
+    if (kiosk?.printers?.length > 0) {
+      selectedPrinter = order.isColor
+        ? kiosk.printers.find((p: any) => p.supportsColor) || kiosk.printers[0]
+        : kiosk.printers.find((p: any) => p.supportsBW) || kiosk.printers[0];
+    }
+    return this.printGateway.sendPrintJob(order.kioskId, {
+      orderId: order.id,
+      orderNumber: order.orderNumber,
+      fileUrl: await this.resolveFileUrl(order),
+      filePath: order.filePath || null,
+      fileName: order.fileName,
+      pageCount: order.pageCount,
+      copyCount: order.copyCount,
+      isColor: order.isColor,
+      isDuplex: order.isDuplex,
+      orientation: order.orientation,
+      paperSize: order.paperSize || 'A4',
+      fitMode: order.fitMode || 'fit',
+      targetPrinter: selectedPrinter?.windowsName || null,
+      totalAmount: order.totalAmount,
+    });
+  }
+
   async initPayment(orderId: string, method?: string) {
     const order = await this.prisma.order.findUnique({ where: { id: orderId } });
     if (!order) {
@@ -32,23 +75,15 @@ export class PaymentsService {
 
     const selectedMethod = (method || 'STRIPE').toUpperCase();
 
-    // If Stripe key is missing or not card payment, allow simulation / gateway redirect fallback
+    // Non-Stripe gateways (bKash/Nagad/SSLCommerz) are NOT integrated yet:
+    // never create a payment record or mark anything paid here.
     if (!process.env.STRIPE_SECRET_KEY || selectedMethod !== 'STRIPE') {
-      // Record payment attempt in DB
-      await this.prisma.payment.create({
-        data: {
-          orderId: order.id,
-          amount: order.totalAmount || 0,
-          method: (selectedMethod in ['CASH', 'BKASH', 'NAGAD', 'SSLCOMMERZ', 'STRIPE'] ? selectedMethod : 'STRIPE') as any,
-          transactionId: `TXN-${Date.now()}-${order.id.slice(0, 8)}`,
-        },
-      });
-
       return {
-        message: 'Payment initiated successfully',
+        message: `${selectedMethod} payment is not available yet; order remains unpaid`,
         paymentUrl: null,
         url: null,
-        success: true,
+        success: false,
+        paymentStatus: 'PENDING',
       };
     }
 
@@ -130,51 +165,8 @@ export class PaymentsService {
           });
         });
 
-        // ৩. কিওস্ক এবং এর printers তথ্য খুঁজে বের করা
-        const kiosk: any = await this.prisma.kiosk.findUnique({
-          where: { deviceId: updatedOrder.kioskId },
-          include: {
-            printers: {
-              where: { isActive: true },
-            },
-          },
-        });
-
-        let selectedPrinter: any = null;
-        if (kiosk?.printers && kiosk.printers.length > 0) {
-          if (updatedOrder.isColor) {
-            selectedPrinter =
-              kiosk.printers.find((p: any) => p.supportsColor) ||
-              kiosk.printers[0];
-          } else {
-            selectedPrinter =
-              kiosk.printers.find((p: any) => p.supportsBW) ||
-              kiosk.printers[0];
-          }
-        }
-
-        // ৪. Kiosk software এ socket-এর মাধ্যমে print job পাঠানো
-        const jobSent = this.printGateway.sendPrintJob(updatedOrder.kioskId, {
-          orderId: updatedOrder.id,
-          orderNumber: updatedOrder.orderNumber,
-          fileUrl: updatedOrder.fileUrl,
-          fileName: updatedOrder.fileName,
-          pageCount: updatedOrder.pageCount,
-          copyCount: updatedOrder.copyCount,
-          isColor: updatedOrder.isColor,
-          isDuplex: updatedOrder.isDuplex,
-          orientation: updatedOrder.orientation,
-          paperSize: (updatedOrder as any).paperSize || 'A4',
-          fitMode: (updatedOrder as any).fitMode || 'fit',
-          targetPrinter: selectedPrinter?.windowsName || null,
-          totalAmount: updatedOrder.totalAmount,
-        });
-
-        if (!jobSent) {
-          console.warn(
-            `Kiosk ${updatedOrder.kioskId} is OFFLINE. Order ${orderId} queued in DB.`,
-          );
-        }
+        const jobSent = await this.dispatchPrint(updatedOrder);
+        if (!jobSent) console.warn(`Kiosk ${updatedOrder.kioskId} OFFLINE. Order ${orderId} queued.`);
 
         return { message: 'Payment successful', orderId };
       }
@@ -186,25 +178,39 @@ export class PaymentsService {
     }
   }
 
-  // Cash payment intent — record payment, mark order COMPLETED, and dispatch to kiosk
+  /** Intent only: order stays PENDING/WAITING_FOR_PAYMENT, nothing dispatched. */
   async recordCashIntent(orderId: string) {
     const order = await this.prisma.order.findUnique({ where: { id: orderId } });
     if (!order) throw new NotFoundException('Order not found');
     if (order.paymentStatus === 'COMPLETED') {
-      return { message: 'Order already paid', orderId };
+      return { message: 'Order already paid', orderId, success: true };
     }
+    return {
+      message: 'Cash intent recorded. Operator must confirm cash receipt via /cash-confirm.',
+      orderId,
+      success: true,
+      requiresOperatorConfirmation: true,
+      paymentStatus: order.paymentStatus,
+      printStatus: order.printStatus,
+      totalAmount: order.totalAmount,
+    };
+  }
 
-    // Record cash payment
+  /** Called only from authenticated kiosk/admin cash-confirm endpoint. */
+  async confirmCashPayment(orderId: string) {
+    const order = await this.prisma.order.findUnique({ where: { id: orderId } });
+    if (!order) throw new NotFoundException('Order not found');
+    if (order.paymentStatus === 'COMPLETED') {
+      return { message: 'Order already paid', orderId, success: true };
+    }
     await this.prisma.payment.create({
       data: {
         orderId: order.id,
         amount: order.totalAmount || 0,
         method: 'CASH',
-        transactionId: `CASH-INTENT-${Date.now()}-${order.id.slice(0, 8)}`,
+        transactionId: `CASH-CONFIRMED-${Date.now()}-${order.id.slice(0, 8)}`,
       },
     });
-
-    // Mark order as COMPLETED and QUEUED
     const updatedOrder = await this.prisma.order.update({
       where: { id: orderId },
       data: {
@@ -213,50 +219,14 @@ export class PaymentsService {
         paidAmount: order.totalAmount || 0,
       },
     });
-
-    // Dispatch print job to kiosk
-    const kiosk: any = await this.prisma.kiosk.findUnique({
-      where: { deviceId: updatedOrder.kioskId },
-      include: {
-        printers: {
-          where: { isActive: true },
-        },
-      },
-    });
-
-    let selectedPrinter: any = null;
-    if (kiosk?.printers && kiosk.printers.length > 0) {
-      if (updatedOrder.isColor) {
-        selectedPrinter =
-          kiosk.printers.find((p: any) => p.supportsColor) ||
-          kiosk.printers[0];
-      } else {
-        selectedPrinter =
-          kiosk.printers.find((p: any) => p.supportsBW) ||
-          kiosk.printers[0];
-      }
-    }
-
-    this.printGateway.sendPrintJob(updatedOrder.kioskId, {
-      orderId: updatedOrder.id,
-      orderNumber: updatedOrder.orderNumber,
-      fileUrl: updatedOrder.fileUrl,
-      fileName: updatedOrder.fileName,
-      pageCount: updatedOrder.pageCount,
-      copyCount: updatedOrder.copyCount,
-      isColor: updatedOrder.isColor,
-      isDuplex: updatedOrder.isDuplex,
-      orientation: updatedOrder.orientation,
-      paperSize: (updatedOrder as any).paperSize || 'A4',
-      fitMode: (updatedOrder as any).fitMode || 'fit',
-      targetPrinter: selectedPrinter?.windowsName || null,
-      totalAmount: updatedOrder.totalAmount,
-    });
-
+    const dispatched = await this.dispatchPrint(updatedOrder);
     return {
-      message: 'Cash payment recorded and print job queued.',
+      message: dispatched
+        ? 'Cash confirmed and print job dispatched.'
+        : 'Cash confirmed; kiosk offline, order queued for pending poll.',
       orderId,
       success: true,
+      dispatched,
     };
   }
 
@@ -292,32 +262,7 @@ export class PaymentsService {
         });
       });
 
-      // Dispatch print job
-      const kiosk: any = await this.prisma.kiosk.findUnique({
-        where: { deviceId: order.kioskId },
-        include: { printers: { where: { isActive: true } } },
-      });
-
-      let selectedPrinter: any = null;
-      if (kiosk?.printers?.length > 0) {
-        selectedPrinter = order.isColor
-          ? kiosk.printers.find((p: any) => p.supportsColor) || kiosk.printers[0]
-          : kiosk.printers.find((p: any) => p.supportsBW) || kiosk.printers[0];
-      }
-
-      this.printGateway.sendPrintJob(order.kioskId, {
-        orderId: order.id,
-        orderNumber: order.orderNumber,
-        fileUrl: order.fileUrl,
-        fileName: order.fileName,
-        pageCount: order.pageCount,
-        copyCount: order.copyCount,
-        isColor: order.isColor,
-        isDuplex: order.isDuplex,
-        orientation: order.orientation,
-        targetPrinter: selectedPrinter?.windowsName || null,
-        totalAmount: order.totalAmount,
-      });
+      await this.dispatchPrint(order);
     }
 
     return { received: true };

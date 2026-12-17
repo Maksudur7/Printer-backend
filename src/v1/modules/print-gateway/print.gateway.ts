@@ -10,6 +10,7 @@ import {
 import { Server, Socket } from 'socket.io';
 import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../../shared/prisma/prisma.service';
+import { timingSafeEqualStr } from '../../shared/guards/kiosk-auth.guard';
 
 @Injectable()
 @WebSocketGateway({
@@ -31,6 +32,8 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
 
   private readonly logger = new Logger(PrintGateway.name);
   private kioskSockets = new Map<string, string>();
+  /** In-memory ack tracking; durable queue needs a DB migration (see report). */
+  private pendingAcks = new Map<string, { deviceId: string; payload: any; attempts: number; timer?: NodeJS.Timeout }>();
 
   constructor(private readonly prisma: PrismaService) { }
 
@@ -41,19 +44,21 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
     const deviceId = client.handshake.auth?.deviceId ||
       client.handshake.query?.deviceId;
 
-    // Verify against kiosk's stored API secret if one is configured in DB
-    if (deviceId) {
-      const kiosk = await this.prisma.kiosk.findUnique({ where: { deviceId } });
-      if (kiosk && (kiosk as any).apiSecret) {
-        if (!token || (kiosk as any).apiSecret !== token) {
-          this.logger.warn(`Invalid kiosk token for ${deviceId}: ${client.id}`);
-          client.disconnect(true);
-          return;
-        }
-      }
-    }
+    // Kiosk auth is REQUIRED: deviceId + matching per-device apiSecret.
+    const reject = (reason: string) => {
+      this.logger.warn(`Kiosk WS rejected (${reason}): ${client.id}`);
+      client.emit('auth_error', { success: false, error: reason });
+      client.disconnect(true);
+    };
+    if (!deviceId) return reject('deviceId is required');
+    if (!token) return reject('kiosk token is required');
+    const kiosk = await this.prisma.kiosk.findUnique({ where: { deviceId: String(deviceId) } });
+    if (!kiosk) return reject('unknown kiosk');
+    if (!kiosk.apiSecret) return reject('kiosk secret not provisioned; admin must rotate/provision it');
+    if (!timingSafeEqualStr(String(token), kiosk.apiSecret)) return reject('invalid kiosk token');
 
-    this.logger.log(`Client connected to /kiosk: ${client.id} (device: ${deviceId || 'unspecified'})`);
+    client.data.deviceId = String(deviceId);
+    this.logger.log(`Kiosk connected: ${client.id} (device: ${deviceId})`);
   }
 
   handleDisconnect(client: Socket) {
@@ -73,6 +78,11 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
     @ConnectedSocket() client: Socket,
   ) {
     const { deviceId, name, printers } = data;
+    if (!client.data.deviceId || client.data.deviceId !== deviceId) {
+      client.emit('kiosk:registered', { success: false, error: 'deviceId does not match authenticated kiosk' });
+      client.disconnect(true);
+      return;
+    }
     this.kioskSockets.set(deviceId, client.id);
     client.join(deviceId);
 
@@ -573,19 +583,55 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
   // ─── Send Print Job to Kiosk ──────────────────────────────────────────────
   // Payment complete hole Order Service ei method call korbe
 
+  @SubscribeMessage('print:ack')
+  async handlePrintAck(
+    @MessageBody() data: { orderId: string },
+    @ConnectedSocket() client: Socket,
+  ) {
+    const pending = this.pendingAcks.get(data?.orderId);
+    if (pending && pending.deviceId === client.data.deviceId) {
+      if (pending.timer) clearTimeout(pending.timer);
+      this.pendingAcks.delete(data.orderId);
+      await this.prisma.order.updateMany({
+        where: { id: data.orderId, printStatus: 'QUEUED' },
+        data: { printStatus: 'PRINTING' },
+      }).catch(() => null);
+      this.logger.log(`Print job ACK: ${data.orderId}`);
+    }
+    return { success: true };
+  }
+
   sendPrintJob(deviceId: string, orderData: any): boolean {
     const socketId = this.kioskSockets.get(deviceId);
-
     if (!socketId) {
-      this.logger.warn(`Kiosk NOT connected: ${deviceId}`);
+      this.logger.warn(`Kiosk NOT connected: ${deviceId} (order stays QUEUED for pending poll)`);
       return false;
     }
-
-    // Specific kiosk-ke print job pathao
-    this.server.to(socketId).emit('print:new-job', orderData);
-    this.logger.log(
-      `Print job sent to Kiosk: ${deviceId} | Order: ${orderData.orderId}`,
-    );
+    const payload = { ...orderData, jobId: orderData.orderId, ackRequired: true, attempt: 1 };
+    this.server.to(socketId).emit('print:new-job', payload);
+    this.logger.log(`Print job sent to Kiosk: ${deviceId} | Order: ${orderData.orderId}`);
+    // Retry up to 3 times if the agent never ACKs (in-memory; durable
+    // queue/retry across restarts needs a migration — pending poll covers it).
+    if (orderData.orderId) {
+      const entry = { deviceId, payload, attempts: 1, timer: undefined as NodeJS.Timeout | undefined };
+      const schedule = () => {
+        entry.timer = setTimeout(() => {
+          if (!this.pendingAcks.has(orderData.orderId)) return;
+          if (entry.attempts >= 3) {
+            this.logger.warn(`Print job ${orderData.orderId}: no ACK after 3 attempts, stays QUEUED`);
+            this.pendingAcks.delete(orderData.orderId);
+            return;
+          }
+          entry.attempts += 1;
+          const sid = this.kioskSockets.get(deviceId);
+          if (sid) this.server.to(sid).emit('print:new-job', { ...payload, attempt: entry.attempts });
+          schedule();
+        }, 30000);
+        entry.timer.unref?.();
+      };
+      this.pendingAcks.set(orderData.orderId, entry);
+      schedule();
+    }
     return true;
   }
 

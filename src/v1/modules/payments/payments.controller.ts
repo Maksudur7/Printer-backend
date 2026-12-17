@@ -3,6 +3,7 @@ import type { RawBodyRequest } from '@nestjs/common';
 import { PaymentsService } from './payments.service';
 import { JwtAuthGuard } from '../../shared/guards/jwt-auth.guard';
 import { RolesGuard, Roles } from '../../shared/guards/roles.guard';
+import { KioskOrAdminGuard } from '../../shared/guards/kiosk-auth.guard';
 import type { Request } from 'express';
 
 @Controller('v1/payments')
@@ -22,13 +23,22 @@ export class PaymentsController {
     return this.paymentsService.initPayment(orderId, body?.method);
   }
 
-  // Cash payment intent — records intent without marking COMPLETED
+  // Cash payment INTENT only: never marks paid/queued, never dispatches.
   @Post('cash-intent')
   async cashIntent(@Body() body: { orderId: string }) {
-    if (!body?.orderId) {
-      throw new BadRequestException('Order ID is required');
-    }
+    if (!body?.orderId) throw new BadRequestException('Order ID is required');
     return this.paymentsService.recordCashIntent(body.orderId);
+  }
+
+  // Operator (authenticated kiosk or admin) confirms cash was received.
+  @UseGuards(KioskOrAdminGuard)
+  @Post('cash-confirm')
+  async cashConfirm(@Body() body: { orderId: string; operatorConfirmed?: boolean }) {
+    if (!body?.orderId) throw new BadRequestException('Order ID is required');
+    if (body.operatorConfirmed !== true) {
+      throw new BadRequestException('operatorConfirmed=true is required');
+    }
+    return this.paymentsService.confirmCashPayment(body.orderId);
   }
 
   @Get('success')

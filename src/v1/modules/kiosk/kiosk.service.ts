@@ -4,6 +4,14 @@ import { PrismaService } from '../../shared/prisma/prisma.service';
 import { UpdateKioskStatusDto } from './dto/update-kiosk.dto';
 import * as QRCode from 'qrcode';
 import { KioskStatus } from '@prisma/client';
+import * as crypto from 'crypto';
+
+/** Strip secrets before any kiosk object leaves the server. */
+export function publicKiosk<T extends Record<string, any>>(kiosk: T): Omit<T, 'apiSecret' | 'wifiPassword'> {
+  if (!kiosk) return kiosk;
+  const { apiSecret, wifiPassword, ...rest } = kiosk as any;
+  return rest;
+}
 
 @Injectable()
 export class KioskService {
@@ -17,15 +25,12 @@ export class KioskService {
 
     const qrCodeImage = await QRCode.toDataURL(targetUrl);
 
-    return this.prisma.kiosk.create({
-      data: {
-        name,
-        deviceId,
-        location,
-        qrCodeUrl: qrCodeImage,
-        status: 'ONLINE',
-      },
+    const apiSecret = crypto.randomBytes(32).toString('hex');
+    const kiosk = await this.prisma.kiosk.create({
+      data: { name, deviceId, location, qrCodeUrl: qrCodeImage, status: 'ONLINE', apiSecret },
     });
+    // apiSecret returned exactly once, at provisioning time.
+    return { ...publicKiosk(kiosk), apiSecret };
   }
 
   // ২. Heartbeat Update
@@ -35,22 +40,23 @@ export class KioskService {
 
     // If device was forced OFFLINE by admin, don't auto-online it
     if (kiosk.status === 'MAINTENANCE' || kiosk.status === 'OFFLINE') {
-        return kiosk;
+        return publicKiosk(kiosk);
     }
 
-    return this.prisma.kiosk.update({
+    const updated = await this.prisma.kiosk.update({
       where: { deviceId },
       data: {
         lastHeartbeat: new Date(),
         status: 'ONLINE',
       },
     });
+    return publicKiosk(updated);
   }
 
   // Network configuration update (Wi-Fi, IP, Port)
   async updateNetwork(deviceId: string, networkDto: any) {
     const { connectionType, wifiSsid, wifiPassword, wifiSecurity, localIp, localPort } = networkDto;
-    return this.prisma.kiosk.update({
+    return publicKiosk(await this.prisma.kiosk.update({
       where: { deviceId },
       data: {
         connectionType: connectionType || 'WIFI',
@@ -60,7 +66,7 @@ export class KioskService {
         localIp,
         localPort: localPort ? Number(localPort) : 8765,
       },
-    });
+    }));
   }
 
   // ৩. Paper ba Ink level update (Hardware/System theke ashbe)
@@ -74,7 +80,7 @@ export class KioskService {
         finalStatus = 'OUT_OF_INK';
     }
 
-    return this.prisma.kiosk.update({
+    return publicKiosk(await this.prisma.kiosk.update({
       where: { deviceId },
       data: {
         status: finalStatus,
@@ -82,15 +88,15 @@ export class KioskService {
         inkLevel: updateDto.inkLevel,
         lastError: updateDto.status === 'SYSTEM_ERROR' ? 'Hardware Failure' : null
       },
-    });
+    }));
   }
 
   // Admin manually toggles status
   async adminToggleStatus(deviceId: string, status: KioskStatus) {
-    return this.prisma.kiosk.update({
+    return publicKiosk(await this.prisma.kiosk.update({
         where: { deviceId },
         data: { status }
-    });
+    }));
   }
 
   // Admin Dashboard Statistics
@@ -105,20 +111,19 @@ export class KioskService {
         onlineCount: online,
         errorCount: errors,
         totalRevenue: totalRev,
-        devices: kiosks
+        devices: kiosks.map(publicKiosk)
     };
   }
 
   async findAll() {
-    return this.prisma.kiosk.findMany({
-      orderBy: { createdAt: 'desc' },
-    });
+    const kiosks = await this.prisma.kiosk.findMany({ orderBy: { createdAt: 'desc' } });
+    return kiosks.map(publicKiosk);
   }
 
   async findOne(deviceId: string) {
     const kiosk = await this.prisma.kiosk.findUnique({ where: { deviceId } });
     if (!kiosk) throw new NotFoundException('Kiosk not found');
-    return kiosk;
+    return publicKiosk(kiosk);
   }
 
   // ৪. কিওস্ক ডিলিট করা (Cascade with atomic $transaction)
@@ -159,9 +164,16 @@ export class KioskService {
     const kiosk = await this.prisma.kiosk.findUnique({ where: { deviceId } });
     if (!kiosk) throw new NotFoundException('Kiosk not found');
 
-    return this.prisma.kiosk.update({
+    return publicKiosk(await this.prisma.kiosk.update({
       where: { deviceId },
       data,
-    });
+    }));
+  }
+
+  /** Admin: provision/rotate a kiosk secret. Returned once. */
+  async rotateSecret(deviceId: string) {
+    const apiSecret = crypto.randomBytes(32).toString('hex');
+    const kiosk = await this.prisma.kiosk.update({ where: { deviceId }, data: { apiSecret } });
+    return { ...publicKiosk(kiosk), apiSecret };
   }
 };

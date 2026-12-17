@@ -1,0 +1,129 @@
+import {
+  Injectable,
+  CanActivate,
+  ExecutionContext,
+  UnauthorizedException,
+} from '@nestjs/common';
+import * as crypto from 'crypto';
+import * as jwt from 'jsonwebtoken';
+import { PrismaService } from '../prisma/prisma.service';
+
+/** Constant-time string comparison (length-safe). */
+export function timingSafeEqualStr(a: string, b: string): boolean {
+  const ba = Buffer.from(a || '');
+  const bb = Buffer.from(b || '');
+  if (ba.length !== bb.length) {
+    // Still do a comparison to avoid trivial length timing leaks.
+    crypto.timingSafeEqual(ba, ba);
+    return false;
+  }
+  return crypto.timingSafeEqual(ba, bb);
+}
+
+function extractSecret(req: any): string {
+  const header = req.headers?.['x-kiosk-secret'];
+  if (header) return String(header);
+  const auth = req.headers?.authorization;
+  if (auth?.startsWith('Bearer ')) return auth.slice(7);
+  return '';
+}
+
+async function resolveDeviceId(prisma: PrismaService, req: any): Promise<string> {
+  const direct =
+    req.params?.deviceId ||
+    req.params?.kioskId ||
+    req.body?.kioskId ||
+    req.body?.deviceId ||
+    req.headers?.['x-device-id'];
+  if (direct) return String(direct);
+  const orderId = req.body?.orderId || req.params?.orderId;
+  if (orderId) {
+    const order = await prisma.order.findUnique({
+      where: { id: String(orderId) },
+      select: { kioskId: true },
+    });
+    if (order) return order.kioskId;
+  }
+  return '';
+}
+
+/**
+ * Authenticates a physical kiosk/agent by its per-device apiSecret.
+ * Header: `x-kiosk-secret: <secret>` (or Bearer). Kiosks without a
+ * provisioned secret are rejected — rotate via POST /v1/kiosk/admin/rotate-secret/:deviceId.
+ */
+@Injectable()
+export class KioskAuthGuard implements CanActivate {
+  constructor(private readonly prisma: PrismaService) {}
+
+  async canActivate(context: ExecutionContext): Promise<boolean> {
+    const req = context.switchToHttp().getRequest();
+    const deviceId = await resolveDeviceId(this.prisma, req);
+    if (!deviceId) {
+      throw new UnauthorizedException('Kiosk deviceId is required');
+    }
+    const kiosk = await this.prisma.kiosk.findUnique({ where: { deviceId } });
+    if (!kiosk) throw new UnauthorizedException('Unknown kiosk');
+    if (!kiosk.apiSecret) {
+      throw new UnauthorizedException(
+        'Kiosk secret not provisioned; admin must rotate/provision it first',
+      );
+    }
+    const secret = extractSecret(req);
+    if (!secret || !timingSafeEqualStr(secret, kiosk.apiSecret)) {
+      throw new UnauthorizedException('Invalid kiosk secret');
+    }
+    req.kiosk = { deviceId: kiosk.deviceId, id: kiosk.id };
+    return true;
+  }
+}
+
+/** Allows an authenticated admin JWT OR a valid kiosk secret (operator actions). */
+@Injectable()
+export class KioskOrAdminGuard implements CanActivate {
+  constructor(private readonly prisma: PrismaService) {}
+
+  async canActivate(context: ExecutionContext): Promise<boolean> {
+    const req = context.switchToHttp().getRequest();
+    const auth = req.headers?.authorization;
+    const jwtSecret = process.env.JWT_SECRET;
+    if (auth?.startsWith('Bearer ') && jwtSecret && !req.headers?.['x-kiosk-secret']) {
+      try {
+        const decoded = jwt.verify(auth.slice(7), jwtSecret, {
+          algorithms: ['HS256'],
+        }) as any;
+        if (
+          ['ADMIN', 'SUPER_ADMIN'].includes(decoded.role) &&
+          (decoded.isApproved || decoded.role === 'SUPER_ADMIN')
+        ) {
+          req.user = decoded;
+          return true;
+        }
+      } catch {
+        // fall through to kiosk-secret check
+      }
+    }
+    return new KioskAuthGuard(this.prisma).canActivate(context);
+  }
+}
+
+/** Kiosk registration: admin JWT or shared KIOSK_REGISTRATION_SECRET header. */
+@Injectable()
+export class KioskRegistrationGuard implements CanActivate {
+  constructor(private readonly prisma: PrismaService) {}
+
+  async canActivate(context: ExecutionContext): Promise<boolean> {
+    const req = context.switchToHttp().getRequest();
+    const regSecret = (process.env.KIOSK_REGISTRATION_SECRET || '').trim();
+    const provided = String(req.headers?.['x-registration-secret'] || '');
+    if (regSecret && provided && timingSafeEqualStr(provided, regSecret)) {
+      return true;
+    }
+    // Otherwise require admin JWT.
+    return new KioskOrAdminGuard(this.prisma).canActivate(context).catch(() => {
+      throw new UnauthorizedException(
+        'Kiosk registration requires admin auth or x-registration-secret',
+      );
+    });
+  }
+}
