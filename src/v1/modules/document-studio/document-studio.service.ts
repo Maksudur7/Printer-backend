@@ -15,6 +15,7 @@ import {
 import { CreateDocumentJobDto } from './dto/create-document-job.dto';
 import { ReprintDocumentJobDto } from './dto/reprint-document-job.dto';
 import * as fs from 'fs';
+import { documentTotal } from '../design-studio/design-pricing';
 
 @Injectable()
 export class DocumentStudioService {
@@ -73,10 +74,11 @@ export class DocumentStudioService {
       return !!exists;
     });
 
-    const pageCount = Number(dto.pageCount) || 1;
-    const copyCount = Number(dto.copyCount) || 1;
-    const unitPrice = Number(dto.unitPrice) || (dto.isColor ? 10.0 : 5.0);
-    const totalAmount = unitPrice * pageCount * copyCount;
+    // Server-side pricing; client dto.unitPrice ignored.
+    const priced = documentTotal(dto.docType, Number(dto.pageCount) || 1, Number(dto.copyCount) || 1, dto.isColor);
+    const pageCount = priced.pageCount;
+    const copyCount = priced.copyCount;
+    const totalAmount = priced.totalAmount;
 
     // Create Order for billing
     const order = await this.prisma.order.create({
@@ -231,8 +233,7 @@ export class DocumentStudioService {
     }
 
     const copyCount = Number(dto.copyCount) || job.copyCount || 1;
-    const unitPrice = job.totalAmount / (job.copyCount * (job.pageCount || 1)) || (job.isColor ? 10 : 5);
-    const reprintAmount = unitPrice * (job.pageCount || 1) * copyCount;
+    const reprintAmount = documentTotal(job.docType, job.pageCount || 1, copyCount, job.isColor).totalAmount;
 
     const updatedJob = await this.prisma.documentJob.update({
       where: { token: job.token },

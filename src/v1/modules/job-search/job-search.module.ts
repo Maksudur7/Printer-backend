@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { JobSearchController } from './job-search.controller';
 import { JobSearchService } from './job-search.service';
+import { OtpService } from './otp.service';
 import { PhotoStudioModule } from '../photo-studio/photo-studio.module';
 import { DesignStudioModule } from '../design-studio/design-studio.module';
 import { DocumentStudioModule } from '../document-studio/document-studio.module';
@@ -14,7 +15,7 @@ import { CustomerModule } from '../customer/customer.module';
     CustomerModule,
   ],
   controllers: [JobSearchController],
-  providers: [JobSearchService],
+  providers: [JobSearchService, OtpService],
   exports: [JobSearchService],
 })
 export class JobSearchModule {}

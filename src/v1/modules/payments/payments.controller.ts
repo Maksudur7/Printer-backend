@@ -57,6 +57,34 @@ export class PaymentsController {
     return res.redirect(`${frontendUrl}/payment/success?orderId=${result.orderId}`);
   }
 
+  // SSLCommerz IPN + success callback (server-validated in service)
+  @Post('sslcommerz/ipn')
+  async sslcommerzIpn(@Body() body: any) {
+    return this.paymentsService.completeGatewayPayment('SSLCOMMERZ', body);
+  }
+
+  @Post('sslcommerz/success')
+  async sslcommerzSuccess(@Body() body: any, @Res() res: any) {
+    const result: any = await this.paymentsService.completeGatewayPayment('SSLCOMMERZ', body);
+    const frontendUrl = (process.env.FRONTEND_URL || 'http://localhost:3000').trim();
+    return res.redirect(`${frontendUrl}/payment/success?orderId=${result.orderId}`);
+  }
+
+  @Get('bkash/callback')
+  async bkashCallback(@Query() query: any, @Res() res: any) {
+    const frontendUrl = (process.env.FRONTEND_URL || 'http://localhost:3000').trim();
+    if (query.status !== 'success') {
+      return res.redirect(`${frontendUrl}/checkout?orderId=${query.orderId}&status=failed`);
+    }
+    const result: any = await this.paymentsService.completeGatewayPayment('BKASH', query);
+    return res.redirect(`${frontendUrl}/payment/success?orderId=${result.orderId}`);
+  }
+
+  @Post('nagad/callback')
+  async nagadCallback(@Body() body: any) {
+    return this.paymentsService.completeGatewayPayment('NAGAD', body);
+  }
+
   // Stripe Webhook with signature verification
   @Post('webhook')
   async stripeWebhook(@Req() req: RawBodyRequest<Request>) {

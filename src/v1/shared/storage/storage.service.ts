@@ -1,49 +1,117 @@
 import { Injectable, Logger } from '@nestjs/common';
 import * as fs from 'fs';
 import * as path from 'path';
+import * as crypto from 'crypto';
 
+/**
+ * Object-storage abstraction.
+ * - Default: local disk under uploads/ (dev / single-server pilot).
+ * - If S3_BUCKET + S3_ACCESS_KEY + S3_SECRET_KEY set: S3-compatible
+ *   (AWS S3 / Cloudflare R2 / MinIO) via SigV4, no SDK dependency.
+ * Downloads are signed + expiring; /uploads is NOT publicly served.
+ */
 @Injectable()
 export class StorageService {
   private readonly logger = new Logger(StorageService.name);
-  private readonly uploadsDir = path.resolve(process.cwd(), 'uploads');
+  private readonly uploadsDir = path.resolve(process.cwd(), process.env.UPLOADS_DIR || 'uploads');
 
   constructor() {
-    if (!fs.existsSync(this.uploadsDir)) {
+    if (!this.s3Configured() && !fs.existsSync(this.uploadsDir)) {
       fs.mkdirSync(this.uploadsDir, { recursive: true });
     }
   }
 
-  /**
-   * Save a file buffer to storage.
-   * If S3 / Cloudflare R2 is configured in env, can stream to bucket.
-   * Defaults to local uploads disk storage.
-   */
-  async saveFile(relativeKey: string, buffer: Buffer): Promise<string> {
-    const fullPath = path.resolve(this.uploadsDir, relativeKey);
-    const parentDir = path.dirname(fullPath);
-    if (!fs.existsSync(parentDir)) {
-      fs.mkdirSync(parentDir, { recursive: true });
+  s3Configured(): boolean {
+    return !!(process.env.S3_BUCKET && process.env.S3_ACCESS_KEY && process.env.S3_SECRET_KEY);
+  }
+
+  private s3() {
+    return {
+      bucket: process.env.S3_BUCKET!,
+      key: process.env.S3_ACCESS_KEY!,
+      secret: process.env.S3_SECRET_KEY!,
+      region: process.env.S3_REGION || 'auto',
+      endpoint: (process.env.S3_ENDPOINT || 'https://s3.amazonaws.com').replace(/\/$/, ''),
+    };
+  }
+
+  private cleanKey(k: string): string {
+    const clean = String(k).replace(/\\/g, '/').replace(/^\/+/, '').replace(/^uploads\//, '');
+    if (clean.includes('..')) throw new Error('Invalid storage key');
+    return clean;
+  }
+
+  async saveFile(relativeKey: string, buffer: Buffer, contentType = 'application/octet-stream'): Promise<string> {
+    const key = this.cleanKey(relativeKey);
+    if (this.s3Configured()) {
+      const url = this.presign('PUT', key, 900);
+      const res = await fetch(url, { method: 'PUT', body: buffer as any, headers: { 'Content-Type': contentType } });
+      if (!res.ok) throw new Error(`S3 upload failed: ${res.status}`);
+      this.logger.log(`Saved to S3: ${key}`);
+      return key;
     }
+    const fullPath = path.resolve(this.uploadsDir, key);
+    if (!fullPath.startsWith(this.uploadsDir + path.sep)) throw new Error('Invalid storage key');
+    fs.mkdirSync(path.dirname(fullPath), { recursive: true });
     fs.writeFileSync(fullPath, buffer);
-    this.logger.log(`Saved file to storage: ${relativeKey}`);
-    return relativeKey;
+    return key;
   }
 
-  /**
-   * Check if file exists in storage.
-   */
   fileExists(relativeKey: string): boolean {
-    const fullPath = path.resolve(this.uploadsDir, relativeKey);
-    return fs.existsSync(fullPath);
+    if (this.s3Configured()) return true;
+    return fs.existsSync(path.resolve(this.uploadsDir, this.cleanKey(relativeKey)));
   }
 
-  /**
-   * Get public or backend URL for a file key.
-   */
+  localPath(relativeKey: string): string {
+    return path.resolve(this.uploadsDir, this.cleanKey(relativeKey));
+  }
+
+  getSignedUrl(relativeKey: string, ttlSeconds = 3600): string {
+    const key = this.cleanKey(relativeKey);
+    if (this.s3Configured()) return this.presign('GET', key, ttlSeconds);
+    const exp = Math.floor(Date.now() / 1000) + ttlSeconds;
+    const sig = this.localSig(key, exp);
+    const base = (process.env.BACKEND_URL || process.env.APP_URL || 'http://localhost:5000').replace(/\/$/, '');
+    return `${base}/v1/files/download?key=${encodeURIComponent(key)}&exp=${exp}&sig=${sig}`;
+  }
+
   getFileUrl(relativeKey: string): string {
-    const backendUrl = process.env.BACKEND_URL || process.env.APP_URL || 'http://localhost:5000';
-    const cleanKey = relativeKey.replace(/^\/+/, '');
-    const pathWithUploads = cleanKey.startsWith('uploads/') ? cleanKey : `uploads/${cleanKey}`;
-    return `${backendUrl.replace(/\/+$/, '')}/${pathWithUploads}`;
+    return this.getSignedUrl(relativeKey);
+  }
+
+  private localSig(key: string, exp: number): string {
+    const secret = process.env.FILE_SIGNING_SECRET || process.env.JWT_SECRET || 'dev-only-change-me';
+    return crypto.createHmac('sha256', secret).update(`${key}.${exp}`).digest('hex');
+  }
+
+  verifyLocalSig(key: string, exp: number, sig: string): boolean {
+    if (!Number.isFinite(exp) || exp < Math.floor(Date.now() / 1000)) return false;
+    const expected = this.localSig(this.cleanKey(key), exp);
+    const a = Buffer.from(expected); const b = Buffer.from(String(sig || ''));
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  }
+
+  private presign(method: 'GET' | 'PUT', key: string, ttl: number): string {
+    const { bucket, key: access, secret, region, endpoint } = this.s3();
+    const now = new Date();
+    const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, '');
+    const date = amzDate.slice(0, 8);
+    const host = new URL(endpoint).host;
+    const uri = `/${bucket}/${key.split('/').map(encodeURIComponent).join('/')}`;
+    const scope = `${date}/${region}/s3/aws4_request`;
+    const params = new URLSearchParams({
+      'X-Amz-Algorithm': 'AWS4-HMAC-SHA256',
+      'X-Amz-Credential': `${access}/${scope}`,
+      'X-Amz-Date': amzDate,
+      'X-Amz-Expires': String(ttl),
+      'X-Amz-SignedHeaders': 'host',
+    });
+    const canonical = [method, uri, params.toString(), `host:${host}\n`, 'host', 'UNSIGNED-PAYLOAD'].join('\n');
+    const toSign = ['AWS4-HMAC-SHA256', amzDate, scope,
+      crypto.createHash('sha256').update(canonical).digest('hex')].join('\n');
+    const hmac = (k: Buffer | string, d: string) => crypto.createHmac('sha256', k).update(d).digest();
+    const kSigning = hmac(hmac(hmac(hmac('AWS4' + secret, date), region), 's3'), 'aws4_request');
+    const signature = crypto.createHmac('sha256', kSigning).update(toSign).digest('hex');
+    return `${endpoint}${uri}?${params.toString()}&X-Amz-Signature=${signature}`;
   }
 }

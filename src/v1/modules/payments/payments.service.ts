@@ -1,7 +1,9 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { PrismaService } from '../../shared/prisma/prisma.service';
 import Stripe from 'stripe';
 import { PrintGateway } from '../print-gateway/print.gateway';
+import { StorageService } from '../../shared/storage/storage.service';
+import { gatewayConfig, notConfigured, amountCoversOrder, sslcommerzInitPayload, bkashCreatePayload, parseGatewayCallback, GatewayMethod } from './gateways';
 
 @Injectable()
 export class PaymentsService {
@@ -12,6 +14,7 @@ export class PaymentsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly printGateway: PrintGateway,
+    @Optional() private readonly storage?: StorageService,
   ) {
     if (process.env.STRIPE_SECRET_KEY) {
       this.stripe = new Stripe(process.env.STRIPE_SECRET_KEY, {
@@ -29,8 +32,10 @@ export class PaymentsService {
       rel = job?.sheetImagePath || job?.processedImagePath || job?.originalImagePath || null;
     }
     if (!rel) return null;
-    const appUrl = (process.env.BACKEND_URL || process.env.APP_URL || 'http://localhost:5000').replace(/\/$/, '');
     const clean = String(rel).replace(/\\/g, '/').replace(/^\.?\/?uploads\//, '');
+    // Signed expiring link; agent downloads within TTL. No public /uploads.
+    if (this.storage) return this.storage.getSignedUrl(clean, 6 * 3600);
+    const appUrl = (process.env.BACKEND_URL || process.env.APP_URL || 'http://localhost:5000').replace(/\/$/, '');
     return `${appUrl}/uploads/${clean}`;
   }
 
@@ -45,6 +50,12 @@ export class PaymentsService {
         ? kiosk.printers.find((p: any) => p.supportsColor) || kiosk.printers[0]
         : kiosk.printers.find((p: any) => p.supportsBW) || kiosk.printers[0];
     }
+    try {
+      await (this.prisma as any).printJob?.create({ data: {
+        orderId: order.id, kioskId: order.kioskId, status: 'QUEUED',
+        payload: { fileName: order.fileName, copyCount: order.copyCount, paperSize: order.paperSize },
+      }});
+    } catch { /* PrintJob table pending migration; pending-poll fallback */ }
     return this.printGateway.sendPrintJob(order.kioskId, {
       orderId: order.id,
       orderNumber: order.orderNumber,
@@ -75,15 +86,13 @@ export class PaymentsService {
 
     const selectedMethod = (method || 'STRIPE').toUpperCase();
 
-    // Non-Stripe gateways (bKash/Nagad/SSLCommerz) are NOT integrated yet:
-    // never create a payment record or mark anything paid here.
+    if (['SSLCOMMERZ', 'BKASH', 'NAGAD'].includes(selectedMethod)) {
+      return this.initGatewayPayment(order, selectedMethod as GatewayMethod);
+    }
     if (!process.env.STRIPE_SECRET_KEY || selectedMethod !== 'STRIPE') {
       return {
         message: `${selectedMethod} payment is not available yet; order remains unpaid`,
-        paymentUrl: null,
-        url: null,
-        success: false,
-        paymentStatus: 'PENDING',
+        paymentUrl: null, url: null, success: false, paymentStatus: 'PENDING',
       };
     }
 
@@ -131,6 +140,116 @@ export class PaymentsService {
     } catch (error) {
       throw new BadRequestException(`Stripe Error: ${error.message}`);
     }
+  }
+
+
+  /** SSLCommerz / bKash / Nagad initiate. Honest error if not configured. */
+  async initGatewayPayment(order: any, method: GatewayMethod) {
+    const cfg = gatewayConfig(method);
+    if (!cfg.configured) return notConfigured(method);
+    const appUrl = (process.env.BACKEND_URL || this.appUrl).replace(/\/$/, '');
+    try {
+      if (method === 'SSLCOMMERZ') {
+        const tranId = `SP-${Date.now()}-${order.id.slice(0, 8)}`;
+        const res = await fetch(`${cfg.baseUrl}/gwprocess/v4/api.php`, {
+          method: 'POST', body: sslcommerzInitPayload(order, tranId, appUrl, this.frontendUrl),
+        });
+        const data: any = await res.json().catch(() => ({}));
+        if (!data.GatewayPageURL) throw new BadRequestException(`SSLCommerz init failed: ${data.failedreason || res.status}`);
+        await this.prisma.payment.create({ data: { orderId: order.id, amount: order.totalAmount || 0, method, transactionId: tranId } }).catch(() => null);
+        return { success: true, url: data.GatewayPageURL, paymentUrl: data.GatewayPageURL, transactionId: tranId };
+      }
+      if (method === 'BKASH') {
+        const tokenRes = await fetch(`${cfg.baseUrl}/tokenized/checkout/token/grant`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', username: process.env.BKASH_USERNAME!, password: process.env.BKASH_PASSWORD! },
+          body: JSON.stringify({ app_key: process.env.BKASH_APP_KEY, app_secret: process.env.BKASH_APP_SECRET }),
+        });
+        const tokenData: any = await tokenRes.json().catch(() => ({}));
+        if (!tokenData.id_token) throw new BadRequestException('bKash token grant failed');
+        const res = await fetch(`${cfg.baseUrl}/tokenized/checkout/create`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: tokenData.id_token, 'X-APP-Key': process.env.BKASH_APP_KEY! },
+          body: JSON.stringify(bkashCreatePayload(order, appUrl)),
+        });
+        const data: any = await res.json().catch(() => ({}));
+        if (!data.bkashURL) throw new BadRequestException(`bKash create failed: ${data.statusMessage || res.status}`);
+        await this.prisma.payment.create({ data: { orderId: order.id, amount: order.totalAmount || 0, method, transactionId: data.paymentID } }).catch(() => null);
+        return { success: true, url: data.bkashURL, paymentUrl: data.bkashURL, transactionId: data.paymentID };
+      }
+      // Nagad requires RSA-signed initialize payload; structure ready,
+      // refuse until merchant keys are provisioned and signing verified in sandbox.
+      return { success: false, paymentUrl: null, url: null, paymentStatus: 'PENDING',
+        message: 'NAGAD signing not yet verified with merchant keys; use SSLCommerz/bKash or cash. Order remains unpaid.' };
+    } catch (error) {
+      if (error instanceof BadRequestException) throw error;
+      throw new BadRequestException(`${method} init error: ${error.message}`);
+    }
+  }
+
+  /**
+   * Idempotent gateway completion: amount verified vs order total,
+   * duplicate webhook/IPN never double-dispatches.
+   */
+  async completeGatewayPayment(method: GatewayMethod, body: any) {
+    const parsed = parseGatewayCallback(method, body);
+    let { orderId, transactionId, amount } = parsed;
+    // SSLCommerz: server-side validation by val_id before trusting IPN.
+    if (method === 'SSLCOMMERZ') {
+      const cfg = gatewayConfig(method);
+      if (!cfg.configured) return notConfigured(method);
+      if (!parsed.valId) throw new BadRequestException('Missing val_id');
+      const q = new URLSearchParams({ val_id: parsed.valId, store_id: process.env.SSLCOMMERZ_STORE_ID!,
+        store_passwd: process.env.SSLCOMMERZ_STORE_PASSWORD!, format: 'json' });
+      const res = await fetch(`${cfg.baseUrl}/validator/api/validationserverAPI.php?${q}`);
+      const v: any = await res.json().catch(() => ({}));
+      if (!['VALID', 'VALIDATED'].includes(String(v.status || '').toUpperCase())) {
+        throw new BadRequestException('SSLCommerz validation failed');
+      }
+      orderId = orderId || v.value_a; transactionId = transactionId || v.tran_id;
+      amount = parseFloat(v.amount);
+    }
+    if (method === 'BKASH' && parsed.valId) {
+      const cfg = gatewayConfig(method);
+      if (!cfg.configured) return notConfigured(method);
+      const tokenRes = await fetch(`${cfg.baseUrl}/tokenized/checkout/token/grant`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', username: process.env.BKASH_USERNAME!, password: process.env.BKASH_PASSWORD! },
+        body: JSON.stringify({ app_key: process.env.BKASH_APP_KEY, app_secret: process.env.BKASH_APP_SECRET }),
+      });
+      const tokenData: any = await tokenRes.json().catch(() => ({}));
+      const res = await fetch(`${cfg.baseUrl}/tokenized/checkout/execute`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: tokenData.id_token, 'X-APP-Key': process.env.BKASH_APP_KEY! },
+        body: JSON.stringify({ paymentID: parsed.valId }),
+      });
+      const v: any = await res.json().catch(() => ({}));
+      if (String(v.transactionStatus || '').toLowerCase() !== 'completed') {
+        throw new BadRequestException(`bKash execute failed: ${v.statusMessage || v.transactionStatus || res.status}`);
+      }
+      amount = parseFloat(v.amount); transactionId = v.trxID || transactionId;
+      orderId = orderId || v.merchantInvoiceNumber;
+    }
+    if (!orderId) throw new BadRequestException('Missing order reference');
+    const order = await this.prisma.order.findUnique({ where: { id: orderId } });
+    if (!order) throw new NotFoundException('Order not found');
+    if (order.paymentStatus === 'COMPLETED') {
+      return { message: 'Already processed (duplicate webhook ignored)', orderId, duplicate: true };
+    }
+    if (!amountCoversOrder(amount, order.totalAmount || 0)) {
+      throw new BadRequestException(`Amount mismatch: paid ${amount}, order total ${order.totalAmount}`);
+    }
+    // Unique transactionId makes concurrent duplicate webhooks safe.
+    try {
+      await this.prisma.payment.create({ data: { orderId, amount, method, transactionId: transactionId || `${method}-${Date.now()}` } });
+    } catch {
+      const fresh = await this.prisma.order.findUnique({ where: { id: orderId } });
+      if (fresh?.paymentStatus === 'COMPLETED') return { message: 'Already processed', orderId, duplicate: true };
+    }
+    const updated = await this.prisma.order.update({ where: { id: orderId },
+      data: { paymentStatus: 'COMPLETED', printStatus: 'QUEUED', paidAmount: amount } });
+    const dispatched = await this.dispatchPrint(updated);
+    return { message: 'Payment successful', orderId, dispatched };
   }
 
   async paymentSuccess(payload: any) {

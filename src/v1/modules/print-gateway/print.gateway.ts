@@ -596,6 +596,10 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
         where: { id: data.orderId, printStatus: 'QUEUED' },
         data: { printStatus: 'PRINTING' },
       }).catch(() => null);
+      await (this.prisma as any).printJob?.updateMany({
+        where: { orderId: data.orderId, status: { in: ['QUEUED', 'SENT'] } },
+        data: { status: 'ACKED', ackAt: new Date() },
+      }).catch(() => null);
       this.logger.log(`Print job ACK: ${data.orderId}`);
     }
     return { success: true };
@@ -608,6 +612,11 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
       return false;
     }
     const payload = { ...orderData, jobId: orderData.orderId, ackRequired: true, attempt: 1 };
+    (this.prisma as any).printJob?.updateMany({
+      where: { orderId: orderData.orderId, status: 'QUEUED' },
+      data: { status: 'SENT', attempts: { increment: 1 },
+              nextRetryAt: new Date(Date.now() + 30000) },
+    }).catch(() => null);
     this.server.to(socketId).emit('print:new-job', payload);
     this.logger.log(`Print job sent to Kiosk: ${deviceId} | Order: ${orderData.orderId}`);
     // Retry up to 3 times if the agent never ACKs (in-memory; durable
