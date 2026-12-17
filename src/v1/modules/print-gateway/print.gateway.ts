@@ -108,6 +108,66 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
     });
   }
 
+  /**
+   * Dispatch render_template_job for a PAID template order. Idempotent:
+   * the PENDING -> RENDERING transition is an atomic claim, so duplicate
+   * payment webhooks / retries / operator clicks emit exactly once.
+   * Kiosk offline: the claim is rolled back to PENDING so a later retry
+   * (operator render button / next payment event) can dispatch again.
+   * Returns true only when the event was emitted to an online kiosk.
+   */
+  async dispatchTemplateRender(jobId: string): Promise<boolean> {
+    const job: any = await (this.prisma as any).templateJob
+      ?.findUnique({ where: { id: jobId }, include: { customer: true } })
+      .catch(() => null);
+    if (!job?.orderId) return false;
+    const order = await this.prisma.order.findUnique({
+      where: { id: job.orderId },
+    }).catch(() => null);
+    if (!order || order.paymentStatus !== 'COMPLETED') return false;
+    if (job.status === 'READY' && job.outputFilePath) {
+      // Already rendered (e.g. re-payment event): print, don't re-render.
+      await this.dispatchIfPaid(job, job.outputFilePath, 'TEMPLATE_STUDIO');
+      return true;
+    }
+    const claimed = await (this.prisma as any).templateJob.updateMany({
+      where: { id: job.id, status: 'PENDING' },
+      data: { status: 'RENDERING', error: null },
+    }).catch(() => ({ count: 0 }));
+    if (!claimed?.count) return false; // already rendering/done/failed
+    const online = this.emitToKiosk(job.kioskId, 'render_template_job', {
+      jobId: job.id,
+      token: job.token,
+      orderId: job.orderId,
+      slug: job.templateSlug,
+      template: job.templateSnapshot,
+      values: job.values,
+      customerPhone: job.customer?.phone || undefined,
+      copyCount: job.copyCount,
+      isColor: job.isColor,
+      paperSize: job.paperSize,
+      orientation: job.orientation,
+    });
+    if (!online) {
+      await (this.prisma as any).templateJob.updateMany({
+        where: { id: job.id, status: 'RENDERING' },
+        data: { status: 'PENDING' },
+      }).catch(() => null);
+      this.logger.warn(
+        `Template render not dispatched (kiosk offline): ${job.token}`,
+      );
+      return false;
+    }
+    return true;
+  }
+
+  async dispatchTemplateRenderByOrder(orderId: string): Promise<boolean> {
+    const job: any = await (this.prisma as any).templateJob
+      ?.findUnique({ where: { orderId }, select: { id: true } })
+      .catch(() => null);
+    return job ? this.dispatchTemplateRender(job.id) : false;
+  }
+
   handleDisconnect(client: Socket) {
     for (const [deviceId, socketId] of this.kioskSockets.entries()) {
       if (socketId === client.id) {
@@ -210,6 +270,24 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
         kioskId: kiosk.id,
         message: 'Kiosk and printers synchronized successfully',
       });
+
+      // Paid template orders whose render could not dispatch while the
+      // kiosk was offline (claim rolled back to PENDING) go out now.
+      const pendingTemplateJobs: any[] = await (this.prisma as any).templateJob
+        ?.findMany({
+          where: {
+            kioskId: deviceId,
+            status: 'PENDING',
+            order: { paymentStatus: 'COMPLETED' },
+          },
+          select: { id: true },
+          orderBy: { createdAt: 'asc' },
+          take: 50,
+        })
+        .catch(() => []);
+      for (const pending of pendingTemplateJobs || []) {
+        await this.dispatchTemplateRender(pending.id).catch(() => false);
+      }
     } catch (error) {
       this.logger.error(`Registration failed: ${error.message}`);
       client.emit('kiosk:registered', { success: false, error: error.message });
@@ -247,6 +325,17 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
         await (this.prisma as any).printJob?.updateMany({
           where: { orderId: data.orderId, status: { in: ['QUEUED', 'SENT', 'ACKED'] } },
           data: { status: 'PRINTED', printedAt: new Date() },
+        }).catch(() => null);
+      }
+      // Template jobs print through the generic queue (no print_completed
+      // token event), so mirror the terminal state onto the job row.
+      if (['PRINTING', 'COMPLETED', 'FAILED'].includes(String(data.status))) {
+        await (this.prisma as any).templateJob?.updateMany({
+          where: {
+            orderId: data.orderId,
+            status: { in: ['READY', 'PRINTING'] },
+          },
+          data: { status: data.status },
         }).catch(() => null);
       }
       this.server.to(client.data.deviceId)
@@ -470,6 +559,118 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
     }
   }
 
+  // ─── Template Studio Events ───────────────────────────────────────────────
+  @SubscribeMessage('template_rendered')
+  async handleTemplateRendered(
+    @MessageBody()
+    data: {
+      jobId: string;
+      token?: string;
+      slug?: string;
+      printFilePath?: string;
+      outputFilePath?: string;
+      format?: string;
+      paper?: string;
+      orientation?: string;
+    },
+    @ConnectedSocket() client: Socket,
+  ) {
+    const existing = await this.ownedJob('templateJob', data?.jobId, client);
+    if (!existing || existing.status === 'COMPLETED') {
+      this.logger.warn(`template_rendered rejected: ${data?.jobId}`);
+      return;
+    }
+    try {
+      const rawPath = data.printFilePath || data.outputFilePath;
+      const pdfPath = this.safeRelPath(rawPath, ['.pdf']);
+      // Agent HTML fallback (Chromium unavailable) is not printable:
+      // fail honestly instead of dispatching HTML to the printer.
+      const isHtml = String(data.format || '').toLowerCase() === 'html' ||
+        /\.html?$/i.test(String(rawPath || ''));
+      if (isHtml || !pdfPath) {
+        if (existing.status !== 'READY') {
+          await (this.prisma as any).templateJob.update({
+            where: { id: data.jobId },
+            data: {
+              status: 'FAILED',
+              error: 'Agent rendered HTML fallback, not a printable PDF',
+            },
+          });
+          if (existing.orderId) {
+            await this.prisma.order.updateMany({
+              where: {
+                id: existing.orderId,
+                paymentStatus: 'COMPLETED',
+                printStatus: { in: ['QUEUED', 'WAITING_FOR_PAYMENT'] },
+              },
+              data: { printStatus: 'FAILED' },
+            }).catch(() => null);
+          }
+        }
+        this.server.to(client.data.deviceId)
+          .emit(`template_job:${data.jobId}:status`, { status: 'FAILED' });
+        return;
+      }
+      const job = await (this.prisma as any).templateJob.update({
+        where: { id: data.jobId },
+        data: { status: 'READY', outputFilePath: pdfPath, error: null },
+      });
+      // Duplicate template_rendered events are safe: dispatchIfPaid
+      // refuses orders already PRINTING/COMPLETED.
+      await this.dispatchIfPaid(job, pdfPath, 'TEMPLATE_STUDIO');
+      this.server.to(client.data.deviceId)
+        .emit(`template_job:${data.jobId}:status`, { status: 'READY', job });
+      if (data.token) {
+        this.server.to(client.data.deviceId)
+          .emit(`template_job:token:${data.token}:status`, { status: 'READY', job });
+      }
+    } catch (error) {
+      this.logger.error(`Error updating template_rendered: ${error.message}`);
+    }
+  }
+
+  @SubscribeMessage('template_render_failed')
+  async handleTemplateRenderFailed(
+    @MessageBody()
+    data: { jobId: string; token?: string; error?: string },
+    @ConnectedSocket() client: Socket,
+  ) {
+    const existing = await this.ownedJob('templateJob', data?.jobId, client);
+    // READY/COMPLETED already produced a printable file; a late failure
+    // event must not downgrade it.
+    if (!existing || ['READY', 'PRINTING', 'COMPLETED'].includes(existing.status)) return;
+    this.logger.error(`Template render failed: ${data.jobId} - ${data.error}`);
+    try {
+      const job = await (this.prisma as any).templateJob.update({
+        where: { id: data.jobId },
+        data: {
+          status: 'FAILED',
+          error: String(data.error || 'Render failed').slice(0, 1000),
+        },
+      });
+      if (existing.orderId) {
+        await this.prisma.order.updateMany({
+          where: {
+            id: existing.orderId,
+            paymentStatus: 'COMPLETED',
+            printStatus: { in: ['QUEUED', 'WAITING_FOR_PAYMENT'] },
+          },
+          data: { printStatus: 'FAILED' },
+        }).catch(() => null);
+      }
+      this.server.to(client.data.deviceId)
+        .emit(`template_job:${data.jobId}:status`,
+          { status: 'FAILED', error: data.error, job });
+      if (data.token) {
+        this.server.to(client.data.deviceId)
+          .emit(`template_job:token:${data.token}:status`,
+            { status: 'FAILED', error: data.error, job });
+      }
+    } catch (error) {
+      this.logger.error(`Error updating template_render_failed: ${error.message}`);
+    }
+  }
+
   // ─── Print Completed Event ────────────────────────────────────────────────
   @SubscribeMessage('print_completed')
   async handlePrintCompleted(
@@ -489,11 +690,11 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
     if (!deviceId || !data) return;
     try {
       const modelByPrefix: Record<string, string> = {
-        PH: 'photoJob', DS: 'designJob', DC: 'documentJob',
+        PH: 'photoJob', DS: 'designJob', DC: 'documentJob', TP: 'templateJob',
       };
       const modelByService: Record<string, string> = {
         PHOTO_STUDIO: 'photoJob', DESIGN_STUDIO: 'designJob',
-        DOCUMENT_SERVICE: 'documentJob',
+        DOCUMENT_SERVICE: 'documentJob', TEMPLATE_STUDIO: 'templateJob',
       };
       const completeJob = async (model: string, where: any) => {
         const job = await (this.prisma as any)[model]

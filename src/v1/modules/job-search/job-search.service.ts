@@ -8,6 +8,7 @@ import { PrismaService } from '../../shared/prisma/prisma.service';
 import { PhotoStudioService } from '../photo-studio/photo-studio.service';
 import { DesignStudioService } from '../design-studio/design-studio.service';
 import { DocumentStudioService } from '../document-studio/document-studio.service';
+import { TemplateStudioService } from '../template-studio/template-studio.service';
 import { CustomerService } from '../customer/customer.service';
 import {
   normalizeBdPhoneNumber,
@@ -26,6 +27,7 @@ export class JobSearchService {
     private readonly photoStudioService: PhotoStudioService,
     private readonly designStudioService: DesignStudioService,
     private readonly documentStudioService: DocumentStudioService,
+    private readonly templateStudioService: TemplateStudioService,
     private readonly customerService: CustomerService,
     @Optional() private readonly otp?: OtpService,
   ) {}
@@ -44,13 +46,13 @@ export class JobSearchService {
     const q = query.trim();
 
     // Check if query matches Token format: (PH|DS|DC|PR)-YYYYMMDD-XXXX
-    const tokenRegex = /^(PH|DS|DC|PR)-\d{8}-[A-Za-z0-9]{4}$/i;
+    const tokenRegex = /^(PH|DS|DC|TP|PR)-\d{8}-[A-Za-z0-9]{4}$/i;
     if (tokenRegex.test(q)) {
       return this.searchByToken(q.toUpperCase());
     }
 
     // Check if query could be a token without strict format (e.g. user typed lowercase or prefix)
-    if (q.startsWith('PH-') || q.startsWith('DS-') || q.startsWith('DC-')) {
+    if (/^(PH|DS|DC|TP)-/i.test(q)) {
       return this.searchByToken(q.toUpperCase());
     }
 
@@ -87,7 +89,7 @@ export class JobSearchService {
     if (!job) return job;
     const { customer, order, ...rest } = job;
     for (const k of Object.keys(rest)) {
-      if (/Path$/.test(k) || k === 'designData' || k === 'docData') delete rest[k];
+      if (/Path$/.test(k) || ['designData', 'docData', 'values', 'templateSnapshot'].includes(k)) delete rest[k];
     }
     return { ...rest,
       order: order ? { id: order.id, orderNumber: order.orderNumber,
@@ -158,16 +160,37 @@ export class JobSearchService {
       }
     }
 
-    // Check across all 3 tables as fallback
-    const [photo, design, doc] = await Promise.all([
+    if (prefix === 'TP') {
+      const job = await (this.prisma as any).templateJob?.findUnique({
+        where: { token },
+        include: {
+          customer: { select: { id: true, name: true, phone: true } },
+          order: true,
+        },
+      }).catch(() => null);
+      if (job) {
+        return {
+          type: 'template',
+          token,
+          serviceType: 'TEMPLATE_STUDIO',
+          job: this.sanitizeJob(job),
+          customer: job.customer ? { maskedPhone: maskPhoneNumber(job.customer.phone) } : null,
+        };
+      }
+    }
+
+    // Check across all tables as fallback
+    const [photo, design, doc, tpl] = await Promise.all([
       this.prisma.photoJob.findUnique({ where: { token }, include: { customer: true, order: true } }),
       this.prisma.designJob.findUnique({ where: { token }, include: { customer: true, order: true } }),
       this.prisma.documentJob.findUnique({ where: { token }, include: { customer: true, order: true } }),
+      (this.prisma as any).templateJob?.findUnique({ where: { token }, include: { customer: true, order: true } }).catch(() => null),
     ]);
 
     if (photo) return { type: 'photo', serviceType: 'PHOTO_STUDIO', job: this.sanitizeJob(photo) };
     if (design) return { type: 'design', serviceType: 'DESIGN_STUDIO', job: this.sanitizeJob(design) };
     if (doc) return { type: 'document', serviceType: 'DOCUMENT_SERVICE', job: this.sanitizeJob(doc) };
+    if (tpl) return { type: 'template', serviceType: 'TEMPLATE_STUDIO', job: this.sanitizeJob(tpl) };
 
     throw new NotFoundException(`টোকেন (${token}) দিয়ে কোনো জব পাওয়া যায়নি`);
   }
@@ -191,6 +214,10 @@ export class JobSearchService {
           orderBy: { createdAt: 'desc' },
           take: 15,
         },
+        templateJobs: {
+          orderBy: { createdAt: 'desc' },
+          take: 15,
+        },
         orders: {
           orderBy: { createdAt: 'desc' },
           take: 15,
@@ -204,7 +231,7 @@ export class JobSearchService {
       );
     }
 
-    const { pinHash: _omit, photoJobs, designJobs, documentJobs, orders,
+    const { pinHash: _omit, photoJobs, designJobs, documentJobs, templateJobs, orders,
       ...safeCustomer } = customer as any;
     const strip = (jobs: any[]) => jobs.map((j) => this.sanitizeJob(j));
     return {
@@ -213,6 +240,7 @@ export class JobSearchService {
         maskedPhone: maskPhoneNumber(customer.phone),
         photoJobs: strip(photoJobs), designJobs: strip(designJobs),
         documentJobs: strip(documentJobs),
+        templateJobs: strip(templateJobs ?? []),
         orders: orders.map((o: any) => {
           const { filePath, fileUrl, userEmail, ...rest } = o;
           return rest;
@@ -251,11 +279,19 @@ export class JobSearchService {
       });
     }
 
+    if (prefix === 'TP') {
+      return this.templateStudioService.reprint(token, {
+        kioskId: dto.kioskId,
+        copyCount: dto.copyCount,
+      });
+    }
+
     // Try finding in which table the token exists
-    const [photo, design, doc] = await Promise.all([
+    const [photo, design, doc, tpl] = await Promise.all([
       this.prisma.photoJob.findUnique({ where: { token } }),
       this.prisma.designJob.findUnique({ where: { token } }),
       this.prisma.documentJob.findUnique({ where: { token } }),
+      (this.prisma as any).templateJob?.findUnique({ where: { token } }).catch(() => null),
     ]);
 
     if (photo) {
@@ -275,6 +311,13 @@ export class JobSearchService {
 
     if (doc) {
       return this.documentStudioService.reprint(token, {
+        kioskId: dto.kioskId,
+        copyCount: dto.copyCount,
+      });
+    }
+
+    if (tpl) {
+      return this.templateStudioService.reprint(token, {
         kioskId: dto.kioskId,
         copyCount: dto.copyCount,
       });

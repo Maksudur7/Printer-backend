@@ -40,7 +40,7 @@ async function resolveDeviceId(prisma: PrismaService, req: any): Promise<string>
   if (direct) return String(direct);
   const jobId = req.params?.jobId;
   if (jobId) {
-    for (const model of ['photoJob', 'designJob', 'documentJob'] as const) {
+    for (const model of ['photoJob', 'designJob', 'documentJob', 'templateJob'] as const) {
       const job = await (prisma as any)[model]?.findUnique({
         where: { id: String(jobId) }, select: { kioskId: true },
       }).catch(() => null);

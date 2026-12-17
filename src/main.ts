@@ -19,7 +19,20 @@ async function bootstrap() {
   const requiredEnvVars = ['JWT_SECRET', 'DATABASE_URL'];
   for (const envVar of requiredEnvVars) {
     if (!process.env[envVar]) {
-      throw new Error(`FATAL: ${envVar} environment variable is required`);
+      if (process.env.NODE_ENV === 'production') {
+        throw new Error(`FATAL: ${envVar} environment variable is required`);
+      }
+      // Local dev out of the box: boot with clearly-marked dev defaults
+      // so the frontend/pricing work before a real DB is wired up.
+      // DB-backed endpoints fail per-request until DATABASE_URL is real.
+      process.env[envVar] =
+        envVar === 'JWT_SECRET'
+          ? 'dev-only-insecure-jwt-secret-change-me'
+          : 'postgresql://postgres:postgres@localhost:5432/smartprint_dev';
+      console.warn(
+        `⚠️ ${envVar} not set — using a LOCAL DEV default. ` +
+          'Set it in .env (see .env.example) for real data.',
+      );
     }
   }
   if (process.env.NODE_ENV === 'production' && !process.env.STRIPE_WEBHOOK_SECRET) {

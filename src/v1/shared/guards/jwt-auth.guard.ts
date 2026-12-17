@@ -57,3 +57,33 @@ export class JwtAuthGuard implements CanActivate {
     }
   }
 }
+
+/**
+ * Optional admin identity for endpoints that are public by default but
+ * widen for admins (e.g. template list ?includeInactive=true). Never
+ * throws: a missing/invalid/non-admin token simply leaves req.user
+ * unset, and the handler decides whether the widened view is allowed.
+ */
+@Injectable()
+export class OptionalAdminGuard implements CanActivate {
+  canActivate(context: ExecutionContext): boolean {
+    const request = context.switchToHttp().getRequest();
+    const authHeader = request.headers?.authorization;
+    if (authHeader?.startsWith('Bearer ')) {
+      try {
+        const decoded = jwt.verify(authHeader.split(' ')[1], JWT_SECRET, {
+          algorithms: ['HS256'],
+        }) as any;
+        if (
+          ['ADMIN', 'SUPER_ADMIN'].includes(decoded.role) &&
+          (decoded.isApproved || decoded.role === 'SUPER_ADMIN')
+        ) {
+          request.user = decoded;
+        }
+      } catch {
+        // Anonymous/invalid token: public view only.
+      }
+    }
+    return true;
+  }
+}
