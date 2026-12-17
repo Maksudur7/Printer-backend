@@ -1,3 +1,11 @@
+// Prisma client is generated at deploy time; stub it for unit tests.
+jest.mock('@prisma/client', () => ({
+  PrismaClient: class {},
+  KioskStatus: {},
+  PaperType: { GLOSSY: 'GLOSSY', MATTE: 'MATTE' },
+}));
+jest.mock('@prisma/adapter-pg', () => ({ PrismaPg: class {} }));
+
 import { Test, TestingModule } from '@nestjs/testing';
 import { ServiceUnavailableException } from '@nestjs/common';
 
@@ -81,7 +89,7 @@ describe('PhotoStudioService AI Vision Integration', () => {
     global.fetch = fetchMock as any;
 
     const mockFile = {
-      buffer: Buffer.from('raw-img-bytes'),
+      buffer: Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]), // JPEG magic
       mimetype: 'image/jpeg',
       originalname: 'portrait.jpg',
     } as Express.Multer.File;
@@ -121,7 +129,7 @@ describe('PhotoStudioService AI Vision Integration', () => {
     global.fetch = fetchMock as any;
 
     const mockFile = {
-      buffer: Buffer.from('raw-img-bytes'),
+      buffer: Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]), // JPEG magic
       mimetype: 'image/jpeg',
       originalname: 'portrait.jpg',
     } as Express.Multer.File;

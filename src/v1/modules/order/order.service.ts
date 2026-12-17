@@ -13,6 +13,10 @@ import { PDFDocument } from 'pdf-lib';
 import * as fs from 'fs';
 import { Order, PaymentStatus, PrintStatus, Printer } from '@prisma/client';
 import { StorageService } from '../../shared/storage/storage.service';
+import {
+  convertHeicFileInPlace,
+  sniffImageFormat,
+} from '../../common/utils/image-upload.util';
 import 'multer';
 
 export interface CreateOrderInput {
@@ -90,6 +94,32 @@ export class OrderService {
       throw new BadRequestException(
         `Invalid Kiosk ID: "${rawKioskId}". Please ensure the Kiosk is registered.`,
       );
+    }
+
+    // HEIC/HEIF (iPhone): convert to JPEG before anything is stored or
+    // priced. On failure this deletes the upload and throws 415
+    // HEIC_CONVERSION_UNAVAILABLE — never store an unprintable HEIC.
+    await convertHeicFileInPlace(file);
+
+    // Image uploads must really be images (mimetype is client-claimed).
+    if (String(file.mimetype || '').startsWith('image/')) {
+      let head: Buffer | null = file.buffer
+        ? file.buffer.subarray(0, 64)
+        : null;
+      if (!head && file.path && fs.existsSync(file.path)) {
+        head = Buffer.alloc(64);
+        const fd = fs.openSync(file.path, 'r');
+        try {
+          head = head.subarray(0, fs.readSync(fd, head, 0, 64, 0));
+        } finally {
+          fs.closeSync(fd);
+        }
+      }
+      if (!sniffImageFormat(head)) {
+        if (file.path) fs.promises.unlink(file.path).catch(() => null);
+        throw new BadRequestException(
+          'Image file could not be read (corrupt or unsupported format)');
+      }
     }
 
     let pageCount =

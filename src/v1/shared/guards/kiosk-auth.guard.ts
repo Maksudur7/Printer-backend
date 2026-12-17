@@ -34,6 +34,8 @@ async function resolveDeviceId(prisma: PrismaService, req: any): Promise<string>
     req.params?.kioskId ||
     req.body?.kioskId ||
     req.body?.deviceId ||
+    req.query?.kioskId ||
+    req.query?.deviceId ||
     req.headers?.['x-device-id'];
   if (direct) return String(direct);
   const jobId = req.params?.jobId;

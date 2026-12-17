@@ -93,6 +93,40 @@ export class PaymentsController {
     return this.paymentsService.handleWebhook(req.rawBody!, sig as string);
   }
 
+  /**
+   * Operator cash queue for the admin/kiosk UI.
+   * GET /v1/payments/cash-pending
+   * Auth: admin JWT (all kiosks, optional ?kioskId= filter) OR kiosk
+   * secret headers x-kiosk-secret + x-device-id (forced to that kiosk).
+   * Query: kioskId, limit (1-100, default 50),
+   *        includeUnmarked=true (also unpaid orders without a cash
+   *        intent marker), maxAgeDays (default originals retention).
+   * 200: { success, count, orders: [{ orderId, orderNumber, token,
+   *        serviceType, kioskId, totalAmount, paidAmount, amountDue,
+   *        currency:'BDT', paymentStatus, printStatus, cashIntent,
+   *        cashIntentAt, fileName, copyCount, paperSize,
+   *        customerName, phoneLast4, createdAt, ageSeconds }] }
+   * Oldest first. Confirm with POST /v1/payments/cash-confirm
+   * { orderId, operatorConfirmed: true } (idempotent).
+   */
+  @UseGuards(KioskOrAdminGuard)
+  @Get('cash-pending')
+  async cashPending(
+    @Req() req: any,
+    @Query('kioskId') kioskId?: string,
+    @Query('limit') limit?: string,
+    @Query('includeUnmarked') includeUnmarked?: string,
+    @Query('maxAgeDays') maxAgeDays?: string,
+  ) {
+    return this.paymentsService.listCashPending({
+      kioskScope: req.kiosk?.deviceId,
+      kioskId,
+      limit: limit ? parseInt(limit, 10) : undefined,
+      includeUnmarked: includeUnmarked === 'true',
+      maxAgeDays: maxAgeDays ? parseInt(maxAgeDays, 10) : undefined,
+    });
+  }
+
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('ADMIN', 'SUPER_ADMIN')
   @Get()

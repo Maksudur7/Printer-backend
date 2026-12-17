@@ -6,6 +6,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as zlib from 'zlib';
 import { pipeline } from 'stream/promises';
+import { retentionDays, retentionCutoff } from '../../common/retention';
 
 export interface BackupStatItem {
   filename: string;
@@ -50,7 +51,7 @@ export class BackupService {
     this.logger.log('🔄 [CRON 02:00] Nightly database backup starting...');
     try {
       const dumpPath = await this.dumpDatabase();
-      await this.cleanOldBackups(30); // Keep last 30 backups
+      await this.cleanOldBackups(retentionDays('backups'));
       this.logger.log(`✅ Nightly DB backup completed successfully: ${dumpPath}`);
       return dumpPath;
     } catch (err: any) {
@@ -70,22 +71,21 @@ export class BackupService {
     const now = new Date();
     const deletedFiles: Record<string, number> = {};
 
-    // Retention windows are env-configurable (privacy: originals short).
-    const days = (k: string, d: number) => {
-      const v = parseInt(process.env[k] || '', 10);
-      return Number.isFinite(v) && v >= 0 ? v : d;
-    };
-    deletedFiles['photos/originals'] = await this._deleteOldFiles('photos/originals', days('RETENTION_ORIGINAL_DAYS', 7), now);
-    deletedFiles['photos/staging'] = await this._deleteOldFiles('staging', days('RETENTION_STAGING_DAYS', 1), now);
-    deletedFiles['photos/processed'] = await this._deleteOldFiles('photos/processed', days('RETENTION_PROCESSED_DAYS', 30), now);
-    deletedFiles['photos/sheets'] = await this._deleteOldFiles('photos/sheets', days('RETENTION_PROCESSED_DAYS', 30), now);
-    deletedFiles['designs/print'] = await this._deleteOldFiles('designs/print', days('RETENTION_DESIGN_DAYS', 90), now);
-    deletedFiles['designs/print-files'] = await this._deleteOldFiles('designs/print-files', days('RETENTION_DESIGN_DAYS', 90), now);
-    deletedFiles['designs/preview'] = await this._deleteOldFiles('designs/preview', days('RETENTION_DESIGN_DAYS', 90), now);
-    deletedFiles['documents'] = await this._deleteOldFiles('documents', days('RETENTION_DOCUMENT_DAYS', 90), now);
-    deletedFiles['documents/output'] = await this._deleteOldFiles('documents/output', days('RETENTION_DOCUMENT_DAYS', 90), now);
-    deletedFiles['documents/preview'] = await this._deleteOldFiles('documents/preview', days('RETENTION_DOCUMENT_DAYS', 90), now);
-    deletedFiles['photos/thumbnails'] = await this._deleteOldFiles('photos/thumbnails', days('RETENTION_PROCESSED_DAYS', 30), now);
+    // Retention windows: single source in common/retention.ts
+    // (originals 7d, processed/sheets/thumbnails 30d, design/document
+    // 90d, staging 1d; env-overridable). DB nullification below uses
+    // the same constants so files and paths expire together.
+    deletedFiles['photos/originals'] = await this._deleteOldFiles('photos/originals', retentionDays('originals'), now);
+    deletedFiles['photos/staging'] = await this._deleteOldFiles('staging', retentionDays('staging'), now);
+    deletedFiles['photos/processed'] = await this._deleteOldFiles('photos/processed', retentionDays('processed'), now);
+    deletedFiles['photos/sheets'] = await this._deleteOldFiles('photos/sheets', retentionDays('processed'), now);
+    deletedFiles['designs/print'] = await this._deleteOldFiles('designs/print', retentionDays('designs'), now);
+    deletedFiles['designs/print-files'] = await this._deleteOldFiles('designs/print-files', retentionDays('designs'), now);
+    deletedFiles['designs/preview'] = await this._deleteOldFiles('designs/preview', retentionDays('designs'), now);
+    deletedFiles['documents'] = await this._deleteOldFiles('documents', retentionDays('documents'), now);
+    deletedFiles['documents/output'] = await this._deleteOldFiles('documents/output', retentionDays('documents'), now);
+    deletedFiles['documents/preview'] = await this._deleteOldFiles('documents/preview', retentionDays('documents'), now);
+    deletedFiles['photos/thumbnails'] = await this._deleteOldFiles('photos/thumbnails', retentionDays('processed'), now);
 
     // 4. DB-তে path null করে দেওয়া (records অক্ষত থাকে analytics-এর জন্য, শুধু file paths null হয়)
     const updatedRecords = await this._nullifyExpiredPaths(now);
@@ -460,43 +460,56 @@ export class BackupService {
   }
 
   private async _nullifyExpiredPaths(now: Date): Promise<{ photos: number; designs: number; documents: number }> {
-    const thirtyDaysAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
-    const ninetyDaysAgo = new Date(now.getTime() - 90 * 24 * 60 * 60 * 1000);
+    // Same windows as the file deleter (common/retention.ts). Paths
+    // whose files were deleted are nullified too — a dangling
+    // thumbnail/preview path is not a history preview, it is a 404.
+    // (PhotoJob.originalImagePath is non-nullable in the schema, so
+    // the 7d originals path cannot be nullified without a migration.)
+    const processedCutoff = retentionCutoff('processed', now);
+    const designCutoff = retentionCutoff('designs', now);
+    const documentCutoff = retentionCutoff('documents', now);
 
-    // 1. Photo jobs older than 30 days: nullify processed & sheet paths, KEEP thumbnailPath for history preview!
     const photoResult = await this.prisma.photoJob.updateMany({
       where: {
-        createdAt: { lt: thirtyDaysAgo },
+        createdAt: { lt: processedCutoff },
         OR: [
           { processedImagePath: { not: null } },
           { sheetImagePath: { not: null } },
+          { thumbnailPath: { not: null } },
         ],
       },
       data: {
         processedImagePath: null,
         sheetImagePath: null,
+        thumbnailPath: null,
       },
     });
 
-    // 2. Design jobs older than 90 days: nullify high-res printFilePath, keep previewImagePath for gallery
     const designResult = await this.prisma.designJob.updateMany({
       where: {
-        createdAt: { lt: ninetyDaysAgo },
-        printFilePath: { not: null },
+        createdAt: { lt: designCutoff },
+        OR: [
+          { printFilePath: { not: null } },
+          { previewImagePath: { not: null } },
+        ],
       },
       data: {
         printFilePath: null,
+        previewImagePath: null,
       },
     });
 
-    // 3. Document jobs older than 90 days: nullify outputFilePath
     const docResult = await this.prisma.documentJob.updateMany({
       where: {
-        createdAt: { lt: ninetyDaysAgo },
-        outputFilePath: { not: null },
+        createdAt: { lt: documentCutoff },
+        OR: [
+          { outputFilePath: { not: null } },
+          { previewImagePath: { not: null } },
+        ],
       },
       data: {
         outputFilePath: null,
+        previewImagePath: null,
       },
     });
 

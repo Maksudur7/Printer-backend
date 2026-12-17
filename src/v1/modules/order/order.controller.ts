@@ -10,6 +10,8 @@ import { UpdateOrderDto } from './dto/update-order.dto';
 import { JwtAuthGuard } from '../../shared/guards/jwt-auth.guard';
 import { RolesGuard, Roles } from '../../shared/guards/roles.guard';
 import { KioskAuthGuard, KioskOrAdminGuard } from '../../shared/guards/kiosk-auth.guard';
+import { Throttle } from '@nestjs/throttler';
+import { isAcceptedPrintUpload } from '../../common/utils/image-upload.util';
 
 @Controller('v1/order')
 export class OrderController {
@@ -50,6 +52,9 @@ export class OrderController {
   }
 
 
+  // Customer print upload (anonymous, QR-bound): throttled; HEIC/HEIF
+  // accepted here and converted to JPEG in the service before storage.
+  @Throttle({ default: { limit: 20, ttl: 60000 } })
   @Post('upload')
   @UseInterceptors(FileInterceptor('file', {
     storage: diskStorage({
@@ -60,15 +65,15 @@ export class OrderController {
         // (stored-XSS / executable upload via crafted originalname).
         const ext = extname(file.originalname || '').toLowerCase();
         const safeExt = ['.pdf', '.jpg', '.jpeg', '.png', '.gif', '.bmp',
-          '.tif', '.tiff', '.doc', '.docx'].includes(ext) ? ext : '.bin';
+          '.tif', '.tiff', '.doc', '.docx', '.heic', '.heif'].includes(ext) ? ext : '.bin';
         cb(null, `${randomName}${safeExt}`);
       },
     }),
     limits: { fileSize: 50 * 1024 * 1024 }, // 50MB max
     fileFilter: (req, file, cb) => {
-      const allowed = /\/(pdf|jpeg|jpg|png|gif|bmp|tiff|msword|vnd\.openxmlformats-officedocument\.wordprocessingml\.document)$/i;
-      if (!allowed.test(file.mimetype)) {
-        return cb(new BadRequestException('Only PDF, Word, and Image files allowed'), false);
+      if (!isAcceptedPrintUpload(file)) {
+        return cb(new BadRequestException(
+          'Only PDF, Word, and Image files allowed (including HEIC/HEIF)'), false);
       }
       cb(null, true);
     },
