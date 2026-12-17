@@ -50,7 +50,7 @@ describe('security hardening', () => {
     expect(storageFileUrl(null)).toBeNull();
   });
 
-  it('cash intent does not mark paid or dispatch', async () => {
+  it('cash intent persists only a zero-amount marker; never paid/dispatch', async () => {
     const order = {
       id: 'o1',
       paymentStatus: 'PENDING',
@@ -64,9 +64,15 @@ describe('security hardening', () => {
     };
     const gateway: any = { sendPrintJob: jest.fn() };
     const svc = new PaymentsService(prisma, gateway);
+    prisma.payment.create.mockResolvedValue({});
     const res: any = await svc.recordCashIntent('o1');
     expect(res.requiresOperatorConfirmation).toBe(true);
-    expect(prisma.payment.create).not.toHaveBeenCalled();
+    // Marker row for the operator cash-pending list: amount 0, unique
+    // txnId, and crucially no order status change / dispatch.
+    expect(prisma.payment.create).toHaveBeenCalledWith({
+      data: { orderId: 'o1', amount: 0, method: 'CASH',
+        transactionId: 'CASH-INTENT-o1' },
+    });
     expect(prisma.order.update).not.toHaveBeenCalled();
     expect(gateway.sendPrintJob).not.toHaveBeenCalled();
   });

@@ -25,6 +25,22 @@ import { CreatePhotoJobDto } from './dto/create-photo-job.dto';
 import { ReprintPhotoJobDto } from './dto/reprint-photo-job.dto';
 import { UpdateSettingsDto } from './dto/update-settings.dto';
 import { KioskAuthGuard, KioskOrAdminGuard } from '../../shared/guards/kiosk-auth.guard';
+import { isAcceptedPhotoUpload } from '../../common/utils/image-upload.util';
+
+// Shared multer filter for customer photo uploads: JPG/PNG/WEBP/BMP
+// plus HEIC/HEIF (converted to JPEG in the service; 415 if this
+// server's libheif cannot decode HEVC). Magic bytes are verified in
+// the service, so the client-claimed mimetype is never trusted alone.
+const photoFileFilter = (req: any, file: any, cb: any) => {
+  if (!isAcceptedPhotoUpload(file)) {
+    return cb(
+      new BadRequestException(
+        'শুধুমাত্র JPG, JPEG, PNG, WEBP, BMP, HEIC/HEIF ফাইল গ্রহণযোগ্য'),
+      false,
+    );
+  }
+  cb(null, true);
+};
 
 const stagingUploadDir = path.resolve(process.cwd(), 'uploads', 'staging');
 fs.mkdirSync(stagingUploadDir, { recursive: true });
@@ -33,6 +49,7 @@ fs.mkdirSync(stagingUploadDir, { recursive: true });
 export class PhotoStudioController {
   constructor(private readonly photoStudioService: PhotoStudioService) {}
 
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
   @Post('upload')
   @HttpCode(HttpStatus.CREATED)
   @UseInterceptors(
@@ -41,19 +58,14 @@ export class PhotoStudioController {
         destination: stagingUploadDir,
         filename: (req, file, cb) => {
           const uniqueSuffix = `${Date.now()}-${Math.round(Math.random() * 1e9)}`;
-          const ext = path.extname(file.originalname) || '.jpg';
+          // Extension from an allowlist, never raw client input.
+          const rawExt = path.extname(file.originalname || '').toLowerCase();
+          const ext = ['.jpg', '.jpeg', '.png', '.webp', '.bmp', '.heic', '.heif']
+            .includes(rawExt) ? rawExt : '.jpg';
           cb(null, `photo_stage_${uniqueSuffix}${ext}`);
         },
       }),
-      fileFilter: (req, file, cb) => {
-        if (!file.mimetype.match(/\/(jpg|jpeg|png|webp|bmp)$/i)) {
-          return cb(
-            new BadRequestException('শুধুমাত্র JPG, JPEG, PNG, WEBP ফাইল গ্রহণযোগ্য'),
-            false,
-          );
-        }
-        cb(null, true);
-      },
+      fileFilter: photoFileFilter,
       limits: {
         fileSize: 20 * 1024 * 1024, // 20 MB max
       },
@@ -117,6 +129,9 @@ export class PhotoStudioController {
       typeof reason === 'string' ? reason.slice(0, 500) : undefined);
   }
 
+  // Re-triggering AI processing is an operator action (admin review UI
+  // / owning kiosk), not a public endpoint.
+  @UseGuards(KioskOrAdminGuard)
   @Throttle({ default: { limit: 10, ttl: 60000 } })
   @Post('process/:jobId')
   @HttpCode(HttpStatus.OK)
@@ -134,6 +149,7 @@ export class PhotoStudioController {
     return this.photoStudioService.findByToken(token);
   }
 
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
   @Post('reprint/:token')
   @HttpCode(HttpStatus.OK)
   async reprint(
@@ -152,17 +168,25 @@ export class PhotoStudioController {
     return this.photoStudioService.updateSettings(jobId, dto);
   }
 
+  @Throttle({ default: { limit: 30, ttl: 60000 } })
   @Get('ai-health')
   async aiHealth() {
     return this.photoStudioService.getAiVisionHealth();
   }
 
-  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  // Public AI proxy: anonymous customer preview is the product flow
+  // (QR scan -> preview -> pay), so it cannot require admin/kiosk
+  // auth. Abuse is bounded instead by a tight per-IP throttle, a
+  // server-side concurrency cap + image validation in the service,
+  // and optional kiosk binding (REQUIRE_KIOSK_FOR_AI=true once the
+  // frontend sends kioskId). See PhotoStudioService.
+  @Throttle({ default: { limit: 6, ttl: 60000 } })
   @Post('ai-process')
   @HttpCode(HttpStatus.OK)
   @UseInterceptors(
     FileInterceptor('file', {
       limits: { fileSize: 12 * 1024 * 1024 },
+      fileFilter: photoFileFilter,
     }),
   )
   async aiProcess(
@@ -184,6 +208,8 @@ export class PhotoStudioController {
     @Body('copies') copies?: string,
     @Body('paper') paper?: string,
     @Body('include_debug') include_debug?: string,
+    @Body('kioskId') kioskId?: string,
+    @Body('deviceId') deviceId?: string,
   ) {
     const result = await this.photoStudioService.processPortraitViaAiDetailed(file, {
       bg_color_hex,
@@ -202,6 +228,7 @@ export class PhotoStudioController {
       copies,
       paper,
       include_debug,
+      kioskId: kioskId || deviceId,
     });
     for (const [k, v] of Object.entries(result.headers)) {
       if (v) res.setHeader(k, v);
@@ -214,12 +241,13 @@ export class PhotoStudioController {
     res.send(result.buffer);
   }
 
-  @Throttle({ default: { limit: 30, ttl: 60000 } })
+  @Throttle({ default: { limit: 20, ttl: 60000 } })
   @Post('detect-face')
   @HttpCode(HttpStatus.OK)
   @UseInterceptors(
     FileInterceptor('image', {
       limits: { fileSize: 15 * 1024 * 1024 },
+      fileFilter: photoFileFilter,
     }),
   )
   async detectFace(@UploadedFile() file: Express.Multer.File) {
@@ -232,6 +260,7 @@ export class PhotoStudioController {
   @UseInterceptors(
     FileInterceptor('photo', {
       limits: { fileSize: 25 * 1024 * 1024 },
+      fileFilter: photoFileFilter,
     }),
   )
   async composeSheet(

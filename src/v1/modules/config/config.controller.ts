@@ -12,6 +12,15 @@ export class ConfigController {
     return this.configService.get();
   }
 
+  // Public: { unit:'days', stagingDays:1, originalsDays:7,
+  // processedDays:30, sheetsDays:30, thumbnailsDays:30,
+  // designsDays:90, documentsDays:90, backupsDays:30 }
+  // (values reflect env overrides; same constants the cron enforces)
+  @Get('retention')
+  getRetention() {
+    return this.configService.retention();
+  }
+
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('ADMIN', 'SUPER_ADMIN')
   @Post()

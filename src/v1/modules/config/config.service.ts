@@ -1,5 +1,6 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { buildPricingTable } from './pricing';
+import { retentionPolicy } from '../../common/retention';
 import { PrismaService } from '../../shared/prisma/prisma.service';
 
 @Injectable()
@@ -27,6 +28,12 @@ export class ConfigService {
   async pricing() {
     const config = await this.prisma.config.findFirst().catch(() => null);
     return buildPricingTable(config);
+  }
+
+  /** Retention windows actually enforced by the cleanup cron, for
+   *  frontend privacy copy (GET /v1/config/retention). */
+  retention() {
+    return retentionPolicy();
   }
 
   async update(data: any) {
