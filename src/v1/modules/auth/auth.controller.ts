@@ -1,8 +1,8 @@
-import { Controller, Get, Post, Body, Patch, Param, UseGuards } from '@nestjs/common';
+import { Controller, Get, Post, Body, Patch, Param, UseGuards, Req } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import { AuthService } from './auth.service';
 import { RegisterDto, LoginDto } from './dto/auth.dto';
-import { JwtAuthGuard } from '../../shared/guards/jwt-auth.guard';
+import { JwtAuthGuard, AllowUnapproved } from '../../shared/guards/jwt-auth.guard';
 import { RolesGuard, Roles } from '../../shared/guards/roles.guard';
 
 @Controller('v1/auth')
@@ -21,6 +21,17 @@ export class AuthController {
   @Post('login')
   login(@Body() dto: LoginDto) {
     return this.authService.login(dto);
+  }
+
+  // GET /v1/auth/me → current user from the JWT (no password hash).
+  // Unapproved admins may call this: the pending-approval page polls it
+  // to learn when a super admin has approved the account. Approval is
+  // read fresh from the DB, not from the (stale) token claim.
+  @UseGuards(JwtAuthGuard)
+  @AllowUnapproved()
+  @Get('me')
+  getMe(@Req() req: any) {
+    return this.authService.getProfile(req.user.sub);
   }
 
   // GET /v1/auth/all-admins → Returns both pending and approved (deprecated, use all-users) (SECURED)

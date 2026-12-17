@@ -1,5 +1,18 @@
-import { Injectable, CanActivate, ExecutionContext, UnauthorizedException } from '@nestjs/common';
+import {
+  Injectable,
+  CanActivate,
+  ExecutionContext,
+  UnauthorizedException,
+  SetMetadata,
+  Optional,
+} from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
 import * as jwt from 'jsonwebtoken';
+
+/** Routes an authenticated-but-unapproved user may still reach
+ *  (e.g. GET /v1/auth/me, which the pending-approval page polls). */
+export const ALLOW_UNAPPROVED_KEY = 'allowUnapproved';
+export const AllowUnapproved = () => SetMetadata(ALLOW_UNAPPROVED_KEY, true);
 
 // Fail-fast: crash on boot if JWT_SECRET missing
 const JWT_SECRET: string = process.env.JWT_SECRET || '';
@@ -9,6 +22,8 @@ if (!JWT_SECRET) {
 
 @Injectable()
 export class JwtAuthGuard implements CanActivate {
+  constructor(@Optional() private readonly reflector?: Reflector) {}
+
   canActivate(context: ExecutionContext): boolean {
     const request = context.switchToHttp().getRequest();
     const authHeader = request.headers.authorization;
@@ -24,8 +39,13 @@ export class JwtAuthGuard implements CanActivate {
         algorithms: ['HS256'], // Prevent algorithm confusion attacks
       }) as any;
 
-      // Block unapproved users from protected routes
-      if (!decoded.isApproved && decoded.role !== 'SUPER_ADMIN') {
+      // Block unapproved users from protected routes, except routes
+      // explicitly marked @AllowUnapproved() (own-profile check only).
+      const allowUnapproved = this.reflector?.getAllAndOverride<boolean>(
+        ALLOW_UNAPPROVED_KEY,
+        [context.getHandler(), context.getClass()],
+      );
+      if (!allowUnapproved && !decoded.isApproved && decoded.role !== 'SUPER_ADMIN') {
         throw new UnauthorizedException('Account pending administrator approval');
       }
 

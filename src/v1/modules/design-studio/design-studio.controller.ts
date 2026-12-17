@@ -6,7 +6,13 @@ import {
   Param,
   HttpCode,
   HttpStatus,
+  UseGuards,
+  UseInterceptors,
+  UploadedFile,
+  Req,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { KioskAuthGuard } from '../../shared/guards/kiosk-auth.guard';
 import { DesignStudioService } from './design-studio.service';
 import { CreateDesignJobDto } from './dto/create-design-job.dto';
 import { ReprintDesignJobDto } from './dto/reprint-design-job.dto';
@@ -19,6 +25,18 @@ export class DesignStudioController {
   @HttpCode(HttpStatus.CREATED)
   async createJob(@Body() dto: CreateDesignJobDto) {
     return this.designStudioService.createDesignJob(dto);
+  }
+
+  // Agent -> backend rendered output upload (no shared filesystem).
+  @UseGuards(KioskAuthGuard)
+  @Post('job/:jobId/output')
+  @HttpCode(HttpStatus.OK)
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 25 * 1024 * 1024 } }))
+  async uploadOutput(@Param('jobId') jobId: string,
+                     @UploadedFile() file: Express.Multer.File,
+                     @Body('kind') kind: string,
+                     @Req() req: any) {
+    return this.designStudioService.uploadOutput(jobId, req.kiosk?.deviceId, file, kind);
   }
 
   @Post('render/:jobId')
@@ -34,7 +52,7 @@ export class DesignStudioController {
 
   @Get('job/:jobId')
   async getById(@Param('jobId') jobId: string) {
-    return this.designStudioService.findById(jobId);
+    return this.designStudioService.findByIdPublic(jobId);
   }
 
   @Post('reprint/:token')

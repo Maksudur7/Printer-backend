@@ -2,6 +2,7 @@ import {
   Injectable,
   NotFoundException,
   BadRequestException,
+  ForbiddenException,
   ServiceUnavailableException,
   Logger,
 } from '@nestjs/common';
@@ -22,7 +23,7 @@ import * as fs from 'fs';
 import sharp from 'sharp';
 import { generatePrintSheet, saveSheetAndPdf } from './sheetGenerator';
 import { computeSheetLayout, LayoutPlan } from './layoutEngine';
-import { studioUnitPrice, clampCopies, storageFileUrl } from './studio-pricing';
+import { studioUnitPrice, clampCopies, resolvePhotoOrderSettings } from './studio-pricing';
 import { StorageService } from '../../shared/storage/storage.service';
 import { Optional } from '@nestjs/common';
 
@@ -138,10 +139,18 @@ export class PhotoStudioService {
     const originalImagePath = toStorageRelativePath(finalOriginalFullPath);
 
     const copyCount = clampCopies(dto.copyCount);
+    // FE sends preset/photoType/backdropStyle/paper; legacy clients send
+    // govtPreset/layoutPreset/photoCategory/sheetSize. Resolve both into
+    // the existing PhotoJob/Order columns + agent dispatch settings.
+    const settings = resolvePhotoOrderSettings(dto);
     // Server-side pricing only — dto.unitPrice from client is ignored.
     const config = await this.prisma.config.findFirst().catch(() => null);
     const base4R = config?.photo4RPrice && config.photo4RPrice > 0 ? config.photo4RPrice : 20.0;
-    const unitPrice = studioUnitPrice(base4R, dto.govtPreset || dto.layoutPreset || dto.photoCategory, dto.sheetSize);
+    const unitPrice = studioUnitPrice(
+      base4R,
+      settings.preset || settings.govtPreset || settings.layoutPreset || settings.photoCategory,
+      settings.sheetSize,
+    );
     const totalAmount = unitPrice * copyCount;
 
     // Create Order record for unified billing
@@ -151,11 +160,13 @@ export class PhotoStudioService {
         customerId: customer?.id ?? null,
         serviceType: 'PHOTO_STUDIO',
         filePath: originalImagePath,
-        fileUrl: storageFileUrl(originalImagePath),
+        // No public /uploads URL: payments resolve a signed URL from
+        // filePath at dispatch time.
+        fileUrl: null,
         fileName: file.originalname,
         copyCount,
         isColor: true,
-        paperSize: (dto.sheetSize || '4R').toUpperCase(),
+        paperSize: settings.sheetSize,
         totalAmount,
         paymentStatus: 'PENDING',
         printStatus: 'WAITING_FOR_PAYMENT',
@@ -174,8 +185,8 @@ export class PhotoStudioService {
         bgColor: dto.bgColor || '#FFFFFF',
         bgRemoved: true,
         suitType: dto.suitType || 'none',
-        layoutPreset: dto.layoutPreset || '4_passport',
-        govtPreset: dto.govtPreset || null,
+        layoutPreset: settings.layoutPreset,
+        govtPreset: settings.govtPreset,
         brightness: Number(dto.brightness) || 0,
         contrast: Number(dto.contrast) || 0,
         saturation: Number(dto.saturation) || 0,
@@ -208,16 +219,22 @@ export class PhotoStudioService {
         smoothing: photoJob.smoothing,
         layoutPreset: photoJob.layoutPreset,
         govtPreset: photoJob.govtPreset,
-        photoCategory: dto.photoCategory || 'passport',
+        preset: settings.preset,
+        photoType: settings.photoType,
+        backdropStyle: settings.backdropStyle,
+        paper: settings.paper,
+        photoCategory: settings.photoCategory,
         customWidthMm: dto.customWidthMm ? Number(dto.customWidthMm) : undefined,
         customHeightMm: dto.customHeightMm ? Number(dto.customHeightMm) : undefined,
-        sheetSize: dto.sheetSize || '4R',
+        sheetSize: settings.sheetSize,
+        copyCount,
         autoCorrect: dto.autoCorrect !== false,
       },
     });
 
     return {
       success: true,
+      totalAmount,
       jobId: photoJob.id,
       token: photoJob.token,
       orderId: order.id,
@@ -272,15 +289,32 @@ export class PhotoStudioService {
    * Agent uploads rendered studio output (sheet/processed) here instead of
    * assuming a shared filesystem. Kiosk-auth guarded in controller.
    */
-  async uploadStudioOutput(jobId: string, file: Express.Multer.File, kind = 'sheet') {
+  async uploadStudioOutput(
+    jobId: string,
+    deviceId: string | undefined,
+    file: Express.Multer.File,
+    kind = 'sheet',
+    needsReview?: boolean,
+  ) {
     if (!file?.buffer?.length) throw new BadRequestException('Output file required');
+    if (!['sheet', 'processed', 'thumbnail'].includes(kind)) {
+      throw new BadRequestException(`Unknown output kind: ${kind}`);
+    }
     const job = await this.prisma.photoJob.findUnique({ where: { id: jobId } });
     if (!job) throw new NotFoundException(`Photo Job ${jobId} not found`);
+    if (deviceId && job.kioskId !== deviceId) {
+      throw new ForbiddenException('Job belongs to another kiosk');
+    }
     const ext = (path.extname(file.originalname || '') || '.jpg').toLowerCase();
     if (!['.jpg', '.jpeg', '.png', '.webp', '.pdf'].includes(ext)) {
       throw new BadRequestException('Only jpg/png/webp/pdf output accepted');
     }
-    const folder = kind === 'processed' ? 'photos/processed' : 'photos/sheets';
+    const folder =
+      kind === 'processed'
+        ? 'photos/processed'
+        : kind === 'thumbnail'
+          ? 'photos/thumbnails'
+          : 'photos/sheets';
     const key = `${folder}/${jobId}_${Date.now()}${ext}`;
     if (this.storage) {
       await this.storage.saveFile(key, file.buffer, file.mimetype);
@@ -289,17 +323,26 @@ export class PhotoStudioService {
       fs.mkdirSync(path.dirname(abs), { recursive: true });
       fs.writeFileSync(abs, file.buffer);
     }
+    const data: any =
+      kind === 'processed'
+        ? { processedImagePath: key }
+        : kind === 'thumbnail'
+          ? { thumbnailPath: key }
+          : { sheetImagePath: key };
+    // A flagged photo must not become print-ready. Thumbnail uploads
+    // alone never flip status (they may arrive after sheet/processed).
+    if (needsReview) data.status = 'NEEDS_REVIEW';
+    else if (kind !== 'thumbnail') data.status = 'READY';
     const updated = await this.prisma.photoJob.update({
       where: { id: jobId },
-      data: kind === 'processed'
-        ? { processedImagePath: key, status: 'READY' }
-        : { sheetImagePath: key, status: 'READY' },
+      data,
     });
-    if (job.orderId) {
+    if (job.orderId && kind !== 'thumbnail') {
       await this.prisma.order.update({ where: { id: job.orderId },
         data: { filePath: key } }).catch(() => null);
     }
     return { success: true, jobId, kind, path: key, status: updated.status,
+      needsReview: updated.status === 'NEEDS_REVIEW',
       downloadUrl: this.storage?.getSignedUrl(key, 3600) || null };
   }
 
@@ -334,6 +377,24 @@ export class PhotoStudioService {
         smoothing: job.smoothing,
         layoutPreset: job.layoutPreset,
         govtPreset: job.govtPreset,
+        // preset/photoType/sheet re-derived from persisted columns;
+        // backdropStyle has no column, so a re-trigger falls back to flat.
+        ...(() => {
+          const derived = resolvePhotoOrderSettings({
+            preset: job.govtPreset || undefined,
+            layoutPreset: job.layoutPreset,
+            sheetSize: job.order?.paperSize || undefined,
+          });
+          return {
+            preset: derived.preset,
+            photoType: derived.photoType,
+            backdropStyle: derived.backdropStyle,
+            paper: derived.paper,
+            photoCategory: derived.photoCategory,
+            sheetSize: derived.sheetSize,
+          };
+        })(),
+        copyCount: job.copyCount,
       },
     });
 
@@ -403,7 +464,7 @@ export class PhotoStudioService {
         customerId: job.customerId,
         serviceType: 'REPRINT',
         filePath: relativePrintPath,
-        fileUrl: storageFileUrl(relativePrintPath),
+        fileUrl: null, // signed URL resolved from filePath at dispatch
         fileName: `Reprint-${job.token}`,
         copyCount,
         isColor: true,
@@ -431,10 +492,19 @@ export class PhotoStudioService {
   async updateSettings(jobId: string, dto: UpdateSettingsDto) {
     const job = await this.findById(jobId);
 
+    const settings = resolvePhotoOrderSettings({
+      ...dto,
+      preset: dto.preset || job.govtPreset || undefined,
+      // A preset change re-derives the layout; otherwise keep the job's.
+      layoutPreset: dto.layoutPreset || (dto.preset ? undefined : job.layoutPreset),
+      sheetSize: dto.sheetSize || job.order?.paperSize || undefined,
+    });
     const updatePayload: any = {};
     if (dto.bgColor !== undefined) updatePayload.bgColor = dto.bgColor;
-    if (dto.layoutPreset !== undefined) updatePayload.layoutPreset = dto.layoutPreset;
-    if (dto.govtPreset !== undefined) updatePayload.govtPreset = dto.govtPreset;
+    if (dto.layoutPreset !== undefined || dto.preset !== undefined)
+      updatePayload.layoutPreset = settings.layoutPreset;
+    if (dto.govtPreset !== undefined || dto.preset !== undefined)
+      updatePayload.govtPreset = settings.govtPreset;
     if (dto.suitType !== undefined) updatePayload.suitType = dto.suitType;
     if (dto.brightness !== undefined) updatePayload.brightness = Number(dto.brightness);
     if (dto.contrast !== undefined) updatePayload.contrast = Number(dto.contrast);
@@ -475,10 +545,15 @@ export class PhotoStudioService {
           smoothing: updated.smoothing,
           layoutPreset: updated.layoutPreset,
           govtPreset: updated.govtPreset,
-          photoCategory: dto.photoCategory || 'passport',
+          preset: settings.preset,
+          photoType: settings.photoType,
+          backdropStyle: settings.backdropStyle,
+          paper: settings.paper,
+          photoCategory: settings.photoCategory,
           customWidthMm: dto.customWidthMm ? Number(dto.customWidthMm) : undefined,
           customHeightMm: dto.customHeightMm ? Number(dto.customHeightMm) : undefined,
-          sheetSize: dto.sheetSize || '4R',
+          sheetSize: settings.sheetSize,
+          copyCount: updated.copyCount,
           autoCorrect: dto.autoCorrect !== false,
         },
       });

@@ -8,9 +8,11 @@ import {
   ConnectedSocket,
 } from '@nestjs/websockets';
 import { Server, Socket } from 'socket.io';
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { PrismaService } from '../../shared/prisma/prisma.service';
 import { timingSafeEqualStr } from '../../shared/guards/kiosk-auth.guard';
+import { StorageService } from '../../shared/storage/storage.service';
+import { designSheets } from '../design-studio/design-pricing';
 
 @Injectable()
 @WebSocketGateway({
@@ -35,7 +37,8 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
   /** In-memory ack tracking; durable queue needs a DB migration (see report). */
   private pendingAcks = new Map<string, { deviceId: string; payload: any; attempts: number; timer?: NodeJS.Timeout }>();
 
-  constructor(private readonly prisma: PrismaService) { }
+  constructor(private readonly prisma: PrismaService,
+              @Optional() private readonly storage?: StorageService) { }
 
   // ─── Connection Events (with Authentication) ─────────────────────────────
   async handleConnection(client: Socket) {
@@ -59,6 +62,46 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
 
     client.data.deviceId = String(deviceId);
     this.logger.log(`Kiosk connected: ${client.id} (device: ${deviceId})`);
+  }
+
+
+  /** Agent-reported paths must stay inside uploads/ with a sane extension;
+   *  a compromised/buggy kiosk must not point a job at arbitrary files. */
+  private safeRelPath(raw: any, exts: string[]): string | null {
+    const clean = String(raw || '').replace(/\\/g, '/').replace(/^\/+/, '');
+    if (!clean || clean.includes('..') || clean.includes('\0')) return null;
+    const rel = clean.startsWith('uploads/') ? clean : `uploads/${clean}`;
+    return exts.some((e) => rel.toLowerCase().endsWith(e)) ? rel : null;
+  }
+
+  /** Only the kiosk that owns a job may report its render/print state. */
+  private async ownedJob(model: string, jobId: string, client: Socket) {
+    if (!jobId || !client?.data?.deviceId) return null;
+    const job = await (this.prisma as any)[model]
+      ?.findUnique({ where: { id: jobId } }).catch(() => null);
+    return job && job.kioskId === client.data.deviceId ? job : null;
+  }
+
+  /** Render finished after payment: dispatch now (payment-time dispatch
+   *  had no file yet). Visiting cards print sheets, not card count. */
+  private async dispatchIfPaid(job: any, relPath: string, serviceType: string) {
+    if (!job?.orderId) return;
+    const order = await this.prisma.order.findUnique({
+      where: { id: job.orderId } }).catch(() => null);
+    if (!order || order.paymentStatus !== 'COMPLETED') return;
+    await this.prisma.order.update({ where: { id: order.id },
+      data: { filePath: relPath, printStatus: 'QUEUED' } }).catch(() => null);
+    const clean = relPath.replace(/^uploads\//, '');
+    this.sendPrintJob(order.kioskId, {
+      orderId: order.id, orderNumber: order.orderNumber,
+      fileUrl: this.storage ? this.storage.getSignedUrl(clean, 6 * 3600) : null,
+      filePath: relPath, fileName: order.fileName,
+      pageCount: job.pageCount ?? order.pageCount,
+      copyCount: serviceType === 'DESIGN_STUDIO'
+        ? designSheets(job.serviceType, order.copyCount) : order.copyCount,
+      isColor: order.isColor, paperSize: job.paperSize || order.paperSize || 'A4',
+      serviceType, token: job.token, totalAmount: order.totalAmount,
+    });
   }
 
   handleDisconnect(client: Socket) {
@@ -166,14 +209,17 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
   async handlePrintStatus(
     @MessageBody()
     data: { orderId: string; status: string; deviceId: string },
-    @ConnectedSocket() _client: Socket,
+    @ConnectedSocket() client: Socket,
   ) {
-    this.logger.log(
-      `Print status update - Order: ${data.orderId} | Status: ${data.status}`,
-    );
-
+    const allowed = ['QUEUED', 'PRINTING', 'COMPLETED', 'FAILED'];
+    if (!allowed.includes(String(data?.status))) return;
+    const order = await this.prisma.order.findUnique({
+      where: { id: data.orderId }, select: { kioskId: true } }).catch(() => null);
+    if (!order || order.kioskId !== client?.data?.deviceId) {
+      this.logger.warn(`print:status rejected for order ${data?.orderId}`);
+      return;
+    }
     try {
-      // ডাটাবেজে স্ট্যাটাস আপডেট করা জরুরি
       await this.prisma.order.update({
         where: { id: data.orderId },
         data: { printStatus: data.status as any },
@@ -196,26 +242,50 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
       processedImagePath?: string;
       sheetImagePath?: string;
       thumbnailPath?: string;
+      needsReview?: boolean;
+      reviewReasons?: string[];
+      status?: string;
     },
-    @ConnectedSocket() _client: Socket,
+    @ConnectedSocket() client: Socket,
   ) {
-    this.logger.log(`Photo job processed: ${data.jobId} (${data.token || ''})`);
+    // Only the owning (authenticated) kiosk may report processing state,
+    // same as design/document handlers.
+    const existing = await this.ownedJob('photoJob', data?.jobId, client);
+    if (!existing) { this.logger.warn(`photo_job_processed rejected: ${data?.jobId}`); return; }
+    // Quality gate: an AI/agent-flagged photo is NOT print-ready and
+    // must not be auto-dispatched; an operator has to approve it first.
+    const needsReview =
+      data.needsReview === true || data.status === 'NEEDS_REVIEW';
+    const reviewReasons = Array.isArray(data.reviewReasons)
+      ? data.reviewReasons.filter((r) => typeof r === 'string').slice(0, 20)
+      : [];
+    const status = needsReview ? 'NEEDS_REVIEW' : 'READY';
+    this.logger.log(
+      `Photo job processed: ${data.jobId} (${data.token || ''}) status=${status}` +
+        (needsReview ? ` reasons=${reviewReasons.join(',')}` : ''),
+    );
     try {
-      const updateData: any = {
-        status: 'READY',
-      };
-      if (data.processedImagePath) updateData.processedImagePath = data.processedImagePath;
-      if (data.sheetImagePath) updateData.sheetImagePath = data.sheetImagePath;
-      if (data.thumbnailPath) updateData.thumbnailPath = data.thumbnailPath;
+      const updateData: any = { status };
+      const exts = ['.jpg', '.jpeg', '.png', '.webp', '.pdf'];
+      const processed = this.safeRelPath(data.processedImagePath, exts);
+      const sheet = this.safeRelPath(data.sheetImagePath, exts);
+      const thumb = this.safeRelPath(data.thumbnailPath, exts);
+      if (processed) updateData.processedImagePath = processed;
+      if (sheet) updateData.sheetImagePath = sheet;
+      if (thumb) updateData.thumbnailPath = thumb;
 
       const job = await this.prisma.photoJob.update({
         where: { id: data.jobId },
         data: updateData,
       });
 
-      this.server.emit(`photo_job:${data.jobId}:status`, { status: 'READY', job });
+      // Deliberately no dispatchIfPaid here (unlike design/document):
+      // photo print dispatch happens at payment time, and a
+      // needs-review job must never be auto-dispatched from this event.
+      const payload = { status, needsReview, reviewReasons, job };
+      this.server.emit(`photo_job:${data.jobId}:status`, payload);
       if (data.token) {
-        this.server.emit(`photo_job:token:${data.token}:status`, { status: 'READY', job });
+        this.server.emit(`photo_job:token:${data.token}:status`, payload);
       }
     } catch (error) {
       this.logger.error(`Error updating photo_job_processed: ${error.message}`);
@@ -226,8 +296,12 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
   async handlePhotoJobFailed(
     @MessageBody()
     data: { jobId: string; token?: string; error?: string },
-    @ConnectedSocket() _client: Socket,
+    @ConnectedSocket() client: Socket,
   ) {
+    if (!(await this.ownedJob('photoJob', data?.jobId, client))) {
+      this.logger.warn(`photo_job_failed rejected: ${data?.jobId}`);
+      return;
+    }
     this.logger.error(`Photo job failed: ${data.jobId} - ${data.error}`);
     try {
       const job = await this.prisma.photoJob.update({
@@ -254,21 +328,24 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
       printFilePath?: string;
       previewImagePath?: string;
     },
-    @ConnectedSocket() _client: Socket,
+    @ConnectedSocket() client: Socket,
   ) {
-    this.logger.log(`Design job rendered: ${data.jobId} (${data.token || ''})`);
+    const existing = await this.ownedJob('designJob', data?.jobId, client);
+    if (!existing) { this.logger.warn(`design_rendered rejected: ${data?.jobId}`); return; }
     try {
-      const updateData: any = {
-        status: 'READY',
-      };
-      if (data.printFilePath) updateData.printFilePath = data.printFilePath;
-      if (data.previewImagePath) updateData.previewImagePath = data.previewImagePath;
+      const updateData: any = { status: 'READY' };
+      const printPath = this.safeRelPath(data.printFilePath, ['.pdf']);
+      const previewPath = this.safeRelPath(data.previewImagePath, ['.jpg', '.jpeg', '.png']);
+      if (printPath) updateData.printFilePath = printPath;
+      if (previewPath) updateData.previewImagePath = previewPath;
 
       const job = await this.prisma.designJob.update({
         where: { id: data.jobId },
         data: updateData,
       });
-
+      if (updateData.printFilePath) {
+        await this.dispatchIfPaid(job, updateData.printFilePath, 'DESIGN_STUDIO');
+      }
       this.server.emit(`design_job:${data.jobId}:status`, { status: 'READY', job });
       if (data.token) {
         this.server.emit(`design_job:token:${data.token}:status`, { status: 'READY', job });
@@ -282,8 +359,9 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
   async handleDesignRenderFailed(
     @MessageBody()
     data: { jobId: string; token?: string; error?: string },
-    @ConnectedSocket() _client: Socket,
+    @ConnectedSocket() client: Socket,
   ) {
+    if (!(await this.ownedJob('designJob', data?.jobId, client))) return;
     this.logger.error(`Design render failed: ${data.jobId} - ${data.error}`);
     try {
       const job = await this.prisma.designJob.update({
@@ -308,21 +386,30 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
       jobId: string;
       token?: string;
       outputFilePath?: string;
+      pageCount?: number;
     },
-    @ConnectedSocket() _client: Socket,
+    @ConnectedSocket() client: Socket,
   ) {
-    this.logger.log(`Document job rendered: ${data.jobId} (${data.token || ''})`);
+    const existing = await this.ownedJob('documentJob', data?.jobId, client);
+    if (!existing) { this.logger.warn(`document_rendered rejected: ${data?.jobId}`); return; }
     try {
-      const updateData: any = {
-        status: 'READY',
-      };
-      if (data.outputFilePath) updateData.outputFilePath = data.outputFilePath;
+      const updateData: any = { status: 'READY' };
+      const outPath = this.safeRelPath(data.outputFilePath, ['.pdf']);
+      if (outPath) updateData.outputFilePath = outPath;
+      // Actual rendered pages (price was estimated from client pageCount;
+      // record truth for admin/reprint pricing).
+      const pages = Math.floor(Number(data.pageCount));
+      if (Number.isFinite(pages) && pages >= 1 && pages <= 500) {
+        updateData.pageCount = pages;
+      }
 
       const job = await this.prisma.documentJob.update({
         where: { id: data.jobId },
         data: updateData,
       });
-
+      if (updateData.outputFilePath) {
+        await this.dispatchIfPaid(job, updateData.outputFilePath, 'DOCUMENT_SERVICE');
+      }
       this.server.emit(`document_job:${data.jobId}:status`, { status: 'READY', job });
       if (data.token) {
         this.server.emit(`document_job:token:${data.token}:status`, { status: 'READY', job });
@@ -336,8 +423,9 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
   async handleDocumentRenderFailed(
     @MessageBody()
     data: { jobId: string; token?: string; error?: string },
-    @ConnectedSocket() _client: Socket,
+    @ConnectedSocket() client: Socket,
   ) {
+    if (!(await this.ownedJob('documentJob', data?.jobId, client))) return;
     this.logger.error(`Document render failed: ${data.jobId} - ${data.error}`);
     try {
       const job = await this.prisma.documentJob.update({
@@ -462,10 +550,16 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
       // Upsert based on service type
       const jobData = data.data || {};
       const filePaths = data.file_paths || {};
-      const kioskDeviceId =
-        data.deviceId ||
-        Array.from(this.kioskSockets.entries()).find(([_, sId]) => sId === client.id)?.[0] ||
-        'default-kiosk';
+      const kioskDeviceId = client.data.deviceId;
+      if (!kioskDeviceId) {
+        client.emit('sync_job_ack', { token: data.token, id: data.id,
+          success: false, error: 'unauthenticated kiosk' });
+        return;
+      }
+      const isPhotoSync = data.type === 'photo' || data.token?.startsWith('PH-');
+      const syncStatus = ['READY', 'COMPLETED', 'FAILED', 'PRINTING',
+        ...(isPhotoSync ? ['NEEDS_REVIEW'] : [])]
+        .includes(String(data.status)) ? data.status : 'COMPLETED';
 
       // Ensure Kiosk exists
       await this.prisma.kiosk.upsert({
@@ -482,7 +576,7 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
         await this.prisma.photoJob.upsert({
           where: { token: data.token },
           update: {
-            status: (data.status as any) || 'COMPLETED',
+            status: syncStatus as any,
             processedImagePath: filePaths.processed || filePaths.processedImagePath || undefined,
             sheetImagePath: filePaths.sheet || filePaths.sheetImagePath || undefined,
             thumbnailPath: filePaths.thumb || filePaths.thumbnailPath || undefined,
@@ -501,7 +595,7 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
             copyCount: jobData.copyCount || 1,
             unitPrice: jobData.unitPrice || 20,
             totalAmount: jobData.totalAmount || 20,
-            status: (data.status as any) || 'COMPLETED',
+            status: syncStatus as any,
             createdAt: data.created_at ? new Date(data.created_at) : new Date(),
           },
         });
@@ -509,7 +603,7 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
         await this.prisma.designJob.upsert({
           where: { token: data.token },
           update: {
-            status: (data.status as any) || 'COMPLETED',
+            status: syncStatus as any,
             printFilePath: filePaths.print || filePaths.printFilePath || undefined,
             previewImagePath: filePaths.preview || filePaths.previewImagePath || undefined,
           },
@@ -527,7 +621,7 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
             copyCount: jobData.copyCount || 1,
             unitPrice: jobData.unitPrice || 50,
             totalAmount: jobData.totalAmount || 50,
-            status: (data.status as any) || 'COMPLETED',
+            status: syncStatus as any,
             createdAt: data.created_at ? new Date(data.created_at) : new Date(),
           },
         });
@@ -535,7 +629,7 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
         await this.prisma.documentJob.upsert({
           where: { token: data.token },
           update: {
-            status: (data.status as any) || 'COMPLETED',
+            status: syncStatus as any,
             outputFilePath: filePaths.output || filePaths.outputFilePath || undefined,
           },
           create: {
@@ -548,7 +642,7 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
             pageCount: jobData.pageCount || 1,
             copyCount: jobData.copyCount || 1,
             totalAmount: jobData.totalAmount || 10,
-            status: (data.status as any) || 'COMPLETED',
+            status: syncStatus as any,
             createdAt: data.created_at ? new Date(data.created_at) : new Date(),
           },
         });
@@ -574,10 +668,10 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
 
   // ─── Emit To Kiosk Helper ─────────────────────────────────────────────────
   emitToKiosk(deviceId: string, event: string, payload: any): boolean {
-    // Only emit to room — socket already joined the room on register (no duplicate)
+    const online = this.kioskSockets.has(deviceId);
     this.server.to(deviceId).emit(event, payload);
-    this.logger.log(`Emitted [${event}] to Kiosk: ${deviceId}`);
-    return true;
+    this.logger.log(`Emitted [${event}] to Kiosk: ${deviceId} (online=${online})`);
+    return online;
   }
 
   // ─── Send Print Job to Kiosk ──────────────────────────────────────────────

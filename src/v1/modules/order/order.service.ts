@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  Optional,
   ForbiddenException,
   Injectable,
   NotFoundException,
@@ -11,6 +12,7 @@ import { PrintGateway } from '../print-gateway/print.gateway';
 import { PDFDocument } from 'pdf-lib';
 import * as fs from 'fs';
 import { Order, PaymentStatus, PrintStatus, Printer } from '@prisma/client';
+import { StorageService } from '../../shared/storage/storage.service';
 import 'multer';
 
 export interface CreateOrderInput {
@@ -35,7 +37,16 @@ export class OrderService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly printGateway: PrintGateway,
+    @Optional() private readonly storage?: StorageService,
   ) {}
+
+  /** Signed download URL for dispatch; never a public /uploads URL. */
+  private signedFileUrl(filePath?: string | null): string | null {
+    if (!filePath || !this.storage) return null;
+    const clean = String(filePath).replace(/\\/g, '/')
+      .replace(/^.*\/uploads\//, '').replace(/^\.?\/?uploads\//, '');
+    return this.storage.getSignedUrl(clean, 6 * 3600);
+  }
 
   /**
    * Helper to select the appropriate printer (Color vs BW)
@@ -140,13 +151,9 @@ export class OrderService {
     }
     const totalAmount = pageCount * rate * copyCount;
 
-    // ─── ফাইল ইউআরএল জেনারেট করা
-    const appUrl =
-      process.env.BACKEND_URL ||
-      process.env.APP_URL ||
-      'http://localhost:5000';
-    const fileNameOnDisk = file.filename || file.originalname;
-    const fileUrl = `${appUrl.replace(/\/$/, '')}/uploads/${fileNameOnDisk}`;
+    // No public /uploads fileUrl (static uploads are not served in
+    // prod): payments/order dispatch resolve a signed URL from filePath.
+    const fileUrl = null;
 
     const order = await this.prisma.order.create({
       data: {
@@ -241,7 +248,8 @@ export class OrderService {
       const jobSent = this.printGateway.sendPrintJob(order.kioskId, {
         orderId: updatedOrder.id,
         orderNumber: updatedOrder.orderNumber,
-        fileUrl: updatedOrder.fileUrl,
+        fileUrl: this.signedFileUrl(updatedOrder.filePath) || updatedOrder.fileUrl,
+        filePath: updatedOrder.filePath,
         fileName: updatedOrder.fileName,
         pageCount: updatedOrder.pageCount,
         copyCount: updatedOrder.copyCount,

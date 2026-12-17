@@ -4,11 +4,18 @@ import {
   IsNumber,
   IsEnum,
   IsBoolean,
+  IsIn,
   Min,
   Max,
 } from 'class-validator';
-import { Type } from 'class-transformer';
+import { Type, Transform } from 'class-transformer';
 import { PaperType } from '@prisma/client';
+import {
+  PHOTO_PRESETS,
+  PHOTO_TYPES,
+  BACKDROP_STYLES,
+  PHOTO_PAPERS,
+} from '../studio-pricing';
 
 export class UpdateSettingsDto {
   @IsOptional()
@@ -99,6 +106,26 @@ export class UpdateSettingsDto {
   printerName?: string;
 
   @IsOptional()
+  @Transform(({ value }) =>
+    value === undefined ? value : value === true || value === 'true',
+  )
   @IsBoolean()
   triggerProcess?: boolean = true;
+
+  // Frontend photo-studio vocabulary (same mapping as create).
+  @IsOptional()
+  @IsIn(PHOTO_PRESETS as unknown as string[])
+  preset?: string;
+
+  @IsOptional()
+  @IsIn(PHOTO_TYPES as unknown as string[])
+  photoType?: string;
+
+  @IsOptional()
+  @IsIn(BACKDROP_STYLES as unknown as string[])
+  backdropStyle?: string;
+
+  @IsOptional()
+  @IsIn(PHOTO_PAPERS as unknown as string[])
+  paper?: string;
 }

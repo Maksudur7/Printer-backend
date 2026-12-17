@@ -36,6 +36,15 @@ async function resolveDeviceId(prisma: PrismaService, req: any): Promise<string>
     req.body?.deviceId ||
     req.headers?.['x-device-id'];
   if (direct) return String(direct);
+  const jobId = req.params?.jobId;
+  if (jobId) {
+    for (const model of ['photoJob', 'designJob', 'documentJob'] as const) {
+      const job = await (prisma as any)[model]?.findUnique({
+        where: { id: String(jobId) }, select: { kioskId: true },
+      }).catch(() => null);
+      if (job) return job.kioskId;
+    }
+  }
   const orderId = req.body?.orderId || req.params?.orderId;
   if (orderId) {
     const order = await prisma.order.findUnique({
