@@ -61,7 +61,7 @@ export class PaymentsService {
       const job = await this.prisma.photoJob
         .findUnique({ where: { orderId: order.id }, select: { status: true } })
         .catch(() => null);
-      if ((job as any)?.status === 'NEEDS_REVIEW') return false;
+      if (['NEEDS_REVIEW', 'REJECTED', 'FAILED'].includes((job as any)?.status)) return false;
     }
     const kiosk: any = await this.prisma.kiosk.findUnique({
       where: { deviceId: order.kioskId },

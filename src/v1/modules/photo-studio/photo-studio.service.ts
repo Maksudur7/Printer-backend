@@ -3,6 +3,7 @@ import {
   NotFoundException,
   BadRequestException,
   ForbiddenException,
+  ConflictException,
   ServiceUnavailableException,
   Logger,
 } from '@nestjs/common';
@@ -344,6 +345,233 @@ export class PhotoStudioService {
     return { success: true, jobId, kind, path: key, status: updated.status,
       needsReview: updated.status === 'NEEDS_REVIEW',
       downloadUrl: this.storage?.getSignedUrl(key, 3600) || null };
+  }
+
+
+  // ─── Operator review (NEEDS_REVIEW quality gate) ─────────────────────
+  // Flagged photos never auto-print. An admin (JWT) or the owning kiosk
+  // (device secret) lists them, then approves (dispatch print once) or
+  // rejects (never print). Guard: KioskOrAdminGuard in the controller;
+  // `kioskScope` is the authenticated deviceId, undefined for admins.
+
+  private signedPreviewUrl(relPath?: string | null): string | null {
+    if (!relPath || !this.storage) return null;
+    const clean = String(relPath).replace(/\\/g, '/')
+      .replace(/^.*\/uploads\//, '').replace(/^\.?\/?uploads\//, '');
+    try {
+      return this.storage.getSignedUrl(clean, 3600);
+    } catch {
+      return null;
+    }
+  }
+
+  private reviewJobView(job: any) {
+    return {
+      id: job.id,
+      token: job.token,
+      status: job.status,
+      kioskId: job.kioskId,
+      preset: job.govtPreset || job.layoutPreset,
+      layoutPreset: job.layoutPreset,
+      copyCount: job.copyCount,
+      unitPrice: job.unitPrice,
+      totalAmount: job.totalAmount,
+      paperType: job.paperType,
+      customerName: job.customer?.name ?? null,
+      customerPhone: job.customer?.phone ?? null,
+      orderId: job.orderId ?? job.order?.id ?? null,
+      orderNumber: job.order?.orderNumber ?? null,
+      paymentStatus: job.order?.paymentStatus ?? null,
+      printStatus: job.order?.printStatus ?? null,
+      // Signed, expiring previews — never public /uploads URLs.
+      previewUrl: this.signedPreviewUrl(
+        job.sheetImagePath || job.processedImagePath || job.thumbnailPath ||
+        job.originalImagePath),
+      processedUrl: this.signedPreviewUrl(job.processedImagePath),
+      sheetUrl: this.signedPreviewUrl(job.sheetImagePath),
+      originalUrl: this.signedPreviewUrl(job.originalImagePath),
+      createdAt: job.createdAt,
+      updatedAt: job.updatedAt,
+    };
+  }
+
+  async listNeedsReview(kioskScope?: string) {
+    const jobs = await this.prisma.photoJob.findMany({
+      where: {
+        status: 'NEEDS_REVIEW' as any,
+        ...(kioskScope ? { kioskId: kioskScope } : {}),
+      },
+      include: {
+        customer: { select: { name: true, phone: true } },
+        order: {
+          select: {
+            id: true, orderNumber: true, paymentStatus: true,
+            printStatus: true, totalAmount: true, paperSize: true,
+          },
+        },
+      },
+      orderBy: { createdAt: 'asc' },
+      take: 100,
+    });
+    return { jobs: jobs.map((j: any) => this.reviewJobView(j)), count: jobs.length };
+  }
+
+  private async loadReviewJob(jobId: string, kioskScope?: string) {
+    const job = await this.prisma.photoJob.findUnique({
+      where: { id: jobId },
+      include: {
+        customer: { select: { name: true, phone: true } },
+        order: true,
+      },
+    });
+    if (!job) throw new NotFoundException(`Photo Job ${jobId} not found`);
+    if (kioskScope && job.kioskId !== kioskScope) {
+      throw new ForbiddenException('Job belongs to another kiosk');
+    }
+    return job as any;
+  }
+
+  /**
+   * Approve a flagged photo. The NEEDS_REVIEW -> READY transition is a
+   * single conditional update, so exactly one caller wins and dispatches
+   * the print; a second approve (double-tap, retry, two operators) is a
+   * no-op that never re-dispatches. Unpaid jobs become READY only —
+   * payment-time dispatch then prints them. Paid jobs dispatch now
+   * (PrintJob row + socket; offline kiosk picks it up via pending poll).
+   */
+  async approveReviewJob(jobId: string, kioskScope?: string) {
+    const job = await this.loadReviewJob(jobId, kioskScope);
+    const claimed = await this.prisma.photoJob.updateMany({
+      where: { id: jobId, status: 'NEEDS_REVIEW' as any },
+      data: { status: 'READY' },
+    });
+    if (claimed.count === 0) {
+      const fresh = await this.loadReviewJob(jobId, kioskScope);
+      if (['READY', 'PRINTING', 'COMPLETED'].includes(fresh.status)) {
+        return {
+          success: true, alreadyApproved: true, dispatched: false,
+          status: fresh.status, job: this.reviewJobView(fresh),
+        };
+      }
+      throw new ConflictException(
+        `Photo job is ${fresh.status}; only NEEDS_REVIEW jobs can be approved`);
+    }
+
+    let dispatched = false;
+    let queued = false;
+    const order = job.orderId
+      ? await this.prisma.order.findUnique({ where: { id: job.orderId } })
+      : null;
+    // Paid-before-processed orders may already be printing/printed;
+    // approving the flag must not produce a second copy.
+    const alreadyPrinted = ['PRINTING', 'COMPLETED'].includes(order?.printStatus);
+    if (order?.paymentStatus === 'COMPLETED' && !alreadyPrinted) {
+      ({ dispatched, queued } = await this.dispatchApprovedPrint(job, order));
+    }
+    const fresh = await this.loadReviewJob(jobId, kioskScope);
+    return {
+      success: true,
+      alreadyApproved: false,
+      dispatched,
+      queued,
+      awaitingPayment: !order || order.paymentStatus !== 'COMPLETED',
+      alreadyPrinted,
+      status: fresh.status,
+      job: this.reviewJobView(fresh),
+    };
+  }
+
+  /** Reject a flagged photo: terminal, never prints. Idempotent. */
+  async rejectReviewJob(jobId: string, kioskScope?: string, reason?: string) {
+    const job = await this.loadReviewJob(jobId, kioskScope);
+    const claimed = await this.prisma.photoJob.updateMany({
+      where: { id: jobId, status: 'NEEDS_REVIEW' as any },
+      data: { status: 'REJECTED' as any },
+    });
+    if (claimed.count === 0) {
+      const fresh = await this.loadReviewJob(jobId, kioskScope);
+      if (fresh.status === 'REJECTED') {
+        return {
+          success: true, alreadyRejected: true, status: fresh.status,
+          refundRequired: fresh.order?.paymentStatus === 'COMPLETED',
+          job: this.reviewJobView(fresh),
+        };
+      }
+      throw new ConflictException(
+        `Photo job is ${fresh.status}; only NEEDS_REVIEW jobs can be rejected`);
+    }
+    if (reason) {
+      this.logger.warn(`Photo job ${job.token} rejected by operator: ${reason}`);
+    }
+    let refundRequired = false;
+    if (job.orderId) {
+      const order = await this.prisma.order.findUnique({ where: { id: job.orderId } });
+      refundRequired = order?.paymentStatus === 'COMPLETED';
+      // Stop any queued print; payment itself is refunded manually by
+      // the shop (no gateway refund flow yet) — surfaced, not hidden.
+      await this.prisma.order.update({
+        where: { id: job.orderId }, data: { printStatus: 'FAILED' },
+      }).catch(() => null);
+    }
+    const fresh = await this.loadReviewJob(jobId, kioskScope);
+    return {
+      success: true, alreadyRejected: false, status: fresh.status,
+      refundRequired, job: this.reviewJobView(fresh),
+    };
+  }
+
+  /** Print dispatch for an approved, paid photo job (mirrors payments). */
+  private async dispatchApprovedPrint(job: any, order: any) {
+    const relPath = job.sheetImagePath || job.processedImagePath ||
+      job.originalImagePath;
+    await this.prisma.order.update({
+      where: { id: order.id },
+      data: { filePath: relPath, printStatus: 'QUEUED' },
+    }).catch(() => null);
+    try {
+      await (this.prisma as any).printJob?.create({
+        data: {
+          orderId: order.id, kioskId: order.kioskId, status: 'QUEUED',
+          payload: {
+            fileName: order.fileName, copyCount: order.copyCount,
+            paperSize: order.paperSize, source: 'operator_approve',
+            token: job.token,
+          },
+        },
+      });
+    } catch { /* PrintJob table pending migration; pending-poll fallback */ }
+
+    const kiosk: any = await this.prisma.kiosk.findUnique({
+      where: { deviceId: order.kioskId },
+      include: { printers: { where: { isActive: true } } },
+    }).catch(() => null);
+    const printer = job.printerName
+      ? { windowsName: job.printerName }
+      : kiosk?.printers?.find((p: any) => p.supportsColor) ||
+        kiosk?.printers?.[0] || null;
+    const clean = String(relPath || '').replace(/\\/g, '/')
+      .replace(/^.*\/uploads\//, '').replace(/^\.?\/?uploads\//, '');
+    const dispatched = this.printGateway.sendPrintJob(order.kioskId, {
+      orderId: order.id,
+      orderNumber: order.orderNumber,
+      fileUrl: this.storage && clean
+        ? this.storage.getSignedUrl(clean, 6 * 3600) : null,
+      filePath: relPath,
+      fileName: order.fileName,
+      pageCount: order.pageCount,
+      copyCount: order.copyCount || job.copyCount,
+      isColor: true,
+      isDuplex: false,
+      orientation: order.orientation,
+      paperSize: order.paperSize || '4R',
+      fitMode: order.fitMode || 'fit',
+      targetPrinter: printer?.windowsName || null,
+      serviceType: 'PHOTO_STUDIO',
+      token: job.token,
+      totalAmount: order.totalAmount,
+    });
+    // Offline kiosk: order + PrintJob stay QUEUED for the pending poll.
+    return { dispatched, queued: true };
   }
 
   /**

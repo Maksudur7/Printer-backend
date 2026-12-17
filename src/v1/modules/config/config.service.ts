@@ -1,4 +1,5 @@
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
+import { buildPricingTable } from './pricing';
 import { PrismaService } from '../../shared/prisma/prisma.service';
 
 @Injectable()
@@ -21,14 +22,39 @@ export class ConfigService {
     }
   }
 
+  /** Server price table for display (GET /v1/pricing). Same numbers the
+   *  order flows charge; Config row drives print + photo base rates. */
+  async pricing() {
+    const config = await this.prisma.config.findFirst().catch(() => null);
+    return buildPricingTable(config);
+  }
+
   async update(data: any) {
+    const price = (v: any, label: string) => {
+      if (v === undefined) return undefined;
+      const n = parseFloat(v);
+      if (!Number.isFinite(n) || n < 0 || n > 100000) {
+        throw new BadRequestException(`${label} must be a number between 0 and 100000`);
+      }
+      return n;
+    };
+    const threshold = data.paperThreshold !== undefined
+      ? parseInt(data.paperThreshold) : undefined;
+    if (threshold !== undefined &&
+        (!Number.isFinite(threshold) || threshold < 0 || threshold > 100)) {
+      throw new BadRequestException('paperThreshold must be between 0 and 100');
+    }
     const config = await this.get();
     return this.prisma.config.update({
       where: { id: config.id },
       data: {
-        bwPrice: data.bwPrice !== undefined ? parseFloat(data.bwPrice) : undefined,
-        colorPrice: data.colorPrice !== undefined ? parseFloat(data.colorPrice) : undefined,
-        paperThreshold: data.paperThreshold !== undefined ? parseInt(data.paperThreshold) : undefined,
+        bwPrice: price(data.bwPrice, 'bwPrice'),
+        colorPrice: price(data.colorPrice, 'colorPrice'),
+        // Photo base rate was accepted by the DTO but silently dropped,
+        // so admin edits never changed photo pricing.
+        photo4RPrice: price(data.photo4RPrice, 'photo4RPrice'),
+        visitingCard100: price(data.visitingCard100, 'visitingCard100'),
+        paperThreshold: threshold,
       }
     });
   }

@@ -573,10 +573,17 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
       });
 
       if (data.type === 'photo' || data.token?.startsWith('PH-')) {
+        // Operator gate wins over agent sync: a flagged/rejected photo
+        // must not be flipped back to READY/COMPLETED by a re-sync.
+        const existingPhoto = await this.prisma.photoJob.findUnique({
+          where: { token: data.token }, select: { status: true },
+        }).catch(() => null);
+        const gated = ['NEEDS_REVIEW', 'REJECTED']
+          .includes(String((existingPhoto as any)?.status));
         await this.prisma.photoJob.upsert({
           where: { token: data.token },
           update: {
-            status: syncStatus as any,
+            status: (gated ? (existingPhoto as any).status : syncStatus) as any,
             processedImagePath: filePaths.processed || filePaths.processedImagePath || undefined,
             sheetImagePath: filePaths.sheet || filePaths.sheetImagePath || undefined,
             thumbnailPath: filePaths.thumb || filePaths.thumbnailPath || undefined,
