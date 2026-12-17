@@ -44,6 +44,7 @@ model Kiosk {
   photoJobs      PhotoJob[]
   designJobs     DesignJob[]
   documentJobs   DocumentJob[]
+  templateJobs   TemplateJob[]
   reprintLogs    ReprintLog[]
   printJobs      PrintJob[]
 
@@ -114,6 +115,7 @@ model Customer {
   photoJobs    PhotoJob[]
   designJobs   DesignJob[]
   documentJobs DocumentJob[]
+  templateJobs TemplateJob[]
 
   createdAt    DateTime      @default(now())
   updatedAt    DateTime      @updatedAt
@@ -171,6 +173,7 @@ model Order {
   photoJob      PhotoJob?     // 1-to-1 if created from Photo Studio
   designJob     DesignJob?    // 1-to-1 if created from Design Studio
   documentJob   DocumentJob?  // 1-to-1 if created from Document Service
+  templateJob   TemplateJob?  // 1-to-1 if created from Template Studio
   reprintLog    ReprintLog?   // 1-to-1 if this order is for a reprint
   printJobs     PrintJob[]
 
@@ -189,6 +192,7 @@ enum ServiceType {
   PHOTO_STUDIO
   DESIGN_STUDIO
   DOCUMENT_SERVICE
+  TEMPLATE_STUDIO
   REPRINT
 }
 
@@ -533,5 +537,96 @@ enum PrintJobStatus {
   SENT
   ACKED
   PRINTED
+  FAILED
+}
+
+// ============================================================================
+// 9. TEMPLATE LIBRARY (CV / application / letter / legal / official / design)
+// Body is HTML with {{key}} placeholders; `fields` is the field schema
+// [{key,label,type,required,placeholder}] the frontend renders as a form.
+// ============================================================================
+model Template {
+  id          String   @id @default(uuid())
+  slug        String   @unique
+  category    String   // cv | application | letter | legal | official | design
+  subcategory String   // e.g. bank-job, leave, rent-agreement, visiting-card
+  language    String   @default("bn") // bn | en
+  title       String
+  description String   @default("")
+  fields      Json     // [{key,label,type,required,placeholder,options?}]
+  body        String   // HTML with {{key}} placeholders
+  style       String   @default("") // CSS for the printed page
+  paper       String   @default("A4") // A4 | Legal | A5 | Letter | Card | Banner | Poster (exact mm in style @page)
+  orientation String   @default("portrait") // portrait | landscape
+  margins     Json     @default("{}") // {top,right,bottom,left} in mm
+  font        String   @default("Hind Siliguri")
+  active      Boolean  @default(true)
+  version     Int      @default(1)
+  source      String   @default("builtin") // builtin | admin
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([category, subcategory])
+  @@index([category, language, active])
+  @@index([active])
+}
+
+// ============================================================================
+// 9. TEMPLATE STUDIO JOBS (dynamic library templates, rendered by agent)
+// ============================================================================
+
+model TemplateJob {
+  id               String            @id @default(uuid())
+  token            String            @unique // e.g. "TP-20261218-4A9B"
+
+  orderId          String?           @unique
+  order            Order?            @relation(fields: [orderId], references: [id], onDelete: SetNull)
+
+  customerId       String?
+  customer         Customer?         @relation(fields: [customerId], references: [id], onDelete: SetNull)
+
+  kioskId          String
+  kiosk            Kiosk             @relation(fields: [kioskId], references: [deviceId], onDelete: Restrict)
+
+  templateId       String?           // Template row id at order time (snapshot below is authoritative)
+  templateSlug     String
+  templateTitle    String
+  templateSnapshot Json              // full template contract frozen at order time
+  values           Json              // validated customer field values
+
+  outputFilePath   String?           // agent-uploaded rendered PDF
+  previewImagePath String?
+
+  copyCount        Int               @default(1)
+  isColor          Boolean           @default(false)
+  paperSize        String            @default("A4")
+  orientation      String            @default("portrait")
+  totalAmount      Float
+
+  // Client-generated idempotency key: a retried submit returns the
+  // existing job instead of creating a second order/charge.
+  clientRequestId  String?           @unique
+
+  status           TemplateJobStatus @default(PENDING)
+  error            String?
+  reprintCount     Int               @default(0)
+  lastReprintAt    DateTime?
+
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+
+  @@index([token])
+  @@index([customerId])
+  @@index([kioskId])
+  @@index([templateSlug])
+  @@index([status])
+}
+
+enum TemplateJobStatus {
+  PENDING    // created, waiting for payment (render not dispatched yet)
+  RENDERING  // render_template_job dispatched to the kiosk agent
+  READY      // rendered PDF uploaded, print dispatched/queued
+  PRINTING
+  COMPLETED
   FAILED
 }

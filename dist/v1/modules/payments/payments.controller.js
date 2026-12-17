@@ -1,0 +1,211 @@
+"use strict";
+var __decorate = (this && this.__decorate) || function (decorators, target, key, desc) {
+    var c = arguments.length, r = c < 3 ? target : desc === null ? desc = Object.getOwnPropertyDescriptor(target, key) : desc, d;
+    if (typeof Reflect === "object" && typeof Reflect.decorate === "function") r = Reflect.decorate(decorators, target, key, desc);
+    else for (var i = decorators.length - 1; i >= 0; i--) if (d = decorators[i]) r = (c < 3 ? d(r) : c > 3 ? d(target, key, r) : d(target, key)) || r;
+    return c > 3 && r && Object.defineProperty(target, key, r), r;
+};
+var __metadata = (this && this.__metadata) || function (k, v) {
+    if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
+};
+var __param = (this && this.__param) || function (paramIndex, decorator) {
+    return function (target, key) { decorator(target, key, paramIndex); }
+};
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.PaymentsController = void 0;
+const common_1 = require("@nestjs/common");
+const payments_service_1 = require("./payments.service");
+const jwt_auth_guard_1 = require("../../shared/guards/jwt-auth.guard");
+const roles_guard_1 = require("../../shared/guards/roles.guard");
+const kiosk_auth_guard_1 = require("../../shared/guards/kiosk-auth.guard");
+let PaymentsController = class PaymentsController {
+    paymentsService;
+    constructor(paymentsService) {
+        this.paymentsService = paymentsService;
+    }
+    async initiatePayment(body) {
+        if (!body?.orderId) {
+            throw new common_1.NotFoundException('Order ID is required');
+        }
+        return this.paymentsService.initPayment(body.orderId, body.method);
+    }
+    async initPayment(orderId, body) {
+        return this.paymentsService.initPayment(orderId, body?.method);
+    }
+    async cashIntent(body) {
+        if (!body?.orderId)
+            throw new common_1.BadRequestException('Order ID is required');
+        return this.paymentsService.recordCashIntent(body.orderId);
+    }
+    async cashConfirm(body) {
+        if (!body?.orderId)
+            throw new common_1.BadRequestException('Order ID is required');
+        if (body.operatorConfirmed !== true) {
+            throw new common_1.BadRequestException('operatorConfirmed=true is required');
+        }
+        return this.paymentsService.confirmCashPayment(body.orderId);
+    }
+    async paymentSuccess(session_id, orderId, res) {
+        if (!session_id || !orderId) {
+            throw new common_1.NotFoundException('Missing payment details');
+        }
+        const result = await this.paymentsService.paymentSuccess({ session_id, orderId });
+        const frontendUrl = (process.env.FRONTEND_URL || 'http://localhost:3000').trim().replace(/\/$/, '');
+        return res.redirect(`${frontendUrl}/payment/success?orderId=${encodeURIComponent(result.orderId)}`);
+    }
+    async sslcommerzIpn(body) {
+        return this.paymentsService.completeGatewayPayment('SSLCOMMERZ', body);
+    }
+    async sslcommerzSuccess(body, res) {
+        const result = await this.paymentsService.completeGatewayPayment('SSLCOMMERZ', body);
+        const frontendUrl = (process.env.FRONTEND_URL || 'http://localhost:3000').trim();
+        return res.redirect(`${frontendUrl}/payment/success?orderId=${encodeURIComponent(result.orderId)}`);
+    }
+    async bkashCallback(query, res) {
+        const frontendUrl = (process.env.FRONTEND_URL || 'http://localhost:3000').trim();
+        if (query.status !== 'success') {
+            return res.redirect(`${frontendUrl}/checkout?orderId=${encodeURIComponent(query.orderId || '')}&status=failed`);
+        }
+        const result = await this.paymentsService.completeGatewayPayment('BKASH', query);
+        return res.redirect(`${frontendUrl}/payment/success?orderId=${encodeURIComponent(result.orderId)}`);
+    }
+    async nagadCallback(body) {
+        return this.paymentsService.completeGatewayPayment('NAGAD', body);
+    }
+    async stripeWebhook(req) {
+        const sig = req.headers['stripe-signature'];
+        if (!sig)
+            throw new common_1.BadRequestException('Missing Stripe signature');
+        return this.paymentsService.handleWebhook(req.rawBody, sig);
+    }
+    async cashPending(req, kioskId, limit, includeUnmarked, maxAgeDays) {
+        return this.paymentsService.listCashPending({
+            kioskScope: req.kiosk?.deviceId,
+            kioskId,
+            limit: limit ? parseInt(limit, 10) : undefined,
+            includeUnmarked: includeUnmarked === 'true',
+            maxAgeDays: maxAgeDays ? parseInt(maxAgeDays, 10) : undefined,
+        });
+    }
+    findAll(page, limit) {
+        const pageNum = page ? parseInt(page, 10) : 1;
+        const limitNum = limit ? parseInt(limit, 10) : 50;
+        return this.paymentsService.findAll(pageNum, limitNum);
+    }
+    findOne(id) {
+        return this.paymentsService.findOne(id);
+    }
+};
+exports.PaymentsController = PaymentsController;
+__decorate([
+    (0, common_1.Post)('initiate'),
+    __param(0, (0, common_1.Body)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object]),
+    __metadata("design:returntype", Promise)
+], PaymentsController.prototype, "initiatePayment", null);
+__decorate([
+    (0, common_1.Post)('init/:orderId'),
+    __param(0, (0, common_1.Param)('orderId')),
+    __param(1, (0, common_1.Body)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String, Object]),
+    __metadata("design:returntype", Promise)
+], PaymentsController.prototype, "initPayment", null);
+__decorate([
+    (0, common_1.Post)('cash-intent'),
+    __param(0, (0, common_1.Body)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object]),
+    __metadata("design:returntype", Promise)
+], PaymentsController.prototype, "cashIntent", null);
+__decorate([
+    (0, common_1.UseGuards)(kiosk_auth_guard_1.KioskOrAdminGuard),
+    (0, common_1.Post)('cash-confirm'),
+    __param(0, (0, common_1.Body)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object]),
+    __metadata("design:returntype", Promise)
+], PaymentsController.prototype, "cashConfirm", null);
+__decorate([
+    (0, common_1.Get)('success'),
+    __param(0, (0, common_1.Query)('session_id')),
+    __param(1, (0, common_1.Query)('orderId')),
+    __param(2, (0, common_1.Res)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String, String, Object]),
+    __metadata("design:returntype", Promise)
+], PaymentsController.prototype, "paymentSuccess", null);
+__decorate([
+    (0, common_1.Post)('sslcommerz/ipn'),
+    __param(0, (0, common_1.Body)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object]),
+    __metadata("design:returntype", Promise)
+], PaymentsController.prototype, "sslcommerzIpn", null);
+__decorate([
+    (0, common_1.Post)('sslcommerz/success'),
+    __param(0, (0, common_1.Body)()),
+    __param(1, (0, common_1.Res)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, Object]),
+    __metadata("design:returntype", Promise)
+], PaymentsController.prototype, "sslcommerzSuccess", null);
+__decorate([
+    (0, common_1.Get)('bkash/callback'),
+    __param(0, (0, common_1.Query)()),
+    __param(1, (0, common_1.Res)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, Object]),
+    __metadata("design:returntype", Promise)
+], PaymentsController.prototype, "bkashCallback", null);
+__decorate([
+    (0, common_1.Post)('nagad/callback'),
+    __param(0, (0, common_1.Body)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object]),
+    __metadata("design:returntype", Promise)
+], PaymentsController.prototype, "nagadCallback", null);
+__decorate([
+    (0, common_1.Post)('webhook'),
+    __param(0, (0, common_1.Req)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object]),
+    __metadata("design:returntype", Promise)
+], PaymentsController.prototype, "stripeWebhook", null);
+__decorate([
+    (0, common_1.UseGuards)(kiosk_auth_guard_1.KioskOrAdminGuard),
+    (0, common_1.Get)('cash-pending'),
+    __param(0, (0, common_1.Req)()),
+    __param(1, (0, common_1.Query)('kioskId')),
+    __param(2, (0, common_1.Query)('limit')),
+    __param(3, (0, common_1.Query)('includeUnmarked')),
+    __param(4, (0, common_1.Query)('maxAgeDays')),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, String, String, String, String]),
+    __metadata("design:returntype", Promise)
+], PaymentsController.prototype, "cashPending", null);
+__decorate([
+    (0, common_1.UseGuards)(jwt_auth_guard_1.JwtAuthGuard, roles_guard_1.RolesGuard),
+    (0, roles_guard_1.Roles)('ADMIN', 'SUPER_ADMIN'),
+    (0, common_1.Get)(),
+    __param(0, (0, common_1.Query)('page')),
+    __param(1, (0, common_1.Query)('limit')),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String, String]),
+    __metadata("design:returntype", void 0)
+], PaymentsController.prototype, "findAll", null);
+__decorate([
+    (0, common_1.UseGuards)(jwt_auth_guard_1.JwtAuthGuard, roles_guard_1.RolesGuard),
+    (0, roles_guard_1.Roles)('ADMIN', 'SUPER_ADMIN'),
+    (0, common_1.Get)(':id'),
+    __param(0, (0, common_1.Param)('id')),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String]),
+    __metadata("design:returntype", void 0)
+], PaymentsController.prototype, "findOne", null);
+exports.PaymentsController = PaymentsController = __decorate([
+    (0, common_1.Controller)('v1/payments'),
+    __metadata("design:paramtypes", [payments_service_1.PaymentsService])
+], PaymentsController);
+//# sourceMappingURL=payments.controller.js.map

@@ -101,3 +101,12 @@ export function designChargedUnitPrice(serviceType: string, doubleSide?: boolean
 export function designChargedTotal(serviceType: string, copyCount: number, doubleSide?: boolean) {
   return designTotal(serviceType, copyCount, normalizeDesignPaper(serviceType), doubleSide);
 }
+
+/**
+ * Template-library order pricing: the GENERAL_TYPING document rate, the
+ * same rate the frontend displays for every template (document.GENERAL_TYPING
+ * in GET /v1/pricing), so displayed price always equals charged price.
+ */
+export function templateTotal(copyCount: number, isColor?: boolean) {
+  return documentTotal('GENERAL_TYPING', 1, copyCount, isColor);
+}

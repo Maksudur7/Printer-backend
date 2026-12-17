@@ -5,6 +5,7 @@ import { OtpService } from './otp.service';
 import { PhotoStudioModule } from '../photo-studio/photo-studio.module';
 import { DesignStudioModule } from '../design-studio/design-studio.module';
 import { DocumentStudioModule } from '../document-studio/document-studio.module';
+import { TemplateStudioModule } from '../template-studio/template-studio.module';
 import { CustomerModule } from '../customer/customer.module';
 
 @Module({
@@ -12,6 +13,7 @@ import { CustomerModule } from '../customer/customer.module';
     PhotoStudioModule,
     DesignStudioModule,
     DocumentStudioModule,
+    TemplateStudioModule,
     CustomerModule,
   ],
   controllers: [JobSearchController],

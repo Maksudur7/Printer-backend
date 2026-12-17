@@ -26,7 +26,12 @@ export class ConfigService {
   /** Server price table for display (GET /v1/pricing). Same numbers the
    *  order flows charge; Config row drives print + photo base rates. */
   async pricing() {
-    const config = await this.prisma.config.findFirst().catch(() => null);
+    // Bounded wait: a dead/slow DB must not hang the customer's bill —
+    // fall back to the same defaults the charging code uses.
+    const config = await Promise.race([
+      this.prisma.config.findFirst().catch(() => null),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 2500)),
+    ]);
     return buildPricingTable(config);
   }
 
