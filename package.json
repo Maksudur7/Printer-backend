@@ -6,12 +6,12 @@
   "private": true,
   "license": "UNLICENSED",
   "scripts": {
-    "build": "nest build",
+    "build": "node init && nest build",
     "format": "prettier --write \"src/**/*.ts\" \"test/**/*.ts\"",
-    "start": "node dist/main",
-    "start:dev": "nest start --watch",
-    "start:debug": "nest start --debug --watch",
-    "start:prod": "node dist/main",
+    "start": "node init && node dist/main",
+    "start:dev": "node init && nest start --watch",
+    "start:debug": "node init && nest start --debug --watch",
+    "start:prod": "node init && node dist/main",
     "lint": "eslint \"{src,apps,libs,test}/**/*.ts\" --fix",
     "test": "jest",
     "test:watch": "jest --watch",
@@ -21,7 +21,9 @@
     "postinstall": "prisma generate",
     "templates:generate": "node scripts/generate-templates.mjs",
     "templates:seed": "node scripts/seed-templates.mjs",
-    "templates:seed:dry": "node scripts/seed-templates.mjs --dry-run"
+    "templates:seed:dry": "node scripts/seed-templates.mjs --dry-run",
+    "prestart": "node scripts/check-dist.mjs",
+    "prestart:prod": "node scripts/check-dist.mjs"
   },
   "dependencies": {
     "@nestjs/common": "^11.0.1",

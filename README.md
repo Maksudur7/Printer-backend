@@ -103,3 +103,20 @@ Nest is an MIT-licensed open source project. It can grow thanks to the sponsors 
 Nest is [MIT licensed](https://github.com/nestjs/nest/blob/master/LICENSE).
 "# Printer-Project" 
 "# printer-backend" 
+
+## Restart / rebuild (template library সহ)
+
+`Cannot GET /v1/templates` দেখলে backend পুরনো build (`dist/`) চলছে। ঠিক করতে:
+
+```bash
+npm install
+npx prisma migrate deploy
+npx prisma generate
+npm run build
+npm run templates:seed
+npm run start:prod
+```
+
+Dev mode-এ `npm run start:dev` source থেকে চলে। `npm start`/`start:prod`
+এখন stale build হলে শুরুই হবে না — clear message দিয়ে থামবে
+(`scripts/check-dist.mjs`)।

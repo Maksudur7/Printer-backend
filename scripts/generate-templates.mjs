@@ -37,11 +37,11 @@ const F = {
   employee_id: ['Employee ID', 'কর্মচারী আইডি', 'text', false, 'EMP-1024', 'EMP-1024'],
   joining_date: ['Joining date', 'যোগদানের তারিখ', 'date', false, '', ''],
   salary: ['Salary / amount (BDT)', 'বেতন / টাকার পরিমাণ (টাকা)', 'number', false, '35000', '৩৫০০০'],
-  amount_words: ['Amount in words', 'কথায় টাকার পরিমাণ', 'text', false, 'Thirty-five thousand taka only', 'পঁয়ত্রিশ হাজার টাকা মাত্র'],
+  amount_words: ['Amount in words', 'কথায় টাকার পরিমাণ', 'text', false, 'One thousand two hundred fifty taka only', 'এক হাজার দুইশত পঞ্চাশ টাকা মাত্র'],
   reason: ['Reason / details', 'কারণ / বিবরণ', 'textarea', true, 'Write the reason clearly', 'কারণটি স্পষ্টভাবে লিখুন'],
   from_date: ['From date', 'শুরুর তারিখ', 'date', false, '', ''],
   to_date: ['To date', 'শেষ তারিখ', 'date', false, '', ''],
-  reference_no: ['Reference / memo no.', 'স্মারক / সূত্র নং', 'text', false, 'Ref: HR/2026/145', 'সূত্র: এইচআর/২০২৬/১৪৫'],
+  reference_no: ['Reference / memo no.', 'স্মারক / সূত্র নং', 'text', false, 'HR/2026/145', 'এইচআর/২০২৬/১৪৫'],
   account_no: ['Account number', 'হিসাব নম্বর', 'text', false, '2050xxxxxxxxx', '২০৫০xxxxxxxxx'],
   bank_name: ['Bank & branch', 'ব্যাংক ও শাখা', 'text', false, 'Islami Bank, Mirpur Branch', 'ইসলামী ব্যাংক, মিরপুর শাখা'],
   student_name: ['Student name', 'শিক্ষার্থীর নাম', 'text', true, 'Nusrat Jahan', 'নুসরাত জাহান'],
@@ -631,17 +631,17 @@ function buildDesign(spec, lang, styleKey, themeKey) {
   } else if (kind === 'id') {
     const orgKey = has('school_name') ? 'school_name' : 'business_name';
     const nameKey = has('student_name') ? 'student_name' : 'full_name';
-    inner = `<div style="text-align:center"><div style="${headFont};font-size:17px;font-weight:800;line-height:1.25">${ph(orgKey)}</div>
-      <div style="display:inline-block;margin-top:6px;background:${theme.accent};color:#111827;font-weight:800;font-size:11px;letter-spacing:2px;padding:3px 12px;border-radius:999px">${esc(title.toUpperCase())}</div>
-      <div style="width:76px;height:92px;margin:10px auto 6px;border:2px dashed ${theme.accent};border-radius:14px;background:${sh.panel};display:flex;align-items:center;justify-content:center">
+    inner = `<div style="text-align:center"><div style="${headFont};font-size:15px;font-weight:800;line-height:1.25">${ph(orgKey)}</div>
+      <div style="display:inline-block;margin-top:6px;background:${theme.accent};color:#111827;font-weight:800;font-size:11px;letter-spacing:${lang === 'en' ? 2 : 0}px;padding:3px 12px;border-radius:999px">${esc(title.toUpperCase())}</div>
+      <div style="width:62px;height:76px;margin:8px auto 4px;border:2px dashed ${theme.accent};border-radius:14px;background:${sh.panel};display:flex;align-items:center;justify-content:center">
       <svg width="54" height="54" viewBox="0 0 64 64"><circle cx="32" cy="22" r="12" fill="${theme.secondary}"/><path d="M8 58c4-14 14-20 24-20s20 6 24 20z" fill="${theme.secondary}"/></svg></div>
-      <div style="${headFont};font-size:19px;font-weight:800">${ph(nameKey)}</div>
-      <div style="text-align:left;margin-top:8px">${infoLines(keys.filter((k) => k !== orgKey && k !== nameKey), 12)}</div></div>`;
+      <div style="${headFont};font-size:17px;font-weight:800">${ph(nameKey)}</div>
+      <div style="text-align:left;margin-top:8px">${infoLines(keys.filter((k) => k !== orgKey && k !== nameKey), 11)}</div></div>`;
   } else if (kind === 'banner' || kind === 'poster' || kind === 'leaflet' || kind === 'signboard') {
-    const S = Math.max(1, w / 297); // large-format scale (banner 3.1x, signboard 4.1x)
+    const S = Math.max(1, (w * 3.7795) / 640); // authored ~640px canvas -> physical size (banner 5.4x, poster 1.75x)
     const big = Math.round((kind === 'signboard' ? 44 : kind === 'banner' ? 58 : kind === 'leaflet' ? 34 : 46) * S);
     const orgKey = has('headline') ? (has('school_name') ? 'school_name' : has('business_name') ? 'business_name' : null) : null;
-    inner = `<div style="text-align:${sh.align}">
+    inner = `<div style="text-align:${sh.align};flex:1;display:flex;flex-direction:column;justify-content:center;align-items:${sh.align === 'center' ? 'center' : 'stretch'}">
       ${orgKey ? `<div style="font-size:${Math.round(22 * S)}px;font-weight:700;letter-spacing:1px">${ph(orgKey)}</div>` : ''}
       <div style="${headFont};font-size:${big}px;font-weight:900;line-height:1.12;margin:10px 0;text-shadow:0 2px 10px rgba(0,0,0,.18)">${has('headline') ? ph('headline') : ph('business_name')}</div>
       ${has('sub_headline') ? `<div style="display:inline-block;background:${theme.accent};color:#111827;font-weight:800;font-size:${Math.round(20 * S)}px;padding:${Math.round(8 * S)}px ${Math.round(22 * S)}px;border-radius:999px">${ph('sub_headline')}</div>` : ''}
@@ -656,7 +656,7 @@ function buildDesign(spec, lang, styleKey, themeKey) {
       <div style="background:${theme.primary};color:#fff;border-radius:12px;padding:10px 16px;text-align:center"><div style="font-size:11px;letter-spacing:2px">${esc(title.toUpperCase())}</div>
       ${has('invoice_no') ? `<div style="font-weight:800">${ph('invoice_no')}</div>` : ''}${has('date') ? `<div style="font-size:12px">${ph('date')}</div>` : ''}</div></div>
       ${has('customer_name') ? `<div style="margin:12px 0;font-size:14px"><span style="opacity:.75">${label('customer_name')}:</span> <strong>${ph('customer_name')}</strong></div>` : ''}
-      <div style="background:${sh.panel};color:${sh.panelFg || sh.fg};border:1.5px solid ${theme.secondary};border-radius:14px;padding:16px 18px;font-size:16px;line-height:2;white-space:pre-line;min-height:180px">${ph(has('items_table') ? 'items_table' : 'services_list')}</div>
+      <div style="background:${sh.panel};color:${sh.panelFg || sh.fg};border:1.5px solid ${theme.secondary};border-radius:14px;padding:16px 18px;font-size:16px;line-height:2;white-space:pre-line;min-height:180px;flex:1">${ph(has('items_table') ? 'items_table' : 'services_list')}</div>
       ${has('total_amount') ? `<div style="display:flex;justify-content:flex-end;margin-top:12px"><div style="background:${theme.accent};color:#111827;font-weight:900;font-size:19px;padding:10px 20px;border-radius:10px">${t.total}: ৳ ${ph('total_amount')}</div></div>` : ''}
       ${infoLines(['amount_words', 'validity'], 13)}
       <div style="margin-top:auto;text-align:center;color:${sh.sub};font-size:12.5px">${kind === 'menu' ? t.thankYou : t.goodsNote}<br/>${t.thankYou}</div>`;
@@ -685,9 +685,9 @@ function buildDesign(spec, lang, styleKey, themeKey) {
       </div>
       <div style="display:flex;justify-content:space-between;margin-top:auto;font-size:13px"><span>______________________<br/>${lang === 'bn' ? 'অভিভাবকের স্বাক্ষর' : 'Guardian signature'}</span><span>______________________<br/>${lang === 'bn' ? 'প্রধান শিক্ষকের স্বাক্ষর' : 'Head teacher signature'}</span></div>`;
   } else if (kind === 'certificate') {
-    inner = `<div style="text-align:center">
+    inner = `<div style="text-align:center;height:100%;display:flex;flex-direction:column;justify-content:center">
       <div style="color:${theme.accent};letter-spacing:6px">✦ ✦ ✦</div>
-      <div style="${headFont};font-size:34px;font-weight:900;letter-spacing:2px">${esc(title.toUpperCase())}</div>
+      <div style="${headFont};font-size:34px;font-weight:900;letter-spacing:${lang === 'en' ? 2 : 0}px">${esc(title.toUpperCase())}</div>
       <div style="color:${sh.sub};font-size:15px;margin-top:4px">${ph('business_name')}</div>
       <p style="font-size:15px;margin:16px 0 4px">${lang === 'bn' ? 'এতদ্বারা প্রত্যয়ন করা যাচ্ছে যে' : 'This is to certify that'}</p>
       <div style="${headFont};font-size:36px;font-weight:900;color:${theme.accent};border-bottom:2px solid ${theme.accent};display:inline-block;padding:0 34px 4px">${ph('full_name')}</div>
@@ -696,7 +696,7 @@ function buildDesign(spec, lang, styleKey, themeKey) {
         <span>${t.date}: ${ph('date')}<br/>${label('certificate_no')}: ${ph('certificate_no')}</span>${sealSvg(theme)}
         <span>______________________<br/><strong>${ph('signatory_name')}</strong>${has('signatory_title') ? `<br/>${ph('signatory_title')}` : ''}</span></div></div>`;
   } else if (kind === 'invitation') {
-    inner = `<div style="text-align:center">
+    inner = `<div style="text-align:center;height:100%;display:flex;flex-direction:column;justify-content:center">
       <div style="color:${theme.accent};font-size:26px">✦</div>
       <div style="${headFont};font-size:19px;letter-spacing:3px">${esc(title.toUpperCase())}</div>
       ${has('headline') ? `<div style="${headFont};font-size:30px;font-weight:900;margin:12px 0">${ph('headline')}</div>` : ''}
@@ -728,12 +728,16 @@ function buildDesign(spec, lang, styleKey, themeKey) {
   }
 
   const archWrap = sh.arch && h > 100
-    ? `<div style="background:${sh.panel};color:${sh.panelFg};border:2px solid ${theme.accent};border-radius:999px 999px 22px 22px;padding:34px 26px 22px;flex:1;display:flex;flex-direction:column">${inner}</div>`
+    ? `<div style="background:${sh.panel};color:${sh.panelFg};border:2px solid ${theme.accent};border-radius:999px 999px 22px 22px;padding:34px 26px 22px;flex:1;display:flex;flex-direction:column;justify-content:center">${inner}</div>`
     : inner;
-  const body = `<div class="design design-${styleKey} design-${kind}" style="background:${sh.bg};color:${sh.fg};${sh.frame || ''}${sh.sidebar ? `border-left:14px solid ${sh.sidebar};` : ''}">
+  // Scale authored px sizes to physical paper (A4 1.24x, certificate 1.75x);
+  // banner/poster kinds already scale via S above.
+  const K = ['banner','poster','leaflet','signboard'].includes(kind) ? 1 : Math.max(1, (w * 3.7795) / 640);
+  const scalePx = (s) => K <= 1.05 ? s : s.replace(/(\d+(?:\.\d+)?)px/g, (_, n) => `${Math.round(parseFloat(n) * K * 10) / 10}px`);
+  const body = scalePx(`<div class="design design-${styleKey} design-${kind}" style="background:${sh.bg};color:${sh.fg};${sh.frame || ''}${sh.sidebar ? `border-left:14px solid ${sh.sidebar};` : ''}">
 <div style="height:${h <= 60 ? 16 : h <= 90 ? 24 : 54}px;overflow:hidden;flex:none">${sh.ornament}</div>
 <div style="padding:${kind === 'card' || kind === 'coupon' || kind === 'label' ? '10px 16px' : '20px 26px'};flex:1;display:flex;flex-direction:column;box-sizing:border-box">${archWrap}</div>
-</div>`;
+</div>`);
   const style = `@page{size:${w}mm ${h}mm;margin:0}body{margin:0;font-family:${lang === 'bn' ? `'Hind Siliguri'` : `Montserrat,'Hind Siliguri'`},sans-serif}.design{width:${w}mm;height:${h}mm;overflow:hidden;box-sizing:border-box;display:flex;flex-direction:column;position:relative}*{-webkit-print-color-adjust:exact;print-color-adjust:exact}`;
   return { body, keys, style, paper, orientation, widthMm: w, heightMm: h };
 }
@@ -799,7 +803,10 @@ for (const lang of ['bn', 'en']) {
           description: lang === 'bn'
             ? `${baseTitle}ের ${DESIGN_STYLES[styleKey].bn} ডিজাইন, ${DESIGN_THEMES[themeKey].bn} রঙের থিম। সঠিক মাপ ${built.widthMm}×${built.heightMm} মিমি, ছাপার জন্য প্রস্তুত।`
             : `${DESIGN_STYLES[styleKey].en} ${titleEn.toLowerCase()} design in ${DESIGN_THEMES[themeKey].en} theme. Exact print size ${built.widthMm}×${built.heightMm}mm, print-ready.`,
-          fields: fieldsFor(lang, built.keys),
+          fields: fieldsFor(lang, built.keys).map((f) => {
+            const HEADLINES = { 'banner-eid': ['Eid Mubarak!', 'ঈদ মোবারক!'], 'banner-admission': ['Admission Open!', 'ভর্তি চলছে!'], 'banner-waaz-mahfil': ['Waaz Mahfil', 'ওয়াজ মাহফিল'], 'poster-coaching': ['Admission Open!', 'ভর্তি চলছে!'], 'poster-event': ['Grand Event!', 'বিশেষ অনুষ্ঠান!'], 'invitation-milad': ['Milad & Doa Mahfil', 'মিলাদ ও দোয়া মাহফিল'] };
+            return f.key === 'headline' && HEADLINES[sub] ? { ...f, placeholder: HEADLINES[sub][lang === 'bn' ? 1 : 0] } : f;
+          }),
           body: built.body, style: built.style,
           paper: built.paper, orientation: built.orientation,
           margins: { top: 0, right: 0, bottom: 0, left: 0 }, font,
