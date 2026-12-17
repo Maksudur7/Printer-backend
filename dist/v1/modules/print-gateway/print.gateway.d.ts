@@ -1,0 +1,93 @@
+import { OnGatewayConnection, OnGatewayDisconnect } from '@nestjs/websockets';
+import { Server, Socket } from 'socket.io';
+import { PrismaService } from '../../shared/prisma/prisma.service';
+import { StorageService } from '../../shared/storage/storage.service';
+export declare class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
+    private readonly prisma;
+    private readonly storage?;
+    server: Server;
+    private readonly logger;
+    private kioskSockets;
+    private pendingAcks;
+    constructor(prisma: PrismaService, storage?: StorageService | undefined);
+    handleConnection(client: Socket): Promise<void>;
+    private safeRelPath;
+    private ownedJob;
+    dispatchIfPaid(job: any, relPath: string, serviceType: string): Promise<void>;
+    handleDisconnect(client: Socket): void;
+    handleRegister(data: {
+        deviceId: string;
+        name?: string;
+        printers: any[];
+    }, client: Socket): Promise<void>;
+    handlePrintStatus(data: {
+        orderId: string;
+        status: string;
+        deviceId: string;
+    }, client: Socket): Promise<void>;
+    handlePhotoJobProcessed(data: {
+        jobId: string;
+        token?: string;
+        processedImagePath?: string;
+        sheetImagePath?: string;
+        thumbnailPath?: string;
+        needsReview?: boolean;
+        reviewReasons?: string[];
+        status?: string;
+    }, client: Socket): Promise<void>;
+    handlePhotoJobFailed(data: {
+        jobId: string;
+        token?: string;
+        error?: string;
+    }, client: Socket): Promise<void>;
+    handleDesignRendered(data: {
+        jobId: string;
+        token?: string;
+        printFilePath?: string;
+        previewImagePath?: string;
+    }, client: Socket): Promise<void>;
+    handleDesignRenderFailed(data: {
+        jobId: string;
+        token?: string;
+        error?: string;
+    }, client: Socket): Promise<void>;
+    handleDocumentRendered(data: {
+        jobId: string;
+        token?: string;
+        outputFilePath?: string;
+        pageCount?: number;
+    }, client: Socket): Promise<void>;
+    handleDocumentRenderFailed(data: {
+        jobId: string;
+        token?: string;
+        error?: string;
+    }, client: Socket): Promise<void>;
+    handlePrintCompleted(data: {
+        jobId?: string;
+        orderId?: string;
+        token?: string;
+        serviceType?: string;
+        status?: string;
+    }, client: Socket): Promise<void>;
+    handleSyncJob(data: {
+        id: string;
+        token: string;
+        type: string;
+        customer_phone?: string;
+        customer_name?: string;
+        data?: any;
+        file_paths?: any;
+        status?: string;
+        created_at?: string;
+        deviceId?: string;
+    }, client: Socket): Promise<void>;
+    emitToKiosk(deviceId: string, event: string, payload: any): boolean;
+    handlePrintAck(data: {
+        orderId: string;
+    }, client: Socket): Promise<{
+        success: boolean;
+    }>;
+    sendPrintJob(deviceId: string, orderData: any): boolean;
+    isKioskOnline(deviceId: string): boolean;
+    getOnlineKiosks(): string[];
+}

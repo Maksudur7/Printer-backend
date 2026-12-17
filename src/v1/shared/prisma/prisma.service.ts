@@ -23,7 +23,20 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
   }
 
   async onModuleInit() {
-    await this.$connect();
+    try {
+      await this.$connect();
+    } catch (err) {
+      // A DB outage must not take the whole API down with it: public
+      // pricing (GET /v1/pricing) serves its defaults without the DB,
+      // and the pg pool reconnects on later queries once the DB is back.
+      // Previously this throw aborted Nest boot, so the frontend only
+      // ever saw connection-refused and showed 'দাম জানা যাচ্ছে না'.
+      console.error(
+        '⚠️ Database unreachable at boot — API starting anyway; ' +
+          'DB-backed endpoints will fail until it recovers:',
+        err instanceof Error ? err.message : err,
+      );
+    }
   }
 
   async onModuleDestroy() {

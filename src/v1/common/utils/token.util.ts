@@ -1,6 +1,6 @@
 import * as crypto from 'crypto';
 
-export type TokenPrefix = 'PH' | 'DS' | 'DC' | 'PR';
+export type TokenPrefix = 'PH' | 'DS' | 'DC' | 'TP' | 'PR';
 
 /**
  * Crockford Base32 character set (excludes confusing characters: I, L, O, 0).

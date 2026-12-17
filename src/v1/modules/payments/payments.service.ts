@@ -46,6 +46,11 @@ export class PaymentsService {
       const job = await this.prisma.documentJob.findUnique({ where: { orderId: order.id } });
       rel = job?.outputFilePath || null;
     }
+    if (!rel && order.serviceType === 'TEMPLATE_STUDIO') {
+      const job = await (this.prisma as any).templateJob
+        ?.findUnique({ where: { orderId: order.id } }).catch(() => null);
+      rel = job?.outputFilePath || null;
+    }
     if (!rel) return null;
     const clean = String(rel).replace(/\\/g, '/')
       .replace(/^.*\/uploads\//, '').replace(/^\.?\/?uploads\//, '');
@@ -81,6 +86,12 @@ export class PaymentsService {
       }});
     } catch { /* PrintJob table pending migration; pending-poll fallback */ }
     const fileUrl = await this.resolveFileUrl(order);
+    if (!fileUrl && order.serviceType === 'TEMPLATE_STUDIO') {
+      // Template orders render only after payment: dispatch the render
+      // now (atomic/idempotent in the gateway); the print itself is
+      // dispatched from template_rendered / the output upload.
+      return this.printGateway.dispatchTemplateRenderByOrder(order.id);
+    }
     if (!fileUrl && ['DESIGN_STUDIO', 'DOCUMENT_SERVICE', 'PHOTO_STUDIO']
         .includes(order.serviceType)) {
       // Render not finished yet; gateway dispatches on *_rendered.

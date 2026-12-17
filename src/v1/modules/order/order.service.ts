@@ -228,7 +228,7 @@ export class OrderService {
   async getPendingOrders(kioskId: string): Promise<Order[]> {
     // Return both QUEUED (payment done, not yet printed) and
     // WAITING_FOR_PAYMENT with COMPLETED payment (edge case on restart)
-    return await this.prisma.order.findMany({
+    const orders = await this.prisma.order.findMany({
       where: {
         kioskId,
         paymentStatus: PaymentStatus.COMPLETED,
@@ -238,6 +238,12 @@ export class OrderService {
       },
       orderBy: { createdAt: 'asc' },
     });
+    // Template orders render after payment: until the rendered PDF
+    // exists (filePath set) there is nothing printable to recover —
+    // the gateway dispatches the render on kiosk register instead.
+    return orders.filter(
+      (o: any) => o.serviceType !== 'TEMPLATE_STUDIO' || o.filePath,
+    );
   }
 
   async findAll(page = 1, limit = 50): Promise<Order[]> {

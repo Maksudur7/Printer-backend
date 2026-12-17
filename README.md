@@ -28,19 +28,24 @@
 ## Project setup
 
 ```bash
-$ npm install
+$ npm install          # postinstall runs `prisma generate`
+$ cp .env.example .env # set DATABASE_URL + JWT_SECRET
 ```
+
+Local dev boots even without `.env`/DB (dev defaults + warning), and
+`GET /v1/pricing` serves default prices without a DB — but orders,
+payments etc. need a real PostgreSQL `DATABASE_URL`
+(`npx prisma migrate deploy` once it exists).
 
 ## Compile and run the project
 
 ```bash
-# development
-$ npm run start
+# development (watch mode, compiles from src/)
+$ npm run start:dev    # http://localhost:5000 — check /v1/pricing
 
-# watch mode
-$ npm run start:dev
-
-# production mode
+# production: ALWAYS build first. `npm run start` runs dist/ as-is;
+# a stale dist/ silently 404s newer routes (this broke /v1/pricing).
+$ npm run build
 $ npm run start:prod
 ```
 
