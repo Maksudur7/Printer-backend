@@ -3,6 +3,8 @@ import {
   NotFoundException,
   BadRequestException,
   Logger,
+  Optional,
+  ForbiddenException,
 } from '@nestjs/common';
 import { PrismaService } from '../../shared/prisma/prisma.service';
 import { PrintGateway } from '../print-gateway/print.gateway';
@@ -15,7 +17,9 @@ import {
 import { CreateDesignJobDto } from './dto/create-design-job.dto';
 import { ReprintDesignJobDto } from './dto/reprint-design-job.dto';
 import * as fs from 'fs';
-import { designTotal } from './design-pricing';
+import * as path from 'path';
+import { StorageService } from '../../shared/storage/storage.service';
+import { designTotal, designUnitPrice, designMinQuantity, normalizeDesignPaper } from './design-pricing';
 
 @Injectable()
 export class DesignStudioService {
@@ -25,6 +29,7 @@ export class DesignStudioService {
     private readonly prisma: PrismaService,
     private readonly printGateway: PrintGateway,
     private readonly customerService: CustomerService,
+    @Optional() private readonly storage?: StorageService,
   ) {}
 
   private async resolveKiosk(kioskIdInput: string) {
@@ -45,10 +50,51 @@ export class DesignStudioService {
     return kiosk;
   }
 
+
+  /** Public token/id lookup must not leak form data (NID, addresses),
+   *  customer phone, or storage paths. Internal callers use raw finders. */
+  private sanitize(job: any) {
+    if (!job) return job;
+    const { customer, order, designData, docData, ...rest } = job;
+    for (const k of Object.keys(rest)) if (/Path$/.test(k)) delete rest[k];
+    return { ...rest,
+      customer: customer ? { id: customer.id, name: customer.name ?? null } : null,
+      order: order ? { id: order.id, orderNumber: order.orderNumber,
+        paymentStatus: order.paymentStatus, printStatus: order.printStatus,
+        totalAmount: order.totalAmount } : null };
+  }
+
+  private assertDataSize(data: any) {
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      throw new BadRequestException('সঠিক ডাটা দিন');
+    }
+    if (JSON.stringify(data).length > 65536) {
+      throw new BadRequestException('ডাটা অতিরিক্ত বড় (সর্বোচ্চ 64KB)');
+    }
+  }
+
+  private fileAvailable(rel: string): boolean {
+    try {
+      if (this.storage) return this.storage.fileExists(rel);
+      return fs.existsSync(toStorageAbsolutePath(rel));
+    } catch { return false; }
+  }
+
   /**
    * ১. নতুন ডিজাইন জব তৈরি
    */
   async createDesignJob(dto: CreateDesignJobDto) {
+    this.assertDataSize(dto.designData);
+    const d: any = dto.designData;
+    if (!String(d.companyName || d.instituteName || d.shopName || '').trim() &&
+        !String(d.ownerName || d.studentName || d.employeeName || d.proprietor || '').trim()) {
+      throw new BadRequestException('প্রতিষ্ঠান/দোকান বা মালিকের নাম আবশ্যক');
+    }
+    const minQty = designMinQuantity(dto.serviceType);
+    if ((Number(dto.copyCount) || minQty) < minQty) {
+      throw new BadRequestException(`সর্বনিম্ন অর্ডার ${minQty} কপি`);
+    }
+    const paperSize = normalizeDesignPaper(dto.serviceType, dto.paperSize);
     const kiosk = await this.resolveKiosk(dto.kioskId);
 
     let customer: any = null;
@@ -75,7 +121,7 @@ export class DesignStudioService {
     });
 
     // Server-side pricing; client dto.unitPrice ignored.
-    const priced = designTotal(dto.serviceType, Number(dto.copyCount) || 100, dto.paperSize, dto.isDoubleSide);
+    const priced = designTotal(dto.serviceType, Number(dto.copyCount) || minQty, paperSize, dto.isDoubleSide);
     const copyCount = priced.copyCount;
     const unitPrice = priced.unitPrice;
     const totalAmount = priced.totalAmount;
@@ -89,7 +135,7 @@ export class DesignStudioService {
         fileName: `${dto.templateName}-${token}`,
         copyCount,
         isColor: true,
-        paperSize: dto.paperSize || 'A4',
+        paperSize,
         totalAmount,
         paymentStatus: 'PENDING',
         printStatus: 'WAITING_FOR_PAYMENT',
@@ -106,7 +152,7 @@ export class DesignStudioService {
         templateName: dto.templateName,
         serviceType: dto.serviceType,
         designData: dto.designData,
-        paperSize: dto.paperSize || 'A4',
+        paperSize,
         isDoubleSide: !!dto.isDoubleSide,
         copyCount,
         unitPrice,
@@ -115,8 +161,9 @@ export class DesignStudioService {
       },
     });
 
-    // Notify kiosk to render high-res PDF
-    this.printGateway.emitToKiosk(kiosk.deviceId, 'render_design_job', {
+    // Notify kiosk to render high-res PDF (false = kiosk offline, job
+    // stays RENDERING until triggerRender/reconnect; tell the customer).
+    const renderQueued = this.printGateway.emitToKiosk(kiosk.deviceId, 'render_design_job', {
       jobId: designJob.id,
       token: designJob.token,
       orderId: order.id,
@@ -135,7 +182,9 @@ export class DesignStudioService {
       token: designJob.token,
       orderId: order.id,
       customer,
-      job: designJob,
+      totalAmount,
+      renderQueued,
+      job: this.sanitize(designJob),
     };
   }
 
@@ -151,7 +200,7 @@ export class DesignStudioService {
       data: { status: 'RENDERING' },
     });
 
-    this.printGateway.emitToKiosk(kiosk.deviceId, 'render_design_job', {
+    const renderQueued = this.printGateway.emitToKiosk(kiosk.deviceId, 'render_design_job', {
       jobId: job.id,
       token: job.token,
       orderId: job.orderId,
@@ -169,6 +218,7 @@ export class DesignStudioService {
       message: 'ডিজাইন রেন্ডারিং শুরু হয়েছে',
       jobId: job.id,
       status: 'RENDERING',
+      renderQueued,
     };
   }
 
@@ -176,6 +226,10 @@ export class DesignStudioService {
    * ৩. টোকেন দিয়ে জব খোঁজা
    */
   async findByToken(token: string) {
+    return this.sanitize(await this.findByTokenRaw(token));
+  }
+
+  private async findByTokenRaw(token: string) {
     const job = await this.prisma.designJob.findUnique({
       where: { token: token.trim().toUpperCase() },
       include: {
@@ -198,6 +252,10 @@ export class DesignStudioService {
   /**
    * ৪. আইডি দিয়ে জব খোঁজা
    */
+  async findByIdPublic(jobId: string) {
+    return this.sanitize(await this.findById(jobId));
+  }
+
   async findById(jobId: string) {
     const job = await this.prisma.designJob.findUnique({
       where: { id: jobId },
@@ -218,7 +276,7 @@ export class DesignStudioService {
    * ৫. রিপ্রিন্ট
    */
   async reprint(token: string, dto: ReprintDesignJobDto) {
-    const job = await this.findByToken(token);
+    const job = await this.findByTokenRaw(token);
     const kiosk = await this.resolveKiosk(dto.kioskId || job.kioskId);
 
     const relativePrintPath = job.printFilePath;
@@ -228,33 +286,25 @@ export class DesignStudioService {
       );
     }
 
-    const absolutePrintPath = toStorageAbsolutePath(relativePrintPath);
-    if (!fs.existsSync(absolutePrintPath)) {
+    if (!this.fileAvailable(relativePrintPath)) {
       throw new BadRequestException(
         'প্রিন্ট PDF সার্ভারে খুঁজে পাওয়া যায়নি। পুনরায় রেন্ডার করতে হবে।',
       );
     }
 
-    const copyCount = Number(dto.copyCount) || job.copyCount || 100;
-    const reprintAmount = designTotal(job.serviceType, copyCount, job.paperSize, job.isDoubleSide).totalAmount;
+    // Capped copy count is what is priced AND what the order prints;
+    // previously order.copyCount was uncapped (pay for 10k, print 999999).
+    const priced = designTotal(job.serviceType,
+      Number(dto.copyCount) || job.copyCount || 100, job.paperSize, job.isDoubleSide);
+    const copyCount = priced.copyCount;
+    const reprintAmount = priced.totalAmount;
 
     const updatedJob = await this.prisma.designJob.update({
       where: { token: job.token },
       data: {
         reprintCount: { increment: 1 },
         lastReprintAt: new Date(),
-        status: 'PRINTING',
-      },
-    });
-
-    const reprintLog = await this.prisma.reprintLog.create({
-      data: {
-        token: job.token,
-        serviceType: 'DESIGN_STUDIO',
-        jobId: job.id,
-        kioskId: kiosk.deviceId,
-        copyCount,
-        amountPaid: reprintAmount,
+        // status stays READY until payment dispatch actually prints
       },
     });
 
@@ -274,6 +324,12 @@ export class DesignStudioService {
       },
     });
 
+    await this.prisma.reprintLog.create({
+      data: { token: job.token, serviceType: 'DESIGN_STUDIO', jobId: job.id,
+        kioskId: kiosk.deviceId, copyCount, amountPaid: 0,
+        orderId: reprintOrder.id },
+    }).catch(() => null);
+
     return {
       success: true,
       message: `${job.token} ডিজাইন রিপ্রিন্ট অর্ডারে যুক্ত হয়েছে। অনুগ্রহ করে পেমেন্ট সম্পন্ন করুন।`,
@@ -281,15 +337,52 @@ export class DesignStudioService {
       orderId: reprintOrder.id,
       requiresPayment: true,
       totalAmount: reprintAmount,
-      job: updatedJob,
+      job: this.sanitize(updatedJob),
     };
+  }
+
+
+  /** Agent uploads rendered output here (no shared-filesystem assumption).
+   *  Kiosk-auth guarded in controller; device must own the job. */
+  async uploadOutput(jobId: string, deviceId: string,
+                     file: Express.Multer.File, kind = 'print') {
+    if (!file?.buffer?.length) throw new BadRequestException('Output file required');
+    const job: any = await this.prisma.designJob.findUnique({ where: { id: jobId } });
+    if (!job) throw new NotFoundException('Job not found');
+    if (deviceId && job.kioskId !== deviceId) {
+      throw new ForbiddenException('Job belongs to another kiosk');
+    }
+    const ext = (path.extname(file.originalname || '') || '').toLowerCase();
+    const isPdf = file.buffer.subarray(0, 5).toString() === '%PDF-';
+    const isJpg = file.buffer[0] === 0xff && file.buffer[1] === 0xd8;
+    if (kind === 'preview' ? !(isJpg && ['.jpg', '.jpeg'].includes(ext))
+                           : !(isPdf && ext === '.pdf')) {
+      throw new BadRequestException(
+        kind === 'preview' ? 'Preview must be a JPEG' : 'Print file must be a PDF');
+    }
+    const key = `designs/${kind}/${jobId}_${Date.now()}${ext}`;
+    if (this.storage) await this.storage.saveFile(key, file.buffer, file.mimetype);
+    else {
+      const abs = toStorageAbsolutePath(key);
+      fs.mkdirSync(path.dirname(abs), { recursive: true });
+      fs.writeFileSync(abs, file.buffer);
+    }
+    const data: any = kind === 'preview'
+      ? { previewImagePath: key }
+      : { printFilePath: key, status: 'READY' };
+    await this.prisma.designJob.update({ where: { id: jobId }, data });
+    if (kind !== 'preview' && job.orderId) {
+      await this.prisma.order.update({ where: { id: job.orderId },
+        data: { filePath: key } }).catch(() => null);
+    }
+    return { success: true, jobId, kind, path: key };
   }
 
   /**
    * ৬. ডিজাইন টেমপ্লেট ক্যাটালগ
    */
   async getTemplates() {
-    return [
+    const templates = [
       {
         id: 'ocean-luxury-card',
         name: 'Ocean Luxury Visiting Card',
@@ -297,7 +390,7 @@ export class DesignStudioService {
         serviceType: 'VISITING_CARD',
         thumbnailUrl: '/templates/cards/ocean-luxury.png',
         dimensions: { width: 3.5, height: 2, unit: 'inch', dpi: 300 },
-        defaultPrice: 250,
+        defaultPrice: 0, // filled from pricing table below
         minQuantity: 100,
         fields: [
           { key: 'companyName', label: 'প্রতিষ্ঠানের নাম', type: 'text', default: 'Tech Park BD' },
@@ -315,7 +408,7 @@ export class DesignStudioService {
         serviceType: 'VISITING_CARD',
         thumbnailUrl: '/templates/cards/minimal-corporate.png',
         dimensions: { width: 3.5, height: 2, unit: 'inch', dpi: 300 },
-        defaultPrice: 250,
+        defaultPrice: 0, // filled from pricing table below
         minQuantity: 100,
         fields: [
           { key: 'companyName', label: 'Company Name', type: 'text' },
@@ -332,7 +425,7 @@ export class DesignStudioService {
         serviceType: 'ID_CARD_STUDENT',
         thumbnailUrl: '/templates/id-cards/student-id.png',
         dimensions: { width: 2.125, height: 3.37, unit: 'inch', dpi: 300 },
-        defaultPrice: 60,
+        defaultPrice: 0, // filled from pricing table below
         minQuantity: 1,
         fields: [
           { key: 'instituteName', label: 'শিক্ষা প্রতিষ্ঠানের নাম', type: 'text' },
@@ -350,7 +443,7 @@ export class DesignStudioService {
         serviceType: 'ID_CARD_OFFICE',
         thumbnailUrl: '/templates/id-cards/office-id.png',
         dimensions: { width: 2.125, height: 3.37, unit: 'inch', dpi: 300 },
-        defaultPrice: 80,
+        defaultPrice: 0, // filled from pricing table below
         minQuantity: 1,
         fields: [
           { key: 'companyName', label: 'Company Name', type: 'text' },
@@ -367,7 +460,7 @@ export class DesignStudioService {
         serviceType: 'BANNER',
         thumbnailUrl: '/templates/banners/shop-opening.png',
         dimensions: { width: 8, height: 3, unit: 'feet', dpi: 100 },
-        defaultPrice: 450,
+        defaultPrice: 0, // filled from pricing table below
         minQuantity: 1,
         fields: [
           { key: 'shopName', label: 'দোকান / শোরুমের নাম', type: 'text' },
@@ -384,7 +477,7 @@ export class DesignStudioService {
         serviceType: 'CASH_MEMO',
         thumbnailUrl: '/templates/memos/cash-memo.png',
         dimensions: { width: 5.5, height: 8.5, unit: 'inch', dpi: 300 },
-        defaultPrice: 150,
+        defaultPrice: 0, // filled from pricing table below
         minQuantity: 50,
         fields: [
           { key: 'shopName', label: 'দোকানের নাম', type: 'text' },
@@ -394,5 +487,13 @@ export class DesignStudioService {
         ],
       },
     ];
+    // Displayed price must equal charged price: derive from pricing table.
+    return templates.map((t: any) => ({
+      ...t,
+      minQuantity: designMinQuantity(t.serviceType),
+      unitPrice: designUnitPrice(t.serviceType),
+      defaultPrice: designTotal(t.serviceType,
+        designMinQuantity(t.serviceType)).totalAmount,
+    }));
   }
 }

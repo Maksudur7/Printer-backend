@@ -17,5 +17,11 @@ export function toStorageAbsolutePath(dbRelativePath: string): string {
   const cleanPath = dbRelativePath.replace(/^\/+/, '');
   // Normalize if path already starts with uploads/
   const normalized = cleanPath.startsWith('uploads/') ? cleanPath.slice(8) : cleanPath;
-  return path.resolve(process.cwd(), 'uploads', ...normalized.split('/'));
+  const uploadsRoot = path.resolve(process.cwd(), 'uploads');
+  const resolved = path.resolve(uploadsRoot, ...normalized.split('/'));
+  // DB paths are agent/customer influenced: never escape uploads/.
+  if (resolved !== uploadsRoot && !resolved.startsWith(uploadsRoot + path.sep)) {
+    throw new Error('Invalid storage path');
+  }
+  return resolved;
 }

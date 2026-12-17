@@ -41,3 +41,40 @@ export function documentTotal(docType: string, pageCount: number, copyCount: num
   return { unitPrice, pageCount: pages, copyCount: copies,
     totalAmount: Math.round(unitPrice * pages * copies * 100) / 100 };
 }
+
+/** Minimum order quantity per design service (catalog minQuantity). */
+const DESIGN_MIN_QTY: Record<string, number> = {
+  VISITING_CARD: 100, CASH_MEMO: 50, INVOICE: 50, LEAFLET: 100,
+  MILAD_CARD: 50, WEDDING_CARD: 50,
+};
+export function designMinQuantity(serviceType: string): number {
+  return DESIGN_MIN_QTY[String(serviceType || '').toUpperCase()] ?? 1;
+}
+
+/**
+ * Canonical print paper for a job. The frontend sends card *dimensions*
+ * ('3.5" × 2"') as paperSize; printing/pricing must use the sheet the
+ * agent actually renders (visiting cards: 10-up A4; ID: CR80), otherwise
+ * printer routing and price multipliers see a nonsense paper name.
+ */
+export function normalizeDesignPaper(serviceType: string, paperSize?: string): string {
+  const svc = String(serviceType || '').toUpperCase();
+  if (svc === 'VISITING_CARD') return 'A4';
+  if (svc.startsWith('ID_CARD')) return 'CR80';
+  if (svc === 'BANNER') return 'A3';
+  if (svc === 'CASH_MEMO' || svc === 'INVOICE') return 'MEMO';
+  const p = String(paperSize || 'A4').trim().toUpperCase();
+  return ['A4', 'A3', 'LEGAL', 'LETTER', '4R', '5R', '6R', '8R'].includes(p) ? p : 'A4';
+}
+
+export function normalizeDocumentPaper(paperSize?: string): string {
+  const p = String(paperSize || 'A4').trim().toUpperCase();
+  return ['A4', 'LEGAL', 'LETTER'].includes(p) ? p : 'A4';
+}
+
+/** Sheets the printer must run for a design order (10 cards / A4 sheet). */
+export function designSheets(serviceType: string, copyCount: number): number {
+  const copies = Math.max(1, Math.floor(copyCount) || 1);
+  return String(serviceType || '').toUpperCase() === 'VISITING_CARD'
+    ? Math.ceil(copies / 10) : copies;
+}

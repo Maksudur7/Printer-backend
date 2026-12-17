@@ -12,6 +12,7 @@ import {
   HttpStatus,
   BadRequestException,
   UseGuards,
+  Req,
 } from '@nestjs/common';
 import type { Response } from 'express';
 import { FileInterceptor } from '@nestjs/platform-express';
@@ -72,8 +73,18 @@ export class PhotoStudioController {
   @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 25 * 1024 * 1024 } }))
   async uploadOutput(@Param('jobId') jobId: string,
                      @UploadedFile() file: Express.Multer.File,
-                     @Body('kind') kind?: string) {
-    return this.photoStudioService.uploadStudioOutput(jobId, file, kind || 'sheet');
+                     @Body('kind') kind: string | undefined,
+                     @Body('needsReview') needsReview: string | undefined,
+                     @Req() req: any) {
+    // Agent contract (same as design/document): multipart file + kind
+    // (sheet|processed|thumbnail), kiosk-secret auth. One file per call.
+    return this.photoStudioService.uploadStudioOutput(
+      jobId,
+      req.kiosk?.deviceId,
+      file,
+      kind || 'sheet',
+      needsReview === undefined ? undefined : needsReview === 'true',
+    );
   }
 
   @Post('process/:jobId')

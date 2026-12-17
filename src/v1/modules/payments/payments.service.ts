@@ -3,6 +3,7 @@ import { PrismaService } from '../../shared/prisma/prisma.service';
 import Stripe from 'stripe';
 import { PrintGateway } from '../print-gateway/print.gateway';
 import { StorageService } from '../../shared/storage/storage.service';
+import { designSheets } from '../design-studio/design-pricing';
 import { gatewayConfig, notConfigured, amountCoversOrder, sslcommerzInitPayload, bkashCreatePayload, parseGatewayCallback, GatewayMethod } from './gateways';
 
 @Injectable()
@@ -25,14 +26,28 @@ export class PaymentsService {
 
   /** Real downloadable URL for dispatch; studio orders may only have filePath. */
   private async resolveFileUrl(order: any): Promise<string | null> {
-    if (order.fileUrl) return order.fileUrl;
+    // Ignore legacy public /uploads URLs stored on old orders: static
+    // uploads are not served in prod, so they would 404 for the agent.
+    // A signed URL is resolved from filePath below instead.
+    if (order.fileUrl && !String(order.fileUrl).includes('/uploads/')) {
+      return order.fileUrl;
+    }
     let rel = order.filePath as string | null;
     if (!rel && order.serviceType === 'PHOTO_STUDIO') {
       const job = await this.prisma.photoJob.findUnique({ where: { orderId: order.id } });
       rel = job?.sheetImagePath || job?.processedImagePath || job?.originalImagePath || null;
     }
+    if (!rel && order.serviceType === 'DESIGN_STUDIO') {
+      const job = await this.prisma.designJob.findUnique({ where: { orderId: order.id } });
+      rel = job?.printFilePath || null;
+    }
+    if (!rel && order.serviceType === 'DOCUMENT_SERVICE') {
+      const job = await this.prisma.documentJob.findUnique({ where: { orderId: order.id } });
+      rel = job?.outputFilePath || null;
+    }
     if (!rel) return null;
-    const clean = String(rel).replace(/\\/g, '/').replace(/^\.?\/?uploads\//, '');
+    const clean = String(rel).replace(/\\/g, '/')
+      .replace(/^.*\/uploads\//, '').replace(/^\.?\/?uploads\//, '');
     // Signed expiring link; agent downloads within TTL. No public /uploads.
     if (this.storage) return this.storage.getSignedUrl(clean, 6 * 3600);
     const appUrl = (process.env.BACKEND_URL || process.env.APP_URL || 'http://localhost:5000').replace(/\/$/, '');
@@ -40,6 +55,14 @@ export class PaymentsService {
   }
 
   private async dispatchPrint(order: any) {
+    // Quality gate: never auto-print an AI-flagged photo. The operator
+    // approves/fixes it first; dispatch can then be re-triggered.
+    if (order.serviceType === 'PHOTO_STUDIO') {
+      const job = await this.prisma.photoJob
+        .findUnique({ where: { orderId: order.id }, select: { status: true } })
+        .catch(() => null);
+      if ((job as any)?.status === 'NEEDS_REVIEW') return false;
+    }
     const kiosk: any = await this.prisma.kiosk.findUnique({
       where: { deviceId: order.kioskId },
       include: { printers: { where: { isActive: true } } },
@@ -56,18 +79,37 @@ export class PaymentsService {
         payload: { fileName: order.fileName, copyCount: order.copyCount, paperSize: order.paperSize },
       }});
     } catch { /* PrintJob table pending migration; pending-poll fallback */ }
+    const fileUrl = await this.resolveFileUrl(order);
+    if (!fileUrl && ['DESIGN_STUDIO', 'DOCUMENT_SERVICE', 'PHOTO_STUDIO']
+        .includes(order.serviceType)) {
+      // Render not finished yet; gateway dispatches on *_rendered.
+      return false;
+    }
+    let printCopies = order.copyCount;
+    let printPaper = order.paperSize || 'A4';
+    if (order.serviceType === 'DESIGN_STUDIO' || order.serviceType === 'REPRINT') {
+      const job = await this.prisma.designJob.findFirst({
+        where: order.serviceType === 'DESIGN_STUDIO'
+          ? { orderId: order.id }
+          : { printFilePath: order.filePath || undefined },
+      }).catch(() => null);
+      if (job) {
+        printCopies = designSheets(job.serviceType, order.copyCount);
+        printPaper = job.paperSize || printPaper;
+      }
+    }
     return this.printGateway.sendPrintJob(order.kioskId, {
       orderId: order.id,
       orderNumber: order.orderNumber,
-      fileUrl: await this.resolveFileUrl(order),
+      fileUrl,
       filePath: order.filePath || null,
       fileName: order.fileName,
       pageCount: order.pageCount,
-      copyCount: order.copyCount,
+      copyCount: printCopies,
       isColor: order.isColor,
       isDuplex: order.isDuplex,
       orientation: order.orientation,
-      paperSize: order.paperSize || 'A4',
+      paperSize: printPaper,
       fitMode: order.fitMode || 'fit',
       targetPrinter: selectedPrinter?.windowsName || null,
       totalAmount: order.totalAmount,

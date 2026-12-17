@@ -294,6 +294,7 @@ model PhotoJob {
 
 enum PhotoJobStatus {
   PROCESSING    // AI pipeline cholche
+  NEEDS_REVIEW  // AI flagged quality issue; operator must approve before print
   READY         // Print-er jonno ready
   PRINTING      // Print hocche
   COMPLETED     // Delivered
