@@ -54,10 +54,12 @@ report.[0-9]*.[0-9]*.[0-9]*.[0-9]*.json
 
 /generated/prisma
 config.bat
-.env
 uploads/
 backups/
 response.json
 test_kiosk.json
 check-orders.js
 test_db.js
+
+# generated 19MB seed (npm run templates:generate rebuilds)
+prisma/seeds/templates.json

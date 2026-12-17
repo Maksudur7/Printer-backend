@@ -5,7 +5,8 @@
 //   npm run templates:seed       # upsert into DATABASE_URL
 //   node scripts/seed-templates.mjs --dry-run   # validate only, no DB
 import 'dotenv/config';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -16,6 +17,7 @@ const FILE = fileArg > -1
   : resolve(root, 'prisma/seeds/templates.json');
 const dryRun = process.argv.includes('--dry-run');
 
+if (!existsSync(FILE)) execFileSync(process.execPath, [resolve(root,'scripts/generate-templates.mjs')], {stdio:'inherit'});
 const templates = JSON.parse(readFileSync(FILE, 'utf8'));
 if (!Array.isArray(templates) || templates.length === 0) {
   console.error(`${FILE} does not contain a non-empty template array`);
