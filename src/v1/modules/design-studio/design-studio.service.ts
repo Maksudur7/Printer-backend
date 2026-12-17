@@ -15,6 +15,7 @@ import {
 import { CreateDesignJobDto } from './dto/create-design-job.dto';
 import { ReprintDesignJobDto } from './dto/reprint-design-job.dto';
 import * as fs from 'fs';
+import { designTotal } from './design-pricing';
 
 @Injectable()
 export class DesignStudioService {
@@ -73,9 +74,11 @@ export class DesignStudioService {
       return !!exists;
     });
 
-    const copyCount = Number(dto.copyCount) || 100;
-    const unitPrice = Number(dto.unitPrice) || 2.5;
-    const totalAmount = unitPrice * copyCount;
+    // Server-side pricing; client dto.unitPrice ignored.
+    const priced = designTotal(dto.serviceType, Number(dto.copyCount) || 100, dto.paperSize, dto.isDoubleSide);
+    const copyCount = priced.copyCount;
+    const unitPrice = priced.unitPrice;
+    const totalAmount = priced.totalAmount;
 
     // Create Order for billing
     const order = await this.prisma.order.create({
@@ -233,7 +236,7 @@ export class DesignStudioService {
     }
 
     const copyCount = Number(dto.copyCount) || job.copyCount || 100;
-    const reprintAmount = (job.unitPrice || 2.5) * copyCount;
+    const reprintAmount = designTotal(job.serviceType, copyCount, job.paperSize, job.isDoubleSide).totalAmount;
 
     const updatedJob = await this.prisma.designJob.update({
       where: { token: job.token },

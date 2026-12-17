@@ -45,6 +45,7 @@ model Kiosk {
   designJobs     DesignJob[]
   documentJobs   DocumentJob[]
   reprintLogs    ReprintLog[]
+  printJobs      PrintJob[]
 
   createdAt      DateTime    @default(now())
   updatedAt      DateTime    @updatedAt
@@ -171,6 +172,7 @@ model Order {
   designJob     DesignJob?    // 1-to-1 if created from Design Studio
   documentJob   DocumentJob?  // 1-to-1 if created from Document Service
   reprintLog    ReprintLog?   // 1-to-1 if this order is for a reprint
+  printJobs     PrintJob[]
 
   createdAt     DateTime      @default(now())
   updatedAt     DateTime      @updatedAt
@@ -497,4 +499,36 @@ model Config {
   visitingCard100 Float    @default(250.0)
   paperThreshold  Int      @default(5)
   updatedAt       DateTime @updatedAt
+}
+
+// Durable print dispatch queue: survives backend/kiosk restarts.
+// Agent ACKs by orderId; retry worker re-sends due QUEUED jobs.
+model PrintJob {
+  id          String         @id @default(uuid())
+  orderId     String
+  order       Order          @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  kioskId     String
+  kiosk       Kiosk          @relation(fields: [kioskId], references: [deviceId], onDelete: Restrict)
+  status      PrintJobStatus @default(QUEUED)
+  attempts    Int            @default(0)
+  maxAttempts Int            @default(5)
+  nextRetryAt DateTime?
+  ackAt       DateTime?
+  printedAt   DateTime?
+  lastError   String?
+  payload     Json?
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
+
+  @@index([kioskId, status])
+  @@index([status, nextRetryAt])
+  @@index([orderId])
+}
+
+enum PrintJobStatus {
+  QUEUED
+  SENT
+  ACKED
+  PRINTED
+  FAILED
 }

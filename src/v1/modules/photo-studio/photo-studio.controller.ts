@@ -11,6 +11,7 @@ import {
   HttpCode,
   HttpStatus,
   BadRequestException,
+  UseGuards,
 } from '@nestjs/common';
 import type { Response } from 'express';
 import { FileInterceptor } from '@nestjs/platform-express';
@@ -22,6 +23,7 @@ import { Throttle } from '@nestjs/throttler';
 import { CreatePhotoJobDto } from './dto/create-photo-job.dto';
 import { ReprintPhotoJobDto } from './dto/reprint-photo-job.dto';
 import { UpdateSettingsDto } from './dto/update-settings.dto';
+import { KioskAuthGuard } from '../../shared/guards/kiosk-auth.guard';
 
 const stagingUploadDir = path.resolve(process.cwd(), 'uploads', 'staging');
 fs.mkdirSync(stagingUploadDir, { recursive: true });
@@ -61,6 +63,17 @@ export class PhotoStudioController {
     @Body() dto: CreatePhotoJobDto,
   ) {
     return this.photoStudioService.createPhotoJob(dto, file);
+  }
+
+  // Agent -> backend rendered output upload (no shared filesystem).
+  @UseGuards(KioskAuthGuard)
+  @Post('job/:jobId/output')
+  @HttpCode(HttpStatus.OK)
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 25 * 1024 * 1024 } }))
+  async uploadOutput(@Param('jobId') jobId: string,
+                     @UploadedFile() file: Express.Multer.File,
+                     @Body('kind') kind?: string) {
+    return this.photoStudioService.uploadStudioOutput(jobId, file, kind || 'sheet');
   }
 
   @Post('process/:jobId')

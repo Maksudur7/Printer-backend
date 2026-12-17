@@ -70,19 +70,20 @@ export class BackupService {
     const now = new Date();
     const deletedFiles: Record<string, number> = {};
 
-    // 1. ৭ দিনের বেশি পুরনো original photos (Privacy GDPR-like)
-    deletedFiles['photos/originals'] = await this._deleteOldFiles('photos/originals', 7, now);
-
-    // 2. ৩০ দিনের বেশি পুরনো processed photos + sheets (Reprint window expired)
-    deletedFiles['photos/processed'] = await this._deleteOldFiles('photos/processed', 30, now);
-    deletedFiles['photos/sheets'] = await this._deleteOldFiles('photos/sheets', 30, now);
-
-    // 3. ৯০ দিনের বেশি পুরনো design + document files
-    deletedFiles['designs/print'] = await this._deleteOldFiles('designs/print', 90, now);
-    deletedFiles['designs/print-files'] = await this._deleteOldFiles('designs/print-files', 90, now);
-    deletedFiles['designs/previews'] = await this._deleteOldFiles('designs/previews', 90, now);
-    deletedFiles['documents'] = await this._deleteOldFiles('documents', 90, now);
-    deletedFiles['documents/output-pdfs'] = await this._deleteOldFiles('documents/output-pdfs', 90, now);
+    // Retention windows are env-configurable (privacy: originals short).
+    const days = (k: string, d: number) => {
+      const v = parseInt(process.env[k] || '', 10);
+      return Number.isFinite(v) && v >= 0 ? v : d;
+    };
+    deletedFiles['photos/originals'] = await this._deleteOldFiles('photos/originals', days('RETENTION_ORIGINAL_DAYS', 7), now);
+    deletedFiles['photos/staging'] = await this._deleteOldFiles('staging', days('RETENTION_STAGING_DAYS', 1), now);
+    deletedFiles['photos/processed'] = await this._deleteOldFiles('photos/processed', days('RETENTION_PROCESSED_DAYS', 30), now);
+    deletedFiles['photos/sheets'] = await this._deleteOldFiles('photos/sheets', days('RETENTION_PROCESSED_DAYS', 30), now);
+    deletedFiles['designs/print'] = await this._deleteOldFiles('designs/print', days('RETENTION_DESIGN_DAYS', 90), now);
+    deletedFiles['designs/print-files'] = await this._deleteOldFiles('designs/print-files', days('RETENTION_DESIGN_DAYS', 90), now);
+    deletedFiles['designs/previews'] = await this._deleteOldFiles('designs/previews', days('RETENTION_DESIGN_DAYS', 90), now);
+    deletedFiles['documents'] = await this._deleteOldFiles('documents', days('RETENTION_DOCUMENT_DAYS', 90), now);
+    deletedFiles['documents/output-pdfs'] = await this._deleteOldFiles('documents/output-pdfs', days('RETENTION_DOCUMENT_DAYS', 90), now);
 
     // 4. DB-তে path null করে দেওয়া (records অক্ষত থাকে analytics-এর জন্য, শুধু file paths null হয়)
     const updatedRecords = await this._nullifyExpiredPaths(now);

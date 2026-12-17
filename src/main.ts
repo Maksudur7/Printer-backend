@@ -68,9 +68,12 @@ async function bootstrap() {
   if (!fs.existsSync(uploadDir)) {
     fs.mkdirSync(uploadDir, { recursive: true });
   }
-  app.useStaticAssets(uploadDir, {
-    prefix: '/uploads/',
-  });
+  // Uploads are private customer files: served only via signed
+  // /v1/files/download links (StorageService). Public static serving
+  // is opt-in for local dev only.
+  if (process.env.ALLOW_PUBLIC_UPLOADS === 'true' && process.env.NODE_ENV !== 'production') {
+    app.useStaticAssets(uploadDir, { prefix: '/uploads/' });
+  }
 
   const port = process.env.PORT || 5000;
 

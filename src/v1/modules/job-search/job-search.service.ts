@@ -14,6 +14,8 @@ import {
   maskPhoneNumber,
 } from '../../common/utils/phone.util';
 import { ReprintUnifiedDto } from './dto/reprint-unified.dto';
+import { OtpService } from './otp.service';
+import { UnauthorizedException, Optional } from '@nestjs/common';
 
 @Injectable()
 export class JobSearchService {
@@ -25,6 +27,7 @@ export class JobSearchService {
     private readonly designStudioService: DesignStudioService,
     private readonly documentStudioService: DocumentStudioService,
     private readonly customerService: CustomerService,
+    @Optional() private readonly otp?: OtpService,
   ) {}
 
   /**
@@ -33,7 +36,7 @@ export class JobSearchService {
    * 2. Detects Phone number (English or Bengali digits)
    * 3. Fallback to Customer Name
    */
-  async search(query: string) {
+  async search(query: string, auth: { pin?: string; token?: string } = {}) {
     if (!query || typeof query !== 'string') {
       throw new BadRequestException('সার্চ কুয়েরি দেওয়া আবশ্যক');
     }
@@ -54,11 +57,42 @@ export class JobSearchService {
     // Try parsing as Phone Number
     try {
       const normalizedPhone = normalizeBdPhoneNumber(q);
+      await this.requirePhoneAuth(normalizedPhone, auth);
       return await this.searchByPhone(normalizedPhone);
-    } catch {
-      // Not a valid phone number, try name search
-      return this.searchByName(q);
+    } catch (err) {
+      if (err instanceof UnauthorizedException) throw err;
+      // Name search leaks customer data: disabled for public callers.
+      throw new UnauthorizedException(
+        'Phone number diye search korun PIN/OTP shoho, ba job token din');
     }
+  }
+
+  /** Phone history requires PIN (if set) or OTP-verified token. */
+  private async requirePhoneAuth(phone: string, auth: { pin?: string; token?: string }) {
+    if (auth.token && this.otp?.verifyToken(auth.token) === phone) return;
+    const customer = await this.prisma.customer.findUnique({ where: { phone } });
+    if (!customer) throw new NotFoundException('Customer not found');
+    if (customer.pinHash && auth.pin) {
+      await this.customerService.verifyCustomerPin(phone, auth.pin);
+      return;
+    }
+    throw new UnauthorizedException(
+      customer.pinHash
+        ? 'PIN required: ?pin=XXXX or OTP token'
+        : 'OTP verification required: POST /v1/search/otp/request');
+  }
+
+  /** Strip private fields from token-search payloads. */
+  private sanitizeJob(job: any) {
+    if (!job) return job;
+    const { customer, order, ...rest } = job;
+    for (const k of Object.keys(rest)) {
+      if (/Path$/.test(k) || k === 'designData' || k === 'docData') delete rest[k];
+    }
+    return { ...rest,
+      order: order ? { id: order.id, orderNumber: order.orderNumber,
+        paymentStatus: order.paymentStatus, printStatus: order.printStatus,
+        totalAmount: order.totalAmount, copyCount: order.copyCount } : null };
   }
 
   /**
@@ -80,13 +114,8 @@ export class JobSearchService {
           type: 'photo',
           token: job.token,
           serviceType: 'PHOTO_STUDIO',
-          job,
-          customer: job.customer
-            ? {
-                ...job.customer,
-                maskedPhone: maskPhoneNumber(job.customer.phone),
-              }
-            : null,
+          job: this.sanitizeJob(job),
+          customer: job.customer ? { maskedPhone: maskPhoneNumber(job.customer.phone) } : null,
         };
       }
     }
@@ -104,13 +133,8 @@ export class JobSearchService {
           type: 'design',
           token: job.token,
           serviceType: 'DESIGN_STUDIO',
-          job,
-          customer: job.customer
-            ? {
-                ...job.customer,
-                maskedPhone: maskPhoneNumber(job.customer.phone),
-              }
-            : null,
+          job: this.sanitizeJob(job),
+          customer: job.customer ? { maskedPhone: maskPhoneNumber(job.customer.phone) } : null,
         };
       }
     }
@@ -128,13 +152,8 @@ export class JobSearchService {
           type: 'document',
           token: job.token,
           serviceType: 'DOCUMENT_SERVICE',
-          job,
-          customer: job.customer
-            ? {
-                ...job.customer,
-                maskedPhone: maskPhoneNumber(job.customer.phone),
-              }
-            : null,
+          job: this.sanitizeJob(job),
+          customer: job.customer ? { maskedPhone: maskPhoneNumber(job.customer.phone) } : null,
         };
       }
     }
@@ -146,9 +165,9 @@ export class JobSearchService {
       this.prisma.documentJob.findUnique({ where: { token }, include: { customer: true, order: true } }),
     ]);
 
-    if (photo) return { type: 'photo', serviceType: 'PHOTO_STUDIO', job: photo };
-    if (design) return { type: 'design', serviceType: 'DESIGN_STUDIO', job: design };
-    if (doc) return { type: 'document', serviceType: 'DOCUMENT_SERVICE', job: doc };
+    if (photo) return { type: 'photo', serviceType: 'PHOTO_STUDIO', job: this.sanitizeJob(photo) };
+    if (design) return { type: 'design', serviceType: 'DESIGN_STUDIO', job: this.sanitizeJob(design) };
+    if (doc) return { type: 'document', serviceType: 'DOCUMENT_SERVICE', job: this.sanitizeJob(doc) };
 
     throw new NotFoundException(`টোকেন (${token}) দিয়ে কোনো জব পাওয়া যায়নি`);
   }
@@ -185,12 +204,10 @@ export class JobSearchService {
       );
     }
 
+    const { pinHash: _omit, ...safeCustomer } = customer as any;
     return {
       type: 'customer',
-      customer: {
-        ...customer,
-        maskedPhone: maskPhoneNumber(customer.phone),
-      },
+      customer: { ...safeCustomer, maskedPhone: maskPhoneNumber(customer.phone) },
     };
   }
 

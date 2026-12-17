@@ -23,6 +23,8 @@ import sharp from 'sharp';
 import { generatePrintSheet, saveSheetAndPdf } from './sheetGenerator';
 import { computeSheetLayout, LayoutPlan } from './layoutEngine';
 import { studioUnitPrice, clampCopies, storageFileUrl } from './studio-pricing';
+import { StorageService } from '../../shared/storage/storage.service';
+import { Optional } from '@nestjs/common';
 
 @Injectable()
 export class PhotoStudioService {
@@ -32,6 +34,7 @@ export class PhotoStudioService {
     private readonly prisma: PrismaService,
     private readonly printGateway: PrintGateway,
     private readonly customerService: CustomerService,
+    @Optional() private readonly storage?: StorageService,
   ) { }
 
   /**
@@ -263,6 +266,41 @@ export class PhotoStudioService {
     }
 
     return job;
+  }
+
+  /**
+   * Agent uploads rendered studio output (sheet/processed) here instead of
+   * assuming a shared filesystem. Kiosk-auth guarded in controller.
+   */
+  async uploadStudioOutput(jobId: string, file: Express.Multer.File, kind = 'sheet') {
+    if (!file?.buffer?.length) throw new BadRequestException('Output file required');
+    const job = await this.prisma.photoJob.findUnique({ where: { id: jobId } });
+    if (!job) throw new NotFoundException(`Photo Job ${jobId} not found`);
+    const ext = (path.extname(file.originalname || '') || '.jpg').toLowerCase();
+    if (!['.jpg', '.jpeg', '.png', '.webp', '.pdf'].includes(ext)) {
+      throw new BadRequestException('Only jpg/png/webp/pdf output accepted');
+    }
+    const folder = kind === 'processed' ? 'photos/processed' : 'photos/sheets';
+    const key = `${folder}/${jobId}_${Date.now()}${ext}`;
+    if (this.storage) {
+      await this.storage.saveFile(key, file.buffer, file.mimetype);
+    } else {
+      const abs = toStorageAbsolutePath(key);
+      fs.mkdirSync(path.dirname(abs), { recursive: true });
+      fs.writeFileSync(abs, file.buffer);
+    }
+    const updated = await this.prisma.photoJob.update({
+      where: { id: jobId },
+      data: kind === 'processed'
+        ? { processedImagePath: key, status: 'READY' }
+        : { sheetImagePath: key, status: 'READY' },
+    });
+    if (job.orderId) {
+      await this.prisma.order.update({ where: { id: job.orderId },
+        data: { filePath: key } }).catch(() => null);
+    }
+    return { success: true, jobId, kind, path: key, status: updated.status,
+      downloadUrl: this.storage?.getSignedUrl(key, 3600) || null };
   }
 
   /**
