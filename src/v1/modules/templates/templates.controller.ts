@@ -4,6 +4,7 @@ import {
   Delete,
   ForbiddenException,
   Get,
+  Header,
   Param,
   Post,
   Put,
@@ -36,6 +37,7 @@ export class TemplatesController {
   constructor(private readonly templatesService: TemplatesService) {}
 
   @UseGuards(OptionalAdminGuard)
+  @Header('Cache-Control', 'public, max-age=300, stale-while-revalidate=600')
   @Get()
   list(
     @Req() req: any,
