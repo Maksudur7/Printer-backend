@@ -1,9 +1,10 @@
-import { BadRequestException, Injectable, NotFoundException, Optional } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { PrismaService } from '../../shared/prisma/prisma.service';
 import Stripe from 'stripe';
 import { PrintGateway } from '../print-gateway/print.gateway';
 import { StorageService } from '../../shared/storage/storage.service';
 import { designSheets } from '../design-studio/design-pricing';
+import { retentionDays } from '../../common/retention';
 import { gatewayConfig, notConfigured, amountCoversOrder, sslcommerzInitPayload, bkashCreatePayload, parseGatewayCallback, GatewayMethod } from './gateways';
 
 @Injectable()
@@ -396,13 +397,34 @@ export class PaymentsService {
     }
   }
 
-  /** Intent only: order stays PENDING/WAITING_FOR_PAYMENT, nothing dispatched. */
+  /** Marker transactionId for a persisted cash intent (amount 0). */
+  static cashIntentTxnId(orderId: string): string {
+    return `CASH-INTENT-${orderId}`;
+  }
+
+  /**
+   * Intent only: order stays PENDING/WAITING_FOR_PAYMENT, nothing
+   * dispatched and no money is recorded. A zero-amount marker Payment
+   * row (unique transactionId, so repeats are idempotent) is persisted
+   * so the operator cash-pending list can show exactly the orders
+   * whose customers chose cash. It is NOT proof of payment — only
+   * operator cash-confirm is.
+   */
   async recordCashIntent(orderId: string) {
     const order = await this.prisma.order.findUnique({ where: { id: orderId } });
     if (!order) throw new NotFoundException('Order not found');
     if (order.paymentStatus === 'COMPLETED') {
-      return { message: 'Order already paid', orderId, success: true };
+      return { message: 'Order already paid', orderId, success: true,
+        alreadyPaid: true };
     }
+    await this.prisma.payment.create({
+      data: {
+        orderId: order.id,
+        amount: 0,
+        method: 'CASH',
+        transactionId: PaymentsService.cashIntentTxnId(order.id),
+      },
+    }).catch(() => null); // unique txnId: duplicate intent is a no-op
     return {
       message: 'Cash intent recorded. Operator must confirm cash receipt via /cash-confirm.',
       orderId,
@@ -419,7 +441,16 @@ export class PaymentsService {
     const order = await this.prisma.order.findUnique({ where: { id: orderId } });
     if (!order) throw new NotFoundException('Order not found');
     if (order.paymentStatus === 'COMPLETED') {
-      return { message: 'Order already paid', orderId, success: true };
+      // Idempotent: a double-tap / retry is success, never a second
+      // payment row or a second dispatch.
+      return { message: 'Order already paid', orderId, success: true,
+        alreadyPaid: true, dispatched: false };
+    }
+    if (['PRINTING', 'COMPLETED'].includes(order.printStatus)) {
+      // Already printing/printed without a completed payment (manual
+      // operator print): re-queueing here would double-print.
+      throw new ConflictException(
+        'Order is already printing/printed; cash-confirm refused to avoid a duplicate print');
     }
     // Atomic claim + payment row in one transaction: a double-tap /
     // retry can never create two cash payments or double-dispatch.
@@ -444,7 +475,8 @@ export class PaymentsService {
       return res.count;
     });
     if (claimed === 0) {
-      return { message: 'Order already paid', orderId, success: true };
+      return { message: 'Order already paid', orderId, success: true,
+        alreadyPaid: true, dispatched: false };
     }
     const updatedOrder = await this.prisma.order.findUnique({ where: { id: orderId } });
     const dispatched = await this.dispatchPrint(updatedOrder);
@@ -454,8 +486,92 @@ export class PaymentsService {
         : 'Cash confirmed; kiosk offline, order queued for pending poll.',
       orderId,
       success: true,
+      alreadyPaid: false,
       dispatched,
     };
+  }
+
+  /**
+   * Operator queue: orders awaiting cash confirmation.
+   * Default = customers who chose cash (persisted CASH-INTENT marker),
+   * still unpaid and WAITING_FOR_PAYMENT. `includeUnmarked` also
+   * lists other unpaid waiting orders (walk-ins / intents recorded
+   * before markers existed). `kioskScope` is the authenticated kiosk
+   * (device secret); when set the list is forced to that kiosk and a
+   * conflicting `kioskId` query is ignored. Admins (no scope) may
+   * filter by `kioskId` or see all kiosks. Oldest first (FIFO).
+   * Orders older than the originals-retention window are excluded by
+   * default (their files are gone); maxAgeDays is capped at 30.
+   */
+  async listCashPending(opts: {
+    kioskScope?: string;
+    kioskId?: string;
+    limit?: number;
+    includeUnmarked?: boolean;
+    maxAgeDays?: number;
+  } = {}) {
+    const limit = Math.min(100, Math.max(1,
+      Math.floor(Number(opts.limit)) || 50));
+    const maxAgeDays = Math.min(30, Math.max(1,
+      Math.floor(Number(opts.maxAgeDays)) || retentionDays('originals')));
+    const since = new Date(Date.now() - maxAgeDays * 24 * 60 * 60 * 1000);
+    const kioskId = opts.kioskScope || opts.kioskId || undefined;
+    const orders = await this.prisma.order.findMany({
+      where: {
+        ...(kioskId ? { kioskId } : {}),
+        paymentStatus: { in: ['PENDING', 'PARTIAL'] },
+        printStatus: 'WAITING_FOR_PAYMENT',
+        createdAt: { gte: since },
+        ...(opts.includeUnmarked
+          ? {}
+          : { payments: { some: {
+              transactionId: { startsWith: 'CASH-INTENT-' } } } }),
+      },
+      include: {
+        payments: {
+          where: { transactionId: { startsWith: 'CASH-INTENT-' } },
+          select: { createdAt: true },
+          orderBy: { createdAt: 'asc' },
+          take: 1,
+        },
+        photoJob: { select: { token: true } },
+        designJob: { select: { token: true } },
+        documentJob: { select: { token: true } },
+        customer: { select: { name: true, phone: true } },
+      },
+      orderBy: { createdAt: 'asc' },
+      take: limit,
+    });
+    const now = Date.now();
+    const mapped = orders.map((o: any) => {
+      const createdAt = new Date(o.createdAt);
+      const phone = o.customer?.phone || o.userPhone || null;
+      return {
+        orderId: o.id,
+        id: o.id,
+        orderNumber: o.orderNumber,
+        token: o.photoJob?.token || o.designJob?.token ||
+          o.documentJob?.token || null,
+        serviceType: o.serviceType,
+        kioskId: o.kioskId,
+        totalAmount: o.totalAmount ?? 0,
+        paidAmount: o.paidAmount ?? 0,
+        amountDue: Math.max(0, (o.totalAmount ?? 0) - (o.paidAmount ?? 0)),
+        currency: 'BDT',
+        paymentStatus: o.paymentStatus,
+        printStatus: o.printStatus,
+        cashIntent: (o.payments?.length ?? 0) > 0,
+        cashIntentAt: o.payments?.[0]?.createdAt ?? null,
+        fileName: o.fileName ?? null,
+        copyCount: o.copyCount,
+        paperSize: o.paperSize,
+        customerName: o.customer?.name ?? null,
+        phoneLast4: phone ? String(phone).slice(-4) : null,
+        createdAt,
+        ageSeconds: Math.max(0, Math.floor((now - createdAt.getTime()) / 1000)),
+      };
+    });
+    return { success: true, count: mapped.length, orders: mapped };
   }
 
   // Stripe Webhook handler with signature verification

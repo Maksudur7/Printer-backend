@@ -13,7 +13,7 @@ import {
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { Throttle } from '@nestjs/throttler';
-import { KioskAuthGuard } from '../../shared/guards/kiosk-auth.guard';
+import { KioskAuthGuard, KioskOrAdminGuard } from '../../shared/guards/kiosk-auth.guard';
 import { DocumentStudioService } from './document-studio.service';
 import { CreateDocumentJobDto } from './dto/create-document-job.dto';
 import { ReprintDocumentJobDto } from './dto/reprint-document-job.dto';
@@ -41,6 +41,8 @@ export class DocumentStudioController {
     return this.documentStudioService.uploadOutput(jobId, req.kiosk?.deviceId, file, kind);
   }
 
+  // Re-render is an operator action, not public (expensive render).
+  @UseGuards(KioskOrAdminGuard)
   @Throttle({ default: { limit: 10, ttl: 60000 } })
   @Post('render/:jobId')
   @HttpCode(HttpStatus.OK)
@@ -58,6 +60,7 @@ export class DocumentStudioController {
     return this.documentStudioService.findByIdPublic(jobId);
   }
 
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
   @Post('reprint/:token')
   @HttpCode(HttpStatus.OK)
   async reprint(

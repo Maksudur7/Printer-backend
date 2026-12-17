@@ -4,6 +4,8 @@ import {
   BadRequestException,
   ForbiddenException,
   ConflictException,
+  HttpException,
+  HttpStatus,
   ServiceUnavailableException,
   Logger,
 } from '@nestjs/common';
@@ -26,11 +28,22 @@ import { generatePrintSheet, saveSheetAndPdf } from './sheetGenerator';
 import { computeSheetLayout, LayoutPlan } from './layoutEngine';
 import { studioUnitPrice, clampCopies, resolvePhotoOrderSettings } from './studio-pricing';
 import { StorageService } from '../../shared/storage/storage.service';
+import {
+  convertHeicFileInPlace,
+  normalizeImageBuffer,
+  sniffImageFormat,
+} from '../../common/utils/image-upload.util';
 import { Optional } from '@nestjs/common';
 
 @Injectable()
 export class PhotoStudioService {
   private readonly logger = new Logger(PhotoStudioService.name);
+  // In-flight public AI-proxy calls. The endpoint is anonymous by
+  // product design (customer preview before payment), so abuse is
+  // bounded by per-IP throttling (controller) PLUS this hard
+  // concurrency cap: excess calls get 429 immediately instead of
+  // queueing unbounded GPU work. Tune with AI_PROXY_MAX_CONCURRENT.
+  private aiProxyInFlight = 0;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -69,6 +82,38 @@ export class PhotoStudioService {
     }
 
     const kiosk = await this.resolveKiosk(dto.kioskId);
+
+    // HEIC/HEIF (iPhone): convert to JPEG before any DB row exists.
+    // Failure deletes the staging file and throws 415
+    // HEIC_CONVERSION_UNAVAILABLE — never store an unprocessable HEIC
+    // as a photo job. Non-HEIC uploads are magic-byte checked too.
+    try {
+      await convertHeicFileInPlace(file);
+    } catch (err) {
+      if (file.path) fs.promises.unlink(file.path).catch(() => null);
+      throw err;
+    }
+    {
+      const head = file.buffer
+        ? file.buffer.subarray(0, 64)
+        : file.path && fs.existsSync(file.path)
+          ? (() => {
+              const buf = Buffer.alloc(64);
+              const fd = fs.openSync(file.path, 'r');
+              try {
+                return buf.subarray(0, fs.readSync(fd, buf, 0, 64, 0));
+              } finally {
+                fs.closeSync(fd);
+              }
+            })()
+          : null;
+      const format = sniffImageFormat(head);
+      if (!format || format === 'gif' || format === 'tiff' || format === 'heif') {
+        if (file.path) fs.promises.unlink(file.path).catch(() => null);
+        throw new BadRequestException(
+          'ছবির ফাইলটি পড়া যাচ্ছে না (JPG, PNG, WEBP, BMP বা HEIC/HEIF দিন)');
+      }
+    }
 
     // Customer Lookup / Registration
     let customer: any = null;
@@ -910,17 +955,30 @@ export class PhotoStudioService {
     if (!file) {
       throw new BadRequestException('ছবি আপলোড করা বাধ্যতামূলক');
     }
-    const fileBuffer = file.buffer || (file.path ? fs.readFileSync(file.path) : null);
-    if (!fileBuffer) {
+    const rawBuffer = file.buffer || (file.path ? fs.readFileSync(file.path) : null);
+    if (!rawBuffer) {
       throw new BadRequestException('ছবির ডেটা পাওয়া যায়নি');
     }
+    // Optional kiosk binding: when the client sends kioskId it must be
+    // a registered kiosk; REQUIRE_KIOSK_FOR_AI=true makes it mandatory
+    // (flip after the frontend sends kioskId with ai-process).
+    const kioskId = String(params?.kioskId || params?.deviceId || '').trim();
+    if (kioskId) {
+      await this.resolveKiosk(kioskId);
+    } else if (process.env.REQUIRE_KIOSK_FOR_AI === 'true') {
+      throw new BadRequestException(
+        'kioskId is required: scan the shop QR code and try again');
+    }
+    // Magic-byte validation + HEIC->JPEG conversion. Arbitrary blobs
+    // are never forwarded to the AI service.
+    const normalized = await normalizeImageBuffer(file, rawBuffer);
 
     const { baseUrl } = this.getAiVisionConfig();
     const form = new FormData();
-    const blob = new Blob([new Uint8Array(fileBuffer)], {
-      type: file.mimetype || 'image/jpeg',
+    const blob = new Blob([new Uint8Array(normalized.buffer)], {
+      type: normalized.mimetype,
     });
-    form.append('file', blob, file.originalname || 'portrait.jpg');
+    form.append('file', blob, normalized.filename);
 
     const forwardFields = [
       'preset',
@@ -942,13 +1000,27 @@ export class PhotoStudioService {
     ];
     for (const key of forwardFields) {
       if (params && params[key] !== undefined && params[key] !== null) {
-        form.append(key, String(params[key]));
+        // Debug layers are extra full-size base64 payloads; never let
+        // an anonymous caller request them unless ops opted in.
+        if (key === 'include_debug' &&
+            process.env.ALLOW_AI_DEBUG !== 'true') {
+          continue;
+        }
+        form.append(key, String(params[key]).slice(0, 64));
       }
     }
 
     const wantJson =
       String(params?.response_format || 'binary').trim().toLowerCase() === 'json';
 
+    const maxConcurrent = Math.max(
+      1, parseInt(process.env.AI_PROXY_MAX_CONCURRENT || '', 10) || 4);
+    if (this.aiProxyInFlight >= maxConcurrent) {
+      throw new HttpException(
+        'AI processing is busy right now; please retry in a few seconds',
+        HttpStatus.TOO_MANY_REQUESTS);
+    }
+    this.aiProxyInFlight++;
     try {
       const res = await fetch(`${baseUrl}/api/v1/process-portrait`, {
         method: 'POST',
@@ -999,6 +1071,8 @@ export class PhotoStudioService {
       throw new ServiceUnavailableException(
         `AI Vision service unavailable (${baseUrl}): ${err?.message || err}`,
       );
+    } finally {
+      this.aiProxyInFlight--;
     }
   }
 
@@ -1010,16 +1084,19 @@ export class PhotoStudioService {
       return { hasFace: false, error: 'No image provided' };
     }
     try {
-      const buffer = file.buffer || (file.path ? fs.readFileSync(file.path) : null);
-      if (!buffer) return { hasFace: false };
+      const rawBuffer = file.buffer || (file.path ? fs.readFileSync(file.path) : null);
+      if (!rawBuffer) return { hasFace: false };
+      // HEIC->JPEG + magic-byte validation (415 on unsupported).
+      const normalized = await normalizeImageBuffer(file, rawBuffer);
+      const buffer = normalized.buffer;
 
       const { baseUrl } = this.getAiVisionConfig();
       try {
         const form = new FormData();
         form.append(
           'file',
-          new Blob([new Uint8Array(buffer)], { type: file.mimetype || 'image/jpeg' }),
-          file.originalname || 'face.jpg',
+          new Blob([new Uint8Array(buffer)], { type: normalized.mimetype }),
+          normalized.filename,
         );
         const aiRes = await fetch(`${baseUrl}/api/v1/detect-face`, {
           method: 'POST',
@@ -1049,6 +1126,7 @@ export class PhotoStudioService {
         source: 'sharp_fallback',
       };
     } catch (e) {
+      if (e instanceof HttpException) throw e;
       return { hasFace: false, error: e.message };
     }
   }
@@ -1065,10 +1143,12 @@ export class PhotoStudioService {
       throw new BadRequestException('ছবি আবশ্যক');
     }
 
-    const photoBuffer = file.buffer || (file.path ? fs.readFileSync(file.path) : null);
-    if (!photoBuffer) {
+    const rawPhotoBuffer = file.buffer || (file.path ? fs.readFileSync(file.path) : null);
+    if (!rawPhotoBuffer) {
       throw new BadRequestException('ছবির বাফার পাওয়া যায়নি');
     }
+    const { buffer: photoBuffer } =
+      await normalizeImageBuffer(file, rawPhotoBuffer);
 
     let layout: LayoutPlan;
     if (layoutJson) {
