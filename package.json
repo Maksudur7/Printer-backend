@@ -21,7 +21,9 @@
     "postinstall": "prisma generate",
     "templates:generate": "node scripts/generate-templates.mjs",
     "templates:seed": "node scripts/seed-templates.mjs",
-    "templates:seed:dry": "node scripts/seed-templates.mjs --dry-run"
+    "templates:seed:dry": "node scripts/seed-templates.mjs --dry-run",
+    "prestart": "node scripts/check-dist.mjs",
+    "prestart:prod": "node scripts/check-dist.mjs"
   },
   "dependencies": {
     "@nestjs/common": "^11.0.1",
