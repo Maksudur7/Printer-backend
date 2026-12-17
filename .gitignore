@@ -54,11 +54,10 @@ report.[0-9]*.[0-9]*.[0-9]*.[0-9]*.json
 
 /generated/prisma
 config.bat
-
-# security cleanup
 .env
-.env.*
-!.env.example
 uploads/
 backups/
-*.db
+response.json
+test_kiosk.json
+check-orders.js
+test_db.js

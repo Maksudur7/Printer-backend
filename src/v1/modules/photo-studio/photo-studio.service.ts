@@ -22,6 +22,7 @@ import * as fs from 'fs';
 import sharp from 'sharp';
 import { generatePrintSheet, saveSheetAndPdf } from './sheetGenerator';
 import { computeSheetLayout, LayoutPlan } from './layoutEngine';
+import { studioUnitPrice, clampCopies, storageFileUrl } from './studio-pricing';
 
 @Injectable()
 export class PhotoStudioService {
@@ -133,8 +134,11 @@ export class PhotoStudioService {
 
     const originalImagePath = toStorageRelativePath(finalOriginalFullPath);
 
-    const copyCount = Number(dto.copyCount) || 1;
-    const unitPrice = Number(dto.unitPrice) || 20.0;
+    const copyCount = clampCopies(dto.copyCount);
+    // Server-side pricing only — dto.unitPrice from client is ignored.
+    const config = await this.prisma.config.findFirst().catch(() => null);
+    const base4R = config?.photo4RPrice && config.photo4RPrice > 0 ? config.photo4RPrice : 20.0;
+    const unitPrice = studioUnitPrice(base4R, dto.govtPreset || dto.layoutPreset || dto.photoCategory, dto.sheetSize);
     const totalAmount = unitPrice * copyCount;
 
     // Create Order record for unified billing
@@ -144,10 +148,11 @@ export class PhotoStudioService {
         customerId: customer?.id ?? null,
         serviceType: 'PHOTO_STUDIO',
         filePath: originalImagePath,
+        fileUrl: storageFileUrl(originalImagePath),
         fileName: file.originalname,
         copyCount,
         isColor: true,
-        paperSize: '4R',
+        paperSize: (dto.sheetSize || '4R').toUpperCase(),
         totalAmount,
         paymentStatus: 'PENDING',
         printStatus: 'WAITING_FOR_PAYMENT',
@@ -324,10 +329,12 @@ export class PhotoStudioService {
       );
     }
 
-    const copyCount = Number(dto.copyCount) || job.copyCount || 1;
+    const copyCount = clampCopies(dto.copyCount || job.copyCount || 1);
     const paperType = dto.paperType || job.paperType;
     const printerName = dto.printerName || job.printerName;
-    const reprintAmount = (job.unitPrice || 20) * copyCount;
+    const config = await this.prisma.config.findFirst().catch(() => null);
+    const base4R = config?.photo4RPrice && config.photo4RPrice > 0 ? config.photo4RPrice : 20.0;
+    const reprintAmount = studioUnitPrice(base4R, job.govtPreset || job.layoutPreset) * copyCount;
 
     // Update PhotoJob reprint metadata
     const updatedJob = await this.prisma.photoJob.update({
@@ -358,6 +365,7 @@ export class PhotoStudioService {
         customerId: job.customerId,
         serviceType: 'REPRINT',
         filePath: relativePrintPath,
+        fileUrl: storageFileUrl(relativePrintPath),
         fileName: `Reprint-${job.token}`,
         copyCount,
         isColor: true,
@@ -446,10 +454,16 @@ export class PhotoStudioService {
   }
 
   private getAiVisionConfig() {
-    const baseUrl = (process.env.AI_VISION_URL || 'http://localhost:8000')
-      .trim()
-      .replace(/\/+$/, '');
+    const isProd = process.env.NODE_ENV === 'production';
+    const rawUrl = (process.env.AI_VISION_URL || '').trim();
     const apiKey = (process.env.AI_VISION_API_KEY || '').trim();
+    if (isProd && !rawUrl) {
+      throw new ServiceUnavailableException('AI_VISION_URL is required in production');
+    }
+    if (isProd && !apiKey) {
+      throw new ServiceUnavailableException('AI_VISION_API_KEY is required in production');
+    }
+    const baseUrl = (rawUrl || 'http://localhost:8000').replace(/\/+$/, '');
     return { baseUrl, apiKey };
   }
 
@@ -509,6 +523,11 @@ export class PhotoStudioService {
     form.append('file', blob, file.originalname || 'portrait.jpg');
 
     const forwardFields = [
+      'preset',
+      'photo_type',
+      'copies',
+      'paper',
+      'include_debug',
       'bg_color_hex',
       'backdrop_style',
       'suit_type',
@@ -551,6 +570,7 @@ export class PhotoStudioService {
         'x-removed-max-blob-px',
         'x-matting-model',
         'x-inference-seconds',
+        'x-face-count',
       ];
       if (res.headers && typeof res.headers.get === 'function') {
         for (const hn of headerNames) {

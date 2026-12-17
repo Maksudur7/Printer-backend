@@ -30,12 +30,14 @@ export class CustomerService {
     pin?: string,
   ) {
     const normalized = normalizeBdPhoneNumber(rawPhone);
+    // Never overwrite an existing PIN via public upsert (account takeover).
+    const existing = await this.prisma.customer.findUnique({ where: { phone: normalized } });
     let pinHash: string | undefined = undefined;
-    if (pin) {
+    if (pin && !existing?.pinHash) {
       pinHash = await hashCustomerPin(pin);
     }
 
-    return this.prisma.customer.upsert({
+    const customer = await this.prisma.customer.upsert({
       where: { phone: normalized },
       update: {
         lastVisitAt: new Date(),
@@ -51,6 +53,8 @@ export class CustomerService {
         lastVisitAt: new Date(),
       },
     });
+    const { pinHash: _omit, ...publicCustomer } = customer as any;
+    return publicCustomer;
   }
 
   /**
@@ -139,10 +143,8 @@ export class CustomerService {
       throw new NotFoundException(`Phone ${rawPhone} দিয়ে কোনো কাস্টমার পাওয়া যায়নি`);
     }
 
-    return {
-      ...customer,
-      maskedPhone: maskPhoneNumber(customer.phone),
-    };
+    const { pinHash: _omit, ...publicCustomer } = customer as any;
+    return { ...publicCustomer, maskedPhone: maskPhoneNumber(customer.phone) };
   }
 
   /**
@@ -157,10 +159,8 @@ export class CustomerService {
       throw new NotFoundException(`Customer ID ${id} পাওয়া যায়নি`);
     }
 
-    return {
-      ...customer,
-      maskedPhone: maskPhoneNumber(customer.phone),
-    };
+    const { pinHash: _omit, ...publicCustomer } = customer as any;
+    return { ...publicCustomer, maskedPhone: maskPhoneNumber(customer.phone) };
   }
 
   /**

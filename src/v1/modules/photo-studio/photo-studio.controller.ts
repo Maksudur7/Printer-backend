@@ -18,6 +18,7 @@ import { diskStorage } from 'multer';
 import * as path from 'path';
 import * as fs from 'fs';
 import { PhotoStudioService } from './photo-studio.service';
+import { Throttle } from '@nestjs/throttler';
 import { CreatePhotoJobDto } from './dto/create-photo-job.dto';
 import { ReprintPhotoJobDto } from './dto/reprint-photo-job.dto';
 import { UpdateSettingsDto } from './dto/update-settings.dto';
@@ -100,11 +101,12 @@ export class PhotoStudioController {
     return this.photoStudioService.getAiVisionHealth();
   }
 
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
   @Post('ai-process')
   @HttpCode(HttpStatus.OK)
   @UseInterceptors(
     FileInterceptor('file', {
-      limits: { fileSize: 20 * 1024 * 1024 },
+      limits: { fileSize: 12 * 1024 * 1024 },
     }),
   )
   async aiProcess(
@@ -121,6 +123,11 @@ export class PhotoStudioController {
     @Body('warmth') warmth?: string,
     @Body('sharpness') sharpness?: string,
     @Body('response_format') response_format?: string,
+    @Body('preset') preset?: string,
+    @Body('photo_type') photo_type?: string,
+    @Body('copies') copies?: string,
+    @Body('paper') paper?: string,
+    @Body('include_debug') include_debug?: string,
   ) {
     const result = await this.photoStudioService.processPortraitViaAiDetailed(file, {
       bg_color_hex,
@@ -134,6 +141,11 @@ export class PhotoStudioController {
       warmth,
       sharpness,
       response_format,
+      preset,
+      photo_type,
+      copies,
+      paper,
+      include_debug,
     });
     for (const [k, v] of Object.entries(result.headers)) {
       if (v) res.setHeader(k, v);
@@ -146,6 +158,7 @@ export class PhotoStudioController {
     res.send(result.buffer);
   }
 
+  @Throttle({ default: { limit: 30, ttl: 60000 } })
   @Post('detect-face')
   @HttpCode(HttpStatus.OK)
   @UseInterceptors(
