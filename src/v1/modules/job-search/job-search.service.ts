@@ -204,43 +204,22 @@ export class JobSearchService {
       );
     }
 
-    const { pinHash: _omit, ...safeCustomer } = customer as any;
+    const { pinHash: _omit, photoJobs, designJobs, documentJobs, orders,
+      ...safeCustomer } = customer as any;
+    const strip = (jobs: any[]) => jobs.map((j) => this.sanitizeJob(j));
     return {
       type: 'customer',
-      customer: { ...safeCustomer, maskedPhone: maskPhoneNumber(customer.phone) },
+      customer: { ...safeCustomer,
+        maskedPhone: maskPhoneNumber(customer.phone),
+        photoJobs: strip(photoJobs), designJobs: strip(designJobs),
+        documentJobs: strip(documentJobs),
+        orders: orders.map((o: any) => {
+          const { filePath, fileUrl, userEmail, ...rest } = o;
+          return rest;
+        }) },
     };
   }
 
-  /**
-   * Name-based Fallback Search
-   */
-  private async searchByName(nameQuery: string) {
-    const customers = await this.prisma.customer.findMany({
-      where: {
-        name: { contains: nameQuery, mode: 'insensitive' },
-      },
-      take: 10,
-      include: {
-        photoJobs: { orderBy: { createdAt: 'desc' }, take: 5 },
-        designJobs: { orderBy: { createdAt: 'desc' }, take: 5 },
-        documentJobs: { orderBy: { createdAt: 'desc' }, take: 5 },
-      },
-    });
-
-    if (!customers || customers.length === 0) {
-      throw new NotFoundException(
-        `সার্চ কোয়েরি "${nameQuery}" এর কোনো ফলাফল পাওয়া যায়নি`,
-      );
-    }
-
-    return {
-      type: 'customer_list',
-      results: customers.map((c) => ({
-        ...c,
-        maskedPhone: maskPhoneNumber(c.phone),
-      })),
-    };
-  }
 
   /**
    * Unified Reprint: Handles any token (PH, DS, DC) automatically

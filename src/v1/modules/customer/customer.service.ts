@@ -33,7 +33,10 @@ export class CustomerService {
     // Never overwrite an existing PIN via public upsert (account takeover).
     const existing = await this.prisma.customer.findUnique({ where: { phone: normalized } });
     let pinHash: string | undefined = undefined;
-    if (pin && !existing?.pinHash) {
+    // PIN is set only when the customer is first created. Allowing a
+    // public upsert to set a PIN on an existing (PIN-less) customer
+    // would let anyone lock the real owner out of phone search.
+    if (pin && !existing) {
       pinHash = await hashCustomerPin(pin);
     }
 
@@ -41,9 +44,10 @@ export class CustomerService {
       where: { phone: normalized },
       update: {
         lastVisitAt: new Date(),
-        ...(name ? { name } : {}),
-        ...(email ? { email } : {}),
-        ...(pinHash ? { pinHash } : {}),
+        // Public callers must not overwrite an existing customer's
+        // name/email by phone number alone; fill blanks only.
+        ...(name && !existing?.name ? { name } : {}),
+        ...(email && !existing?.email ? { email } : {}),
       },
       create: {
         phone: normalized,
@@ -278,7 +282,8 @@ export class CustomerService {
     });
 
     if (!customer) throw new NotFoundException('কাস্টমার পাওয়া যায়নি');
-    if (!customer.pinHash) return true; // PIN set na thakle pass
+    if (!customer.pinHash) return false; // no PIN set != verified
+    if (!pin || !/^\d{4}$/.test(String(pin))) return false;
 
     const isValid = await verifyCustomerPin(pin, customer.pinHash);
     if (!isValid) {

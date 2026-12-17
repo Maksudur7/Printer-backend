@@ -84,6 +84,9 @@ export class OrderService {
 
     if (!kiosk) {
       this.logger.error(`Kiosk not found in DB: "${rawKioskId}"`);
+      // Multer already wrote the upload: don't leave orphan files
+      // behind for rejected orders (disk-fill via repeated uploads).
+      if (file.path) fs.promises.unlink(file.path).catch(() => null);
       throw new BadRequestException(
         `Invalid Kiosk ID: "${rawKioskId}". Please ensure the Kiosk is registered.`,
       );
@@ -109,21 +112,27 @@ export class OrderService {
           pageCount = pdfDoc.getPageCount();
         }
       } catch (error) {
-        this.logger.error(
-          `Error parsing PDF: ${error instanceof Error ? error.message : String(error)}`,
+        // Never trust the client-supplied pageCount for a PDF we
+        // cannot parse (price manipulation / unprintable file).
+        if (file.path) fs.promises.unlink(file.path).catch(() => null);
+        throw new BadRequestException(
+          'PDF file could not be read (corrupt or password-protected)',
         );
       }
+    } else if (String(file.mimetype || '').startsWith('image/')) {
+      pageCount = 1; // an image is one page, whatever the client says
     }
+    pageCount = Math.min(10000, Math.max(1, Math.floor(pageCount) || 1));
 
     const isColor =
       typeof data.isColor === 'boolean'
         ? data.isColor
         : String(data.isColor).toLowerCase() === 'true';
 
-    const copyCount =
-      typeof data.copyCount === 'number'
+    const copyCount = Math.min(1000, Math.max(1,
+      Math.floor(typeof data.copyCount === 'number'
         ? data.copyCount
-        : parseInt(String(data.copyCount || '1'), 10) || 1;
+        : parseInt(String(data.copyCount || '1'), 10) || 1)));
 
     const isDuplex =
       typeof data.isDuplex === 'boolean'
@@ -157,9 +166,9 @@ export class OrderService {
 
     const order = await this.prisma.order.create({
       data: {
-        userId: data.userId || null,
-        userEmail: data.userEmail || null,
-        userPhone: data.userPhone || null,
+        userId: data.userId ? String(data.userId).slice(0, 128) : null,
+        userEmail: data.userEmail ? String(data.userEmail).slice(0, 254) : null,
+        userPhone: data.userPhone ? String(data.userPhone).slice(0, 20) : null,
         kioskId: kiosk.deviceId, // Use validated deviceId
         filePath: file.path || null,
         fileName: file.originalname,
@@ -168,9 +177,15 @@ export class OrderService {
         copyCount: copyCount,
         isColor: isColor,
         isDuplex: isDuplex,
-        orientation: data.orientation || 'portrait',
-        paperSize: (data.paperSize || 'A4').toUpperCase(),
-        fitMode: (data.fitMode || 'fit').toLowerCase(),
+        orientation: ['portrait', 'landscape'].includes(
+          String(data.orientation || 'portrait').toLowerCase())
+          ? String(data.orientation || 'portrait').toLowerCase() : 'portrait',
+        paperSize: ['A4', 'A3', 'A5', 'LEGAL', 'LETTER', '4R', '5R', '6R', '8R']
+          .includes(String(data.paperSize || 'A4').toUpperCase())
+          ? String(data.paperSize || 'A4').toUpperCase() : 'A4',
+        fitMode: ['fit', 'fill'].includes(
+          String(data.fitMode || 'fit').toLowerCase())
+          ? String(data.fitMode || 'fit').toLowerCase() : 'fit',
         totalAmount: totalAmount,
         paymentStatus: PaymentStatus.PENDING,
         printStatus: PrintStatus.WAITING_FOR_PAYMENT,
@@ -196,8 +211,8 @@ export class OrderService {
   }
 
   async findAll(page = 1, limit = 50): Promise<Order[]> {
-    const pageNum = Math.max(1, page);
-    const limitNum = Math.min(100, Math.max(1, limit));
+    const pageNum = Math.max(1, Math.floor(Number(page)) || 1);
+    const limitNum = Math.min(100, Math.max(1, Math.floor(Number(limit)) || 50));
     const skip = (pageNum - 1) * limitNum;
     return this.prisma.order.findMany({
       skip,

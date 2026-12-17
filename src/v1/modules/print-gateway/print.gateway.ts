@@ -13,6 +13,7 @@ import { PrismaService } from '../../shared/prisma/prisma.service';
 import { timingSafeEqualStr } from '../../shared/guards/kiosk-auth.guard';
 import { StorageService } from '../../shared/storage/storage.service';
 import { designSheets } from '../design-studio/design-pricing';
+import { normalizeBdPhoneNumber } from '../../common/utils/phone.util';
 
 @Injectable()
 @WebSocketGateway({
@@ -84,11 +85,14 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
 
   /** Render finished after payment: dispatch now (payment-time dispatch
    *  had no file yet). Visiting cards print sheets, not card count. */
-  private async dispatchIfPaid(job: any, relPath: string, serviceType: string) {
+  async dispatchIfPaid(job: any, relPath: string, serviceType: string) {
     if (!job?.orderId) return;
     const order = await this.prisma.order.findUnique({
       where: { id: job.orderId } }).catch(() => null);
     if (!order || order.paymentStatus !== 'COMPLETED') return;
+    // Duplicate render events / re-uploads must not re-print an order
+    // that is already printing or done.
+    if (['PRINTING', 'COMPLETED'].includes(order.printStatus)) return;
     await this.prisma.order.update({ where: { id: order.id },
       data: { filePath: relPath, printStatus: 'QUEUED' } }).catch(() => null);
     const clean = relPath.replace(/^uploads\//, '');
@@ -132,8 +136,8 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
     try {
       // QR Code URL Generate koro (Frontend link)
       // Vercel-e deploy korle oboshoy FRONTEND_URL environment variable set korte hobe
-      const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:3000';
-      const scanUrl = `${frontendUrl.replace(/\/$/, '')}/upload?kiosk=${deviceId}`;
+      const frontendUrl = (process.env.FRONTEND_URL || 'http://localhost:3000').trim();
+      const scanUrl = `${frontendUrl.replace(/\/$/, '')}/upload?deviceId=${encodeURIComponent(deviceId)}`;
       const qrCodeUrl = `https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=${encodeURIComponent(scanUrl)}`;
 
       this.logger.log(`Generated QR for Kiosk ${deviceId}: ${scanUrl}`);
@@ -157,8 +161,18 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
       });
 
       // ২. Printers Sync
-      if (printers && printers.length > 0) {
-        for (const p of printers) {
+      const printerList = (Array.isArray(printers) ? printers : [])
+        .filter((p: any) => p && typeof p.windowsName === 'string' && p.windowsName.trim())
+        .slice(0, 50);
+      if (printerList.length > 0) {
+        // Printers the agent no longer reports are gone: deactivate so
+        // routing never targets a removed printer.
+        await this.prisma.printer.updateMany({
+          where: { kioskId: kiosk.id,
+            windowsName: { notIn: printerList.map((p: any) => p.windowsName) } },
+          data: { isActive: false },
+        }).catch(() => null);
+        for (const p of printerList) {
           await this.prisma.printer.upsert({
             where: {
               kioskId_windowsName: {
@@ -189,7 +203,7 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
         }
       }
 
-      this.logger.log(`Kiosk Sync: ${deviceId} | ${printers.length} Printers`);
+      this.logger.log(`Kiosk Sync: ${deviceId} | ${printerList.length} Printers`);
 
       client.emit('kiosk:registered', {
         success: true,
@@ -214,19 +228,29 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
     const allowed = ['QUEUED', 'PRINTING', 'COMPLETED', 'FAILED'];
     if (!allowed.includes(String(data?.status))) return;
     const order = await this.prisma.order.findUnique({
-      where: { id: data.orderId }, select: { kioskId: true } }).catch(() => null);
+      where: { id: data.orderId }, select: { kioskId: true, paymentStatus: true, printStatus: true } }).catch(() => null);
     if (!order || order.kioskId !== client?.data?.deviceId) {
       this.logger.warn(`print:status rejected for order ${data?.orderId}`);
       return;
     }
+    // An unpaid order can never be reported printing/completed, and a
+    // completed order cannot be rewound by a stray status event.
+    if (order.paymentStatus !== 'COMPLETED' &&
+        ['PRINTING', 'COMPLETED'].includes(String(data.status))) return;
+    if (order.printStatus === 'COMPLETED' && data.status !== 'COMPLETED') return;
     try {
       await this.prisma.order.update({
         where: { id: data.orderId },
         data: { printStatus: data.status as any },
       });
-
-      // ফ্রন্টএন্ডে সকেট মেসেজ পাঠানো
-      this.server.emit(`order:${data.orderId}:status`, { status: data.status });
+      if (data.status === 'COMPLETED') {
+        await (this.prisma as any).printJob?.updateMany({
+          where: { orderId: data.orderId, status: { in: ['QUEUED', 'SENT', 'ACKED'] } },
+          data: { status: 'PRINTED', printedAt: new Date() },
+        }).catch(() => null);
+      }
+      this.server.to(client.data.deviceId)
+        .emit(`order:${data.orderId}:status`, { status: data.status });
     } catch (error) {
       this.logger.error(`Failed to update order status: ${error.message}`);
     }
@@ -252,6 +276,7 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
     // same as design/document handlers.
     const existing = await this.ownedJob('photoJob', data?.jobId, client);
     if (!existing) { this.logger.warn(`photo_job_processed rejected: ${data?.jobId}`); return; }
+    if (['REJECTED', 'COMPLETED'].includes(existing.status)) return;
     // Quality gate: an AI/agent-flagged photo is NOT print-ready and
     // must not be auto-dispatched; an operator has to approve it first.
     const needsReview =
@@ -283,9 +308,9 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
       // photo print dispatch happens at payment time, and a
       // needs-review job must never be auto-dispatched from this event.
       const payload = { status, needsReview, reviewReasons, job };
-      this.server.emit(`photo_job:${data.jobId}:status`, payload);
+      this.server.to(client.data.deviceId).emit(`photo_job:${data.jobId}:status`, payload);
       if (data.token) {
-        this.server.emit(`photo_job:token:${data.token}:status`, payload);
+        this.server.to(client.data.deviceId).emit(`photo_job:token:${data.token}:status`, payload);
       }
     } catch (error) {
       this.logger.error(`Error updating photo_job_processed: ${error.message}`);
@@ -298,7 +323,8 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
     data: { jobId: string; token?: string; error?: string },
     @ConnectedSocket() client: Socket,
   ) {
-    if (!(await this.ownedJob('photoJob', data?.jobId, client))) {
+    const existingFailed = await this.ownedJob('photoJob', data?.jobId, client);
+    if (!existingFailed || ['REJECTED', 'COMPLETED'].includes(existingFailed.status)) {
       this.logger.warn(`photo_job_failed rejected: ${data?.jobId}`);
       return;
     }
@@ -309,9 +335,9 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
         data: { status: 'FAILED' },
       });
 
-      this.server.emit(`photo_job:${data.jobId}:status`, { status: 'FAILED', error: data.error, job });
+      this.server.to(client.data.deviceId).emit(`photo_job:${data.jobId}:status`, { status: 'FAILED', error: data.error, job });
       if (data.token) {
-        this.server.emit(`photo_job:token:${data.token}:status`, { status: 'FAILED', error: data.error, job });
+        this.server.to(client.data.deviceId).emit(`photo_job:token:${data.token}:status`, { status: 'FAILED', error: data.error, job });
       }
     } catch (error) {
       this.logger.error(`Error updating photo_job_failed: ${error.message}`);
@@ -331,7 +357,7 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
     @ConnectedSocket() client: Socket,
   ) {
     const existing = await this.ownedJob('designJob', data?.jobId, client);
-    if (!existing) { this.logger.warn(`design_rendered rejected: ${data?.jobId}`); return; }
+    if (!existing || existing.status === 'COMPLETED') { this.logger.warn(`design_rendered rejected: ${data?.jobId}`); return; }
     try {
       const updateData: any = { status: 'READY' };
       const printPath = this.safeRelPath(data.printFilePath, ['.pdf']);
@@ -346,9 +372,9 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
       if (updateData.printFilePath) {
         await this.dispatchIfPaid(job, updateData.printFilePath, 'DESIGN_STUDIO');
       }
-      this.server.emit(`design_job:${data.jobId}:status`, { status: 'READY', job });
+      this.server.to(client.data.deviceId).emit(`design_job:${data.jobId}:status`, { status: 'READY', job });
       if (data.token) {
-        this.server.emit(`design_job:token:${data.token}:status`, { status: 'READY', job });
+        this.server.to(client.data.deviceId).emit(`design_job:token:${data.token}:status`, { status: 'READY', job });
       }
     } catch (error) {
       this.logger.error(`Error updating design_rendered: ${error.message}`);
@@ -361,7 +387,8 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
     data: { jobId: string; token?: string; error?: string },
     @ConnectedSocket() client: Socket,
   ) {
-    if (!(await this.ownedJob('designJob', data?.jobId, client))) return;
+    const existingFailed = await this.ownedJob('designJob', data?.jobId, client);
+    if (!existingFailed || existingFailed.status === 'COMPLETED') return;
     this.logger.error(`Design render failed: ${data.jobId} - ${data.error}`);
     try {
       const job = await this.prisma.designJob.update({
@@ -369,9 +396,9 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
         data: { status: 'FAILED' },
       });
 
-      this.server.emit(`design_job:${data.jobId}:status`, { status: 'FAILED', error: data.error, job });
+      this.server.to(client.data.deviceId).emit(`design_job:${data.jobId}:status`, { status: 'FAILED', error: data.error, job });
       if (data.token) {
-        this.server.emit(`design_job:token:${data.token}:status`, { status: 'FAILED', error: data.error, job });
+        this.server.to(client.data.deviceId).emit(`design_job:token:${data.token}:status`, { status: 'FAILED', error: data.error, job });
       }
     } catch (error) {
       this.logger.error(`Error updating design_render_failed: ${error.message}`);
@@ -391,7 +418,7 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
     @ConnectedSocket() client: Socket,
   ) {
     const existing = await this.ownedJob('documentJob', data?.jobId, client);
-    if (!existing) { this.logger.warn(`document_rendered rejected: ${data?.jobId}`); return; }
+    if (!existing || existing.status === 'COMPLETED') { this.logger.warn(`document_rendered rejected: ${data?.jobId}`); return; }
     try {
       const updateData: any = { status: 'READY' };
       const outPath = this.safeRelPath(data.outputFilePath, ['.pdf']);
@@ -410,9 +437,9 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
       if (updateData.outputFilePath) {
         await this.dispatchIfPaid(job, updateData.outputFilePath, 'DOCUMENT_SERVICE');
       }
-      this.server.emit(`document_job:${data.jobId}:status`, { status: 'READY', job });
+      this.server.to(client.data.deviceId).emit(`document_job:${data.jobId}:status`, { status: 'READY', job });
       if (data.token) {
-        this.server.emit(`document_job:token:${data.token}:status`, { status: 'READY', job });
+        this.server.to(client.data.deviceId).emit(`document_job:token:${data.token}:status`, { status: 'READY', job });
       }
     } catch (error) {
       this.logger.error(`Error updating document_rendered: ${error.message}`);
@@ -425,7 +452,8 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
     data: { jobId: string; token?: string; error?: string },
     @ConnectedSocket() client: Socket,
   ) {
-    if (!(await this.ownedJob('documentJob', data?.jobId, client))) return;
+    const existingFailed = await this.ownedJob('documentJob', data?.jobId, client);
+    if (!existingFailed || existingFailed.status === 'COMPLETED') return;
     this.logger.error(`Document render failed: ${data.jobId} - ${data.error}`);
     try {
       const job = await this.prisma.documentJob.update({
@@ -433,9 +461,9 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
         data: { status: 'FAILED' },
       });
 
-      this.server.emit(`document_job:${data.jobId}:status`, { status: 'FAILED', error: data.error, job });
+      this.server.to(client.data.deviceId).emit(`document_job:${data.jobId}:status`, { status: 'FAILED', error: data.error, job });
       if (data.token) {
-        this.server.emit(`document_job:token:${data.token}:status`, { status: 'FAILED', error: data.error, job });
+        this.server.to(client.data.deviceId).emit(`document_job:token:${data.token}:status`, { status: 'FAILED', error: data.error, job });
       }
     } catch (error) {
       this.logger.error(`Error updating document_render_failed: ${error.message}`);
@@ -453,57 +481,55 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
       serviceType?: string;
       status?: string;
     },
-    @ConnectedSocket() _client: Socket,
+    @ConnectedSocket() client: Socket,
   ) {
-    this.logger.log(`Print completed notification received: ${JSON.stringify(data)}`);
+    // Only the owning authenticated kiosk may complete its own
+    // jobs/orders (previously any socket could complete anything).
+    const deviceId = client?.data?.deviceId;
+    if (!deviceId || !data) return;
     try {
-      if (data.token) {
-        const prefix = data.token.slice(0, 2).toUpperCase();
-        if (prefix === 'PH') {
-          await this.prisma.photoJob.update({
-            where: { token: data.token },
-            data: { status: 'COMPLETED' },
-          }).catch(() => null);
-        } else if (prefix === 'DS') {
-          await this.prisma.designJob.update({
-            where: { token: data.token },
-            data: { status: 'COMPLETED' },
-          }).catch(() => null);
-        } else if (prefix === 'DC') {
-          await this.prisma.documentJob.update({
-            where: { token: data.token },
-            data: { status: 'COMPLETED' },
-          }).catch(() => null);
-        }
-      }
-
-      if (data.jobId) {
-        if (data.serviceType === 'PHOTO_STUDIO') {
-          await this.prisma.photoJob.update({
-            where: { id: data.jobId },
-            data: { status: 'COMPLETED' },
-          }).catch(() => null);
-        } else if (data.serviceType === 'DESIGN_STUDIO') {
-          await this.prisma.designJob.update({
-            where: { id: data.jobId },
-            data: { status: 'COMPLETED' },
-          }).catch(() => null);
-        } else if (data.serviceType === 'DOCUMENT_SERVICE') {
-          await this.prisma.documentJob.update({
-            where: { id: data.jobId },
-            data: { status: 'COMPLETED' },
-          }).catch(() => null);
-        }
-      }
-
-      if (data.orderId) {
-        await this.prisma.order.update({
-          where: { id: data.orderId },
-          data: { printStatus: 'COMPLETED' },
+      const modelByPrefix: Record<string, string> = {
+        PH: 'photoJob', DS: 'designJob', DC: 'documentJob',
+      };
+      const modelByService: Record<string, string> = {
+        PHOTO_STUDIO: 'photoJob', DESIGN_STUDIO: 'designJob',
+        DOCUMENT_SERVICE: 'documentJob',
+      };
+      const completeJob = async (model: string, where: any) => {
+        const job = await (this.prisma as any)[model]
+          ?.findUnique({ where }).catch(() => null);
+        if (!job || job.kioskId !== deviceId) return;
+        if (model === 'photoJob' && job.status === 'REJECTED') return;
+        await (this.prisma as any)[model].update({
+          where: { id: job.id }, data: { status: 'COMPLETED' },
         }).catch(() => null);
+      };
+      if (data.token) {
+        const model = modelByPrefix[String(data.token).slice(0, 2).toUpperCase()];
+        if (model) await completeJob(model, { token: String(data.token).toUpperCase() });
       }
-
-      this.server.emit('print:job_completed', data);
+      if (data.jobId && data.serviceType && modelByService[data.serviceType]) {
+        await completeJob(modelByService[data.serviceType], { id: data.jobId });
+      }
+      if (data.orderId) {
+        const order = await this.prisma.order.findUnique({
+          where: { id: data.orderId },
+          select: { kioskId: true, paymentStatus: true },
+        }).catch(() => null);
+        if (order && order.kioskId === deviceId &&
+            order.paymentStatus === 'COMPLETED') {
+          await this.prisma.order.update({
+            where: { id: data.orderId },
+            data: { printStatus: 'COMPLETED' },
+          }).catch(() => null);
+          await (this.prisma as any).printJob?.updateMany({
+            where: { orderId: data.orderId,
+              status: { in: ['QUEUED', 'SENT', 'ACKED'] } },
+            data: { status: 'PRINTED', printedAt: new Date() },
+          }).catch(() => null);
+        }
+      }
+      this.server.to(deviceId).emit('print:job_completed', data);
     } catch (error) {
       this.logger.error(`Error handling print_completed: ${error.message}`);
     }
@@ -527,11 +553,23 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
     },
     @ConnectedSocket() client: Socket,
   ) {
-    this.logger.log(`📥 Received sync_job from kiosk: [${data.token}] (${data.type})`);
+    this.logger.log(`📥 Received sync_job from kiosk: [${data?.token}] (${data?.type})`);
     try {
+      const knownType = ['photo', 'design', 'document'].includes(String(data?.type)) ||
+        /^(PH|DS|DC)-/.test(String(data?.token || ''));
+      if (!data?.token || typeof data.token !== 'string' || !knownType) {
+        // Never ACK success for a job we did not store: the agent
+        // would mark it synced and the record would be lost.
+        client.emit('sync_job_ack', { token: data?.token, id: data?.id,
+          success: false, error: 'unknown sync_job type or missing token' });
+        return;
+      }
       let customerId: string | undefined = undefined;
       if (data.customer_phone) {
-        const phone = data.customer_phone.trim();
+        let phone: string;
+        try { phone = normalizeBdPhoneNumber(String(data.customer_phone)); }
+        catch { phone = ''; }
+        if (phone) {
         const customer = await this.prisma.customer.upsert({
           where: { phone },
           update: {
@@ -545,6 +583,7 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
           },
         });
         customerId = customer.id;
+        }
       }
 
       // Upsert based on service type
@@ -554,6 +593,41 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
       if (!kioskDeviceId) {
         client.emit('sync_job_ack', { token: data.token, id: data.id,
           success: false, error: 'unauthenticated kiosk' });
+        return;
+      }
+      // Agent-reported paths must stay inside uploads/ (same rule as
+      // render events); unsafe paths are dropped, not stored.
+      const imgExts = ['.jpg', '.jpeg', '.png', '.webp', '.pdf'];
+      for (const k of Object.keys(filePaths)) {
+        const safe = this.safeRelPath(filePaths[k], imgExts);
+        if (safe) filePaths[k] = safe; else delete filePaths[k];
+      }
+      const clampInt = (v: any, d: number, max: number) =>
+        Math.min(max, Math.max(1, Math.floor(Number(v)) || d));
+      const clampMoney = (v: any, d: number) => {
+        const n = Number(v);
+        return Number.isFinite(n) && n >= 0 ? Math.min(n, 1000000) : d;
+      };
+      jobData.copyCount = clampInt(jobData.copyCount, 1, 10000);
+      jobData.pageCount = clampInt(jobData.pageCount, 1, 500);
+      if (jobData.unitPrice !== undefined) jobData.unitPrice = clampMoney(jobData.unitPrice, 20);
+      if (jobData.totalAmount !== undefined) jobData.totalAmount = clampMoney(jobData.totalAmount, 20);
+      if (!['GLOSSY', 'MATTE', 'PLAIN'].includes(jobData.paperType)) jobData.paperType = 'GLOSSY';
+      const DESIGN_SERVICES = ['VISITING_CARD','ID_CARD_STUDENT','ID_CARD_OFFICE','BANNER','POSTER','LEAFLET','WEDDING_CARD','MILAD_CARD','CASH_MEMO','INVOICE'];
+      if (!DESIGN_SERVICES.includes(jobData.serviceType)) jobData.serviceType = 'VISITING_CARD';
+      const DOC_TYPES = ['CV_RESUME','BIODATA','LEGAL_DEED','AFFIDAVIT','GENERAL_TYPING','GOVT_FORM'];
+      if (!DOC_TYPES.includes(jobData.docType)) jobData.docType = 'CV_RESUME';
+      const createdAt = data.created_at && !isNaN(Date.parse(data.created_at))
+        ? new Date(data.created_at) : new Date();
+      // A token belonging to another kiosk must not be hijacked.
+      const syncModel = (data.type === 'photo' || data.token.startsWith('PH-')) ? 'photoJob'
+        : (data.type === 'design' || data.token.startsWith('DS-')) ? 'designJob' : 'documentJob';
+      const existingSync = await (this.prisma as any)[syncModel]
+        ?.findUnique({ where: { token: data.token }, select: { kioskId: true } })
+        .catch(() => null);
+      if (existingSync && existingSync.kioskId !== kioskDeviceId) {
+        client.emit('sync_job_ack', { token: data.token, id: data.id,
+          success: false, error: 'token belongs to another kiosk' });
         return;
       }
       const isPhotoSync = data.type === 'photo' || data.token?.startsWith('PH-');
@@ -603,7 +677,7 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
             unitPrice: jobData.unitPrice || 20,
             totalAmount: jobData.totalAmount || 20,
             status: syncStatus as any,
-            createdAt: data.created_at ? new Date(data.created_at) : new Date(),
+            createdAt,
           },
         });
       } else if (data.type === 'design' || data.token?.startsWith('DS-')) {
@@ -629,7 +703,7 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
             unitPrice: jobData.unitPrice || 50,
             totalAmount: jobData.totalAmount || 50,
             status: syncStatus as any,
-            createdAt: data.created_at ? new Date(data.created_at) : new Date(),
+            createdAt,
           },
         });
       } else if (data.type === 'document' || data.token?.startsWith('DC-')) {
@@ -650,7 +724,7 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
             copyCount: jobData.copyCount || 1,
             totalAmount: jobData.totalAmount || 10,
             status: syncStatus as any,
-            createdAt: data.created_at ? new Date(data.created_at) : new Date(),
+            createdAt,
           },
         });
       }
@@ -723,6 +797,8 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
     // Retry up to 3 times if the agent never ACKs (in-memory; durable
     // queue/retry across restarts needs a migration — pending poll covers it).
     if (orderData.orderId) {
+      const previous = this.pendingAcks.get(orderData.orderId);
+      if (previous?.timer) clearTimeout(previous.timer);
       const entry = { deviceId, payload, attempts: 1, timer: undefined as NodeJS.Timeout | undefined };
       const schedule = () => {
         entry.timer = setTimeout(() => {

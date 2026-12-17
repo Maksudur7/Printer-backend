@@ -278,6 +278,9 @@ export class DocumentStudioService {
    */
   async reprint(token: string, dto: ReprintDocumentJobDto) {
     const job = await this.findByTokenRaw(token);
+    if (!['READY', 'PRINTING', 'COMPLETED'].includes(job.status)) {
+      throw new BadRequestException(`Job is ${job.status}; it cannot be reprinted`);
+    }
     const kiosk = await this.resolveKiosk(dto.kioskId || job.kioskId);
 
     const relativePrintPath = job.outputFilePath;
@@ -346,10 +349,16 @@ export class DocumentStudioService {
   async uploadOutput(jobId: string, deviceId: string,
                      file: Express.Multer.File, kind = 'output') {
     if (!file?.buffer?.length) throw new BadRequestException('Output file required');
+    if (!['output', 'preview'].includes(kind)) {
+      throw new BadRequestException(`Unknown output kind: ${kind}`);
+    }
     const job: any = await this.prisma.documentJob.findUnique({ where: { id: jobId } });
     if (!job) throw new NotFoundException('Job not found');
     if (deviceId && job.kioskId !== deviceId) {
       throw new ForbiddenException('Job belongs to another kiosk');
+    }
+    if (job.status === 'COMPLETED') {
+      throw new BadRequestException('Job already completed; output upload refused');
     }
     const ext = (path.extname(file.originalname || '') || '').toLowerCase();
     const isPdf = file.buffer.subarray(0, 5).toString() === '%PDF-';
@@ -373,6 +382,11 @@ export class DocumentStudioService {
     if (kind !== 'preview' && job.orderId) {
       await this.prisma.order.update({ where: { id: job.orderId },
         data: { filePath: key } }).catch(() => null);
+      // Paid before render finished (HTTP upload path): dispatch now,
+      // mirroring the socket *_rendered handlers.
+      await this.printGateway.dispatchIfPaid?.(
+        { ...job, orderId: job.orderId }, key, 'DOCUMENT_SERVICE')
+        ?.catch(() => null);
     }
     return { success: true, jobId, kind, path: key };
   }

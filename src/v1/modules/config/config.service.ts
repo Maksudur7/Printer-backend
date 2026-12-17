@@ -33,8 +33,8 @@ export class ConfigService {
     const price = (v: any, label: string) => {
       if (v === undefined) return undefined;
       const n = parseFloat(v);
-      if (!Number.isFinite(n) || n < 0 || n > 100000) {
-        throw new BadRequestException(`${label} must be a number between 0 and 100000`);
+      if (!Number.isFinite(n) || n <= 0 || n > 100000) {
+        throw new BadRequestException(`${label} must be a number greater than 0 and at most 100000`);
       }
       return n;
     };

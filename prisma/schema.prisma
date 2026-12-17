@@ -402,6 +402,7 @@ model DocumentJob {
   // Source & output files
   inputDataPath  String?
   outputFilePath String?           // Generated PDF via WeasyPrint
+  previewImagePath String?         // Agent-uploaded preview (kind=preview)
 
   // Document data (JSON)
   docData        Json

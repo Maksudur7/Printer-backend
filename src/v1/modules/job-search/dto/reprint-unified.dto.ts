@@ -1,4 +1,4 @@
-import { IsNotEmpty, IsOptional, IsString, IsNumber, Min } from 'class-validator';
+import { IsNotEmpty, IsOptional, IsString, IsNumber, Min, Max, IsIn, MaxLength } from 'class-validator';
 import { Type } from 'class-transformer';
 
 export class ReprintUnifiedDto {
@@ -14,10 +14,11 @@ export class ReprintUnifiedDto {
   @Type(() => Number)
   @IsNumber()
   @Min(1)
+  @Max(10000)
   copyCount?: number = 1;
 
   @IsOptional()
-  @IsString()
+  @IsIn(['GLOSSY', 'MATTE', 'PLAIN'])
   paperType?: string;
 
   @IsOptional()

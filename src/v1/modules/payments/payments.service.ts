@@ -9,8 +9,8 @@ import { gatewayConfig, notConfigured, amountCoversOrder, sslcommerzInitPayload,
 @Injectable()
 export class PaymentsService {
   private stripe: any;
-  private readonly appUrl = process.env.APP_URL || 'http://localhost:5000';
-  private readonly frontendUrl = process.env.FRONTEND_URL || 'http://localhost:3000';
+  private readonly appUrl = (process.env.APP_URL || 'http://localhost:5000').trim().replace(/\/$/, '');
+  private readonly frontendUrl = (process.env.FRONTEND_URL || 'http://localhost:3000').trim().replace(/\/$/, '');
 
   constructor(
     private readonly prisma: PrismaService,
@@ -88,11 +88,17 @@ export class PaymentsService {
     let printCopies = order.copyCount;
     let printPaper = order.paperSize || 'A4';
     if (order.serviceType === 'DESIGN_STUDIO' || order.serviceType === 'REPRINT') {
-      const job = await this.prisma.designJob.findFirst({
-        where: order.serviceType === 'DESIGN_STUDIO'
-          ? { orderId: order.id }
-          : { printFilePath: order.filePath || undefined },
-      }).catch(() => null);
+      // Never query with an undefined printFilePath: Prisma would drop
+      // the filter and return an arbitrary design job.
+      const job = order.serviceType === 'DESIGN_STUDIO'
+        ? await this.prisma.designJob.findFirst({
+            where: { orderId: order.id },
+          }).catch(() => null)
+        : order.filePath
+          ? await this.prisma.designJob.findFirst({
+              where: { printFilePath: order.filePath },
+            }).catch(() => null)
+          : null;
       if (job) {
         printCopies = designSheets(job.serviceType, order.copyCount);
         printPaper = job.paperSize || printPaper;
@@ -248,10 +254,31 @@ export class PaymentsService {
       if (!['VALID', 'VALIDATED'].includes(String(v.status || '').toUpperCase())) {
         throw new BadRequestException('SSLCommerz validation failed');
       }
-      orderId = orderId || v.value_a; transactionId = transactionId || v.tran_id;
+      // The validated transaction must be for THIS order/transaction:
+      // a val_id replayed from another (cheaper) order must not pay
+      // this one.
+      if (orderId && v.value_a && String(v.value_a) !== String(orderId)) {
+        throw new BadRequestException('SSLCommerz order reference mismatch');
+      }
+      if (transactionId && v.tran_id && String(v.tran_id) !== String(transactionId)) {
+        throw new BadRequestException('SSLCommerz transaction mismatch');
+      }
+      if (v.currency && String(v.currency).toUpperCase() !== 'BDT') {
+        throw new BadRequestException('SSLCommerz currency mismatch');
+      }
+      orderId = v.value_a || orderId; transactionId = v.tran_id || transactionId;
       amount = parseFloat(v.amount);
     }
-    if (method === 'BKASH' && parsed.valId) {
+    // Nagad has no verified completion path yet (init refuses too):
+    // never trust a caller-supplied callback amount/orderId.
+    if (method === 'NAGAD') {
+      throw new BadRequestException(
+        'NAGAD completion is not verified yet; order remains unpaid');
+    }
+    if (method === 'BKASH') {
+      if (!parsed.valId) {
+        throw new BadRequestException('Missing bKash paymentID');
+      }
       const cfg = gatewayConfig(method);
       if (!cfg.configured) return notConfigured(method);
       const tokenRes = await fetch(`${cfg.baseUrl}/tokenized/checkout/token/grant`, {
@@ -269,8 +296,15 @@ export class PaymentsService {
       if (String(v.transactionStatus || '').toLowerCase() !== 'completed') {
         throw new BadRequestException(`bKash execute failed: ${v.statusMessage || v.transactionStatus || res.status}`);
       }
+      if (orderId && v.merchantInvoiceNumber &&
+          String(v.merchantInvoiceNumber) !== String(orderId)) {
+        throw new BadRequestException('bKash order reference mismatch');
+      }
+      if (v.currency && String(v.currency).toUpperCase() !== 'BDT') {
+        throw new BadRequestException('bKash currency mismatch');
+      }
       amount = parseFloat(v.amount); transactionId = v.trxID || transactionId;
-      orderId = orderId || v.merchantInvoiceNumber;
+      orderId = v.merchantInvoiceNumber || orderId;
     }
     if (!orderId) throw new BadRequestException('Missing order reference');
     const order = await this.prisma.order.findUnique({ where: { id: orderId } });
@@ -282,14 +316,32 @@ export class PaymentsService {
       throw new BadRequestException(`Amount mismatch: paid ${amount}, order total ${order.totalAmount}`);
     }
     // Unique transactionId makes concurrent duplicate webhooks safe.
+    const txnId = transactionId || `${method}-${Date.now()}`;
     try {
-      await this.prisma.payment.create({ data: { orderId, amount, method, transactionId: transactionId || `${method}-${Date.now()}` } });
-    } catch {
+      await this.prisma.payment.create({ data: { orderId, amount, method, transactionId: txnId } });
+    } catch (err) {
+      // Only a genuine duplicate of THIS transaction on THIS order is
+      // idempotent. A transactionId already used for another order
+      // (replay) or any other DB error must not mark this order paid.
+      const existing = await this.prisma.payment.findUnique({
+        where: { transactionId: txnId },
+      }).catch(() => null);
+      if (!existing || existing.orderId !== orderId) throw err;
       const fresh = await this.prisma.order.findUnique({ where: { id: orderId } });
       if (fresh?.paymentStatus === 'COMPLETED') return { message: 'Already processed', orderId, duplicate: true };
+      // Payment row exists (created at init) but order not yet marked:
+      // fall through and complete it exactly once below.
     }
-    const updated = await this.prisma.order.update({ where: { id: orderId },
-      data: { paymentStatus: 'COMPLETED', printStatus: 'QUEUED', paidAmount: amount } });
+    // Atomic claim: concurrent duplicate IPN/webhook deliveries race
+    // here; exactly one transitions the order and dispatches.
+    const claimed = await this.prisma.order.updateMany({
+      where: { id: orderId, paymentStatus: { not: 'COMPLETED' } },
+      data: { paymentStatus: 'COMPLETED', printStatus: 'QUEUED', paidAmount: amount },
+    });
+    if (claimed.count === 0) {
+      return { message: 'Already processed (duplicate webhook ignored)', orderId, duplicate: true };
+    }
+    const updated = await this.prisma.order.findUnique({ where: { id: orderId } });
     const dispatched = await this.dispatchPrint(updated);
     return { message: 'Payment successful', orderId, dispatched };
   }
@@ -314,17 +366,22 @@ export class PaymentsService {
       }
 
       if (session.payment_status === 'paid') {
+        const paidAmount = (session.amount_total || 0) / 100;
+        if (String(session.currency || '').toLowerCase() !== 'bdt' ||
+            !amountCoversOrder(paidAmount, existingOrder.totalAmount || 0)) {
+          throw new BadRequestException('Stripe amount/currency mismatch');
+        }
         // ২. অর্ডার এবং পেমেন্ট স্ট্যাটাস আপডেট করা
-        const updatedOrder = await this.prisma.$transaction(async (prisma) => {
-          return await prisma.order.update({
-            where: { id: orderId },
-            data: {
-              paymentStatus: 'COMPLETED',
-              printStatus: 'QUEUED',
-              paidAmount: (session.amount_total || 0) / 100, // cents to BDT
-            },
-          });
+        const claimed = await this.prisma.order.updateMany({
+          where: { id: orderId, paymentStatus: { not: 'COMPLETED' } },
+          data: {
+            paymentStatus: 'COMPLETED',
+            printStatus: 'QUEUED',
+            paidAmount: (session.amount_total || 0) / 100, // cents to BDT
+          },
         });
+        if (claimed.count === 0) return { message: 'Already processed', orderId };
+        const updatedOrder = await this.prisma.order.findUnique({ where: { id: orderId } });
 
         const jobSent = await this.dispatchPrint(updatedOrder);
         if (!jobSent) console.warn(`Kiosk ${updatedOrder.kioskId} OFFLINE. Order ${orderId} queued.`);
@@ -364,22 +421,32 @@ export class PaymentsService {
     if (order.paymentStatus === 'COMPLETED') {
       return { message: 'Order already paid', orderId, success: true };
     }
-    await this.prisma.payment.create({
-      data: {
-        orderId: order.id,
-        amount: order.totalAmount || 0,
-        method: 'CASH',
-        transactionId: `CASH-CONFIRMED-${Date.now()}-${order.id.slice(0, 8)}`,
-      },
+    // Atomic claim + payment row in one transaction: a double-tap /
+    // retry can never create two cash payments or double-dispatch.
+    const claimed = await this.prisma.$transaction(async (tx: any) => {
+      const res = await tx.order.updateMany({
+        where: { id: orderId, paymentStatus: { not: 'COMPLETED' } },
+        data: {
+          paymentStatus: 'COMPLETED',
+          printStatus: 'QUEUED',
+          paidAmount: order.totalAmount || 0,
+        },
+      });
+      if (res.count === 0) return 0;
+      await tx.payment.create({
+        data: {
+          orderId: order.id,
+          amount: order.totalAmount || 0,
+          method: 'CASH',
+          transactionId: `CASH-CONFIRMED-${Date.now()}-${order.id.slice(0, 8)}`,
+        },
+      });
+      return res.count;
     });
-    const updatedOrder = await this.prisma.order.update({
-      where: { id: orderId },
-      data: {
-        paymentStatus: 'COMPLETED',
-        printStatus: 'QUEUED',
-        paidAmount: order.totalAmount || 0,
-      },
-    });
+    if (claimed === 0) {
+      return { message: 'Order already paid', orderId, success: true };
+    }
+    const updatedOrder = await this.prisma.order.findUnique({ where: { id: orderId } });
     const dispatched = await this.dispatchPrint(updatedOrder);
     return {
       message: dispatched
@@ -408,22 +475,29 @@ export class PaymentsService {
       const orderId = session.metadata?.orderId;
       if (!orderId) return { received: true };
 
+      // checkout.session.completed can fire for unpaid async methods.
+      if (session.payment_status !== 'paid') return { received: true };
       // Idempotency check
       const order = await this.prisma.order.findUnique({ where: { id: orderId } });
       if (!order || order.paymentStatus === 'COMPLETED') return { received: true };
+      const paidAmount = (session.amount_total || 0) / 100;
+      if (String(session.currency || '').toLowerCase() !== 'bdt' ||
+          !amountCoversOrder(paidAmount, order.totalAmount || 0)) {
+        throw new BadRequestException('Stripe amount/currency mismatch');
+      }
 
-      await this.prisma.$transaction(async (prisma) => {
-        await prisma.order.update({
-          where: { id: orderId },
-          data: {
-            paymentStatus: 'COMPLETED',
-            printStatus: 'QUEUED',
-            paidAmount: (session.amount_total || 0) / 100,
-          },
-        });
+      const claimed = await this.prisma.order.updateMany({
+        where: { id: orderId, paymentStatus: { not: 'COMPLETED' } },
+        data: {
+          paymentStatus: 'COMPLETED',
+          printStatus: 'QUEUED',
+          paidAmount: (session.amount_total || 0) / 100,
+        },
       });
+      if (claimed.count === 0) return { received: true };
 
-      await this.dispatchPrint(order);
+      const updated = await this.prisma.order.findUnique({ where: { id: orderId } });
+      await this.dispatchPrint(updated || order);
     }
 
     return { received: true };
@@ -431,8 +505,8 @@ export class PaymentsService {
 
   // To fetch all payments (admin use)
   async findAll(page = 1, limit = 50) {
-    const pageNum = Math.max(1, page);
-    const limitNum = Math.min(100, Math.max(1, limit));
+    const pageNum = Math.max(1, Math.floor(Number(page)) || 1);
+    const limitNum = Math.min(100, Math.max(1, Math.floor(Number(limit)) || 50));
     const skip = (pageNum - 1) * limitNum;
     return this.prisma.payment.findMany({
       skip,
