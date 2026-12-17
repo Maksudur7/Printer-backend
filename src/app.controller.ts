@@ -17,19 +17,24 @@ export class AppController {
   }
 
   @Get('health')
-  async healthCheck() {
+  async healthCheck(@Res({ passthrough: true }) res: Response) {
     try {
       await this.prismaService.$queryRawUnsafe('SELECT 1');
       return { status: 'ok', timestamp: new Date().toISOString(), database: 'connected' };
     } catch (error) {
+      // Same body, but a real 503 so load balancers/monitors react.
+      res.status(503);
       return { status: 'error', timestamp: new Date().toISOString(), database: 'disconnected' };
     }
   }
 
   @Get('v1/qr')
   async getQrCode(@Query('text') text: string, @Res() res: Response) {
-    if (!text) {
+    if (!text || typeof text !== 'string') {
       throw new BadRequestException('text query parameter is required');
+    }
+    if (text.length > 2048) {
+      throw new BadRequestException('text query parameter is too long (max 2048)');
     }
     try {
       const buffer = await QRCode.toBuffer(text, {

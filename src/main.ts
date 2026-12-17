@@ -35,7 +35,10 @@ async function bootstrap() {
 
   // CORS Enable with secured origin control including preview deployments
   const allowedOrigins = [
-    process.env.FRONTEND_URL || ' http://localhost:3000',
+    ...(process.env.FRONTEND_URL || 'http://localhost:3000')
+      .split(',').map((o) => o.trim().replace(/\/$/, '')).filter(Boolean),
+    ...(process.env.ALLOWED_ORIGINS || '')
+      .split(',').map((o) => o.trim().replace(/\/$/, '')).filter(Boolean),
     'http://localhost:3000',
     'http://127.0.0.1:3000',
   ];

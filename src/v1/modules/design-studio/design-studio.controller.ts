@@ -12,6 +12,7 @@ import {
   Req,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
+import { Throttle } from '@nestjs/throttler';
 import { KioskAuthGuard } from '../../shared/guards/kiosk-auth.guard';
 import { DesignStudioService } from './design-studio.service';
 import { CreateDesignJobDto } from './dto/create-design-job.dto';
@@ -21,6 +22,7 @@ import { ReprintDesignJobDto } from './dto/reprint-design-job.dto';
 export class DesignStudioController {
   constructor(private readonly designStudioService: DesignStudioService) {}
 
+  @Throttle({ default: { limit: 20, ttl: 60000 } })
   @Post('jobs')
   @HttpCode(HttpStatus.CREATED)
   async createJob(@Body() dto: CreateDesignJobDto) {
@@ -39,6 +41,7 @@ export class DesignStudioController {
     return this.designStudioService.uploadOutput(jobId, req.kiosk?.deviceId, file, kind);
   }
 
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
   @Post('render/:jobId')
   @HttpCode(HttpStatus.OK)
   async renderJob(@Param('jobId') jobId: string) {

@@ -14,16 +14,18 @@ import {
 import type { Response } from 'express';
 import { BackupService } from './backup.service';
 import { JwtAuthGuard } from '../../shared/guards/jwt-auth.guard';
+import { RolesGuard, Roles } from '../../shared/guards/roles.guard';
 import * as fs from 'fs';
 
 @Controller('v1/admin/backup')
+@UseGuards(JwtAuthGuard, RolesGuard)
+@Roles('ADMIN', 'SUPER_ADMIN')
 export class BackupController {
   constructor(private readonly backupService: BackupService) {}
 
   /**
    * Get backup stats & list of existing backup files
    */
-  @UseGuards(JwtAuthGuard)
   @Get('stats')
   async getStats() {
     return this.backupService.getBackupStats();
@@ -32,7 +34,6 @@ export class BackupController {
   /**
    * Manually trigger an immediate database backup
    */
-  @UseGuards(JwtAuthGuard)
   @Post('run')
   @HttpCode(HttpStatus.OK)
   async triggerBackup() {
@@ -49,7 +50,6 @@ export class BackupController {
   /**
    * Manually trigger file retention cleanup
    */
-  @UseGuards(JwtAuthGuard)
   @Post('cleanup')
   @HttpCode(HttpStatus.OK)
   async triggerCleanup() {
@@ -64,7 +64,6 @@ export class BackupController {
   /**
    * Restore database from a specified backup archive
    */
-  @UseGuards(JwtAuthGuard)
   @Post('restore')
   @HttpCode(HttpStatus.OK)
   async restoreBackup(@Body('filename') filename: string) {
@@ -77,7 +76,6 @@ export class BackupController {
   /**
    * Download a backup file directly
    */
-  @UseGuards(JwtAuthGuard)
   @Get('download/:filename')
   async downloadBackup(
     @Param('filename') filename: string,
@@ -90,7 +88,6 @@ export class BackupController {
   /**
    * Delete an unwanted backup archive
    */
-  @UseGuards(JwtAuthGuard)
   @Delete(':filename')
   async deleteBackup(@Param('filename') filename: string) {
     const fullPath = this.backupService.getBackupFilePath(filename);

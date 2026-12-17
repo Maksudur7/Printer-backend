@@ -25,6 +25,8 @@ export class AuthService {
 
   // ১. রেজিস্ট্রেশন (Admin হিসেবে)
   async register(dto: RegisterDto) {
+    dto = { ...dto, email: dto.email.trim().toLowerCase(),
+      name: dto.name?.trim().slice(0, 200) };
     const existingUser = await this.prisma.user.findUnique({
       where: { email: dto.email },
     });
@@ -60,7 +62,7 @@ export class AuthService {
   // ২. লগইন (Token সহ রিটার্ন করবে)
   async login(dto: LoginDto) {
     const user = await this.prisma.user.findUnique({
-      where: { email: dto.email },
+      where: { email: dto.email.trim().toLowerCase() },
     });
 
     if (!user) {
@@ -89,42 +91,8 @@ export class AuthService {
     };
   }
 
-  // ৩. পেন্ডিং অ্যাডমিনদের লিস্ট (Super Admin এর জন্য)
-  async getPendingAdmins() {
-    return this.prisma.user.findMany({
-      where: { role: 'ADMIN', isApproved: false },
-      select: { id: true, email: true, name: true, createdAt: true },
-      orderBy: { createdAt: 'desc' },
-    });
-  }
 
-  // ৪. অ্যাডমিন অ্যাপ্রুভ/রিজেক্ট করা
-  async approveAdmin(userId: string) {
-    const user = await this.prisma.user.findUnique({ where: { id: userId } });
 
-    if (!user) {
-      throw new NotFoundException('User not found.');
-    }
-
-    const updatedUser = await this.prisma.user.update({
-      where: { id: userId },
-      data: { isApproved: true },
-    });
-
-    return {
-      message: `${updatedUser.email} has been approved successfully.`,
-      user: { id: updatedUser.id, email: updatedUser.email, isApproved: true },
-    };
-  }
-
-  // ৪.২ অ্যাডমিন লিস্ট (সব)
-  async getAllAdmins() {
-    return this.prisma.user.findMany({
-      where: { role: 'ADMIN' },
-      select: { id: true, email: true, name: true, isApproved: true, createdAt: true },
-      orderBy: { createdAt: 'desc' },
-    });
-  }
 
   // ৪.৩ ইউজার ডিলিট করা
   async deleteUser(userId: string) {
@@ -137,12 +105,22 @@ export class AuthService {
 
   // ৫. ইউজার আপডেট করা (Admin/User profile update) — whitelist safe fields only
   async updateUser(userId: string, data: { name?: string; isApproved?: boolean }) {
+    if (data.name !== undefined && typeof data.name !== 'string') {
+      throw new BadRequestException('name must be a string');
+    }
+    if (data.isApproved !== undefined && typeof data.isApproved !== 'boolean') {
+      throw new BadRequestException('isApproved must be a boolean');
+    }
+    const safe = {
+      ...(data.name !== undefined ? { name: data.name.slice(0, 200) } : {}),
+      ...(data.isApproved !== undefined ? { isApproved: data.isApproved } : {}),
+    };
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
     if (!user) throw new NotFoundException('User not found.');
 
     const updatedUser = await this.prisma.user.update({
       where: { id: userId },
-      data,
+      data: safe,
     });
 
     return {

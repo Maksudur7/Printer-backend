@@ -63,7 +63,11 @@ export class StorageService {
   }
 
   localPath(relativeKey: string): string {
-    return path.resolve(this.uploadsDir, this.cleanKey(relativeKey));
+    const full = path.resolve(this.uploadsDir, this.cleanKey(relativeKey));
+    if (full !== this.uploadsDir && !full.startsWith(this.uploadsDir + path.sep)) {
+      throw new Error('Invalid storage key');
+    }
+    return full;
   }
 
   getSignedUrl(relativeKey: string, ttlSeconds = 3600): string {
@@ -71,7 +75,7 @@ export class StorageService {
     if (this.s3Configured()) return this.presign('GET', key, ttlSeconds);
     const exp = Math.floor(Date.now() / 1000) + ttlSeconds;
     const sig = this.localSig(key, exp);
-    const base = (process.env.BACKEND_URL || process.env.APP_URL || 'http://localhost:5000').replace(/\/$/, '');
+    const base = (process.env.BACKEND_URL || process.env.APP_URL || 'http://localhost:5000').trim().replace(/\/$/, '');
     return `${base}/v1/files/download?key=${encodeURIComponent(key)}&exp=${exp}&sig=${sig}`;
   }
 
@@ -86,7 +90,10 @@ export class StorageService {
 
   verifyLocalSig(key: string, exp: number, sig: string): boolean {
     if (!Number.isFinite(exp) || exp < Math.floor(Date.now() / 1000)) return false;
-    const expected = this.localSig(this.cleanKey(key), exp);
+    let clean: string;
+    try { clean = this.cleanKey(key); } catch { return false; }
+    if (!clean) return false;
+    const expected = this.localSig(clean, exp);
     const a = Buffer.from(expected); const b = Buffer.from(String(sig || ''));
     return a.length === b.length && crypto.timingSafeEqual(a, b);
   }

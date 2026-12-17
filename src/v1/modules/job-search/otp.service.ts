@@ -23,6 +23,13 @@ export class OtpService {
 
   async requestOtp(phone: string) {
     const now = Date.now();
+    // Bound the in-memory store: drop expired entries, cap size.
+    for (const [k, v] of this.store) {
+      if (v.exp < now) this.store.delete(k);
+    }
+    if (this.store.size > 10000) {
+      throw new BadRequestException('OTP service busy; try again later');
+    }
     const prev = this.store.get(phone);
     if (prev && now - prev.lastReq < 60_000) {
       throw new BadRequestException('OTP already sent; wait 60 seconds');
@@ -31,10 +38,20 @@ export class OtpService {
     this.store.set(phone, { hash: this.hash(phone, code), exp: now + 5 * 60_000, attempts: 0, lastReq: now });
     const webhook = process.env.SMS_WEBHOOK_URL;
     if (webhook) {
-      const res = await fetch(webhook, { method: 'POST', headers: { 'Content-Type': 'application/json',
-        ...(process.env.SMS_WEBHOOK_TOKEN ? { Authorization: `Bearer ${process.env.SMS_WEBHOOK_TOKEN}` } : {}) },
-        body: JSON.stringify({ phone, message: `SmartPrint OTP: ${code} (5 min)` }) });
-      if (!res.ok) throw new BadRequestException('SMS sending failed');
+      let res: Response;
+      try {
+        res = await fetch(webhook, { method: 'POST', headers: { 'Content-Type': 'application/json',
+          ...(process.env.SMS_WEBHOOK_TOKEN ? { Authorization: `Bearer ${process.env.SMS_WEBHOOK_TOKEN}` } : {}) },
+          body: JSON.stringify({ phone, message: `SmartPrint OTP: ${code} (5 min)` }),
+          signal: AbortSignal.timeout(10000) });
+      } catch {
+        this.store.delete(phone);
+        throw new BadRequestException('SMS sending failed');
+      }
+      if (!res.ok) {
+        this.store.delete(phone);
+        throw new BadRequestException('SMS sending failed');
+      }
       return { success: true, message: 'OTP sent via SMS' };
     }
     if (process.env.OTP_DEV_MODE === 'true' && process.env.NODE_ENV !== 'production') {

@@ -1,4 +1,4 @@
-import { IsNotEmpty, IsOptional, IsString, IsNumber, IsEnum, Min } from 'class-validator';
+import { IsNotEmpty, IsOptional, IsString, IsNumber, IsEnum, Min, Max } from 'class-validator';
 import { Type } from 'class-transformer';
 import { PaperType } from '@prisma/client';
 
@@ -11,6 +11,7 @@ export class ReprintPhotoJobDto {
   @Type(() => Number)
   @IsNumber()
   @Min(1)
+  @Max(100)
   copyCount?: number = 1;
 
   @IsOptional()

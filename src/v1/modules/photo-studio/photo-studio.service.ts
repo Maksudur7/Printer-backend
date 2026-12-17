@@ -106,7 +106,9 @@ export class PhotoStudioService {
     fs.mkdirSync(thumbDir, { recursive: true });
 
     // Target file path
-    const fileExt = path.extname(file.originalname) || '.jpg';
+    const rawExt = path.extname(file.originalname || '').toLowerCase();
+    const fileExt = ['.jpg', '.jpeg', '.png', '.webp', '.bmp'].includes(rawExt)
+      ? rawExt : '.jpg';
     const baseFilename = `${token}_orig${fileExt}`;
     const finalOriginalFullPath = path.join(targetDir, baseFilename);
 
@@ -247,7 +249,27 @@ export class PhotoStudioService {
   /**
    * ২. টোকেন দিয়ে জব খোঁজা
    */
+  /** Public lookup: no customer phone, no storage paths. */
   async findByToken(token: string) {
+    return this.sanitizePublic(await this.findByTokenRaw(token));
+  }
+
+  private sanitizePublic(job: any) {
+    if (!job) return job;
+    const { customer, order, ...rest } = job;
+    for (const k of Object.keys(rest)) if (/Path$/.test(k)) delete rest[k];
+    return { ...rest,
+      customer: customer ? { id: customer.id, name: customer.name ?? null } : null,
+      order: order ? { id: order.id, orderNumber: order.orderNumber,
+        paymentStatus: order.paymentStatus, printStatus: order.printStatus,
+        totalAmount: order.totalAmount } : null };
+  }
+
+  async findByIdPublic(jobId: string) {
+    return this.sanitizePublic(await this.findById(jobId));
+  }
+
+  private async findByTokenRaw(token: string) {
     const job = await this.prisma.photoJob.findUnique({
       where: { token: token.trim().toUpperCase() },
       include: {
@@ -306,6 +328,9 @@ export class PhotoStudioService {
     if (deviceId && job.kioskId !== deviceId) {
       throw new ForbiddenException('Job belongs to another kiosk');
     }
+    if (['REJECTED', 'COMPLETED'].includes(job.status)) {
+      throw new ConflictException(`Photo job is ${job.status}; output upload refused`);
+    }
     const ext = (path.extname(file.originalname || '') || '.jpg').toLowerCase();
     if (!['.jpg', '.jpeg', '.png', '.webp', '.pdf'].includes(ext)) {
       throw new BadRequestException('Only jpg/png/webp/pdf output accepted');
@@ -338,9 +363,20 @@ export class PhotoStudioService {
       where: { id: jobId },
       data,
     });
-    if (job.orderId && kind !== 'thumbnail') {
+    // The sheet is the printable file: a later processed upload must
+    // not replace it as the order's print file.
+    const printKey = kind === 'sheet' ? key
+      : kind === 'processed' && !job.sheetImagePath ? key : null;
+    if (job.orderId && printKey) {
       await this.prisma.order.update({ where: { id: job.orderId },
-        data: { filePath: key } }).catch(() => null);
+        data: { filePath: printKey } }).catch(() => null);
+    }
+    // Paid before processing finished: dispatch now that a printable
+    // file exists (unless flagged for operator review).
+    if (printKey && !needsReview && updated.status === 'READY') {
+      await this.printGateway.dispatchIfPaid?.(
+        { ...job, orderId: job.orderId }, printKey, 'PHOTO_STUDIO')
+        ?.catch(() => null);
     }
     return { success: true, jobId, kind, path: key, status: updated.status,
       needsReview: updated.status === 'NEEDS_REVIEW',
@@ -638,7 +674,11 @@ export class PhotoStudioService {
    * ৫. রিপ্রিন্ট — পুরনো টোকেন দিয়ে আবার প্রিন্ট
    */
   async reprint(token: string, dto: ReprintPhotoJobDto) {
-    const job = await this.findByToken(token);
+    const job = await this.findByTokenRaw(token);
+    if (['NEEDS_REVIEW', 'REJECTED', 'PROCESSING', 'FAILED'].includes(job.status)) {
+      throw new ConflictException(
+        `Photo job is ${job.status}; it cannot be reprinted`);
+    }
     const kiosk = await this.resolveKiosk(dto.kioskId || job.kioskId);
 
     // Identify printable file path (sheet image > processed image > original)
@@ -669,19 +709,8 @@ export class PhotoStudioService {
       data: {
         reprintCount: { increment: 1 },
         lastReprintAt: new Date(),
-        status: 'PRINTING',
-      },
-    });
-
-    // Create Audit Reprint Log
-    const reprintLog = await this.prisma.reprintLog.create({
-      data: {
-        token: job.token,
-        serviceType: 'PHOTO_STUDIO',
-        jobId: job.id,
-        kioskId: kiosk.deviceId,
-        copyCount,
-        amountPaid: reprintAmount,
+        // Status stays as-is until the reprint order is paid/printed;
+        // amountPaid is 0 until payment (was recorded as paid upfront).
       },
     });
 
@@ -696,12 +725,24 @@ export class PhotoStudioService {
         fileName: `Reprint-${job.token}`,
         copyCount,
         isColor: true,
-        paperSize: '4R',
+        paperSize: (job as any).order?.paperSize || '4R',
         totalAmount: reprintAmount,
         paymentStatus: 'PENDING',
         printStatus: 'WAITING_FOR_PAYMENT',
       },
     });
+
+    await this.prisma.reprintLog.create({
+      data: {
+        token: job.token,
+        serviceType: 'PHOTO_STUDIO',
+        jobId: job.id,
+        kioskId: kiosk.deviceId,
+        copyCount,
+        amountPaid: 0,
+        orderId: reprintOrder.id,
+      },
+    }).catch(() => null);
 
     return {
       success: true,
@@ -739,7 +780,7 @@ export class PhotoStudioService {
     if (dto.saturation !== undefined) updatePayload.saturation = Number(dto.saturation);
     if (dto.sharpness !== undefined) updatePayload.sharpness = Number(dto.sharpness);
     if (dto.smoothing !== undefined) updatePayload.smoothing = Number(dto.smoothing);
-    if (dto.copyCount !== undefined) updatePayload.copyCount = Number(dto.copyCount);
+    if (dto.copyCount !== undefined) updatePayload.copyCount = clampCopies(dto.copyCount);
     if (dto.paperType !== undefined) updatePayload.paperType = dto.paperType;
     if (dto.printerName !== undefined) updatePayload.printerName = dto.printerName;
 
@@ -747,10 +788,28 @@ export class PhotoStudioService {
       updatePayload.status = 'PROCESSING';
     }
 
+    // Copy-count changes must reprice job+order (pay-for-1-print-100
+    // hole); a paid order's quantity is locked.
+    if (updatePayload.copyCount !== undefined &&
+        updatePayload.copyCount !== job.copyCount) {
+      if (job.order?.paymentStatus === 'COMPLETED') {
+        throw new ConflictException(
+          'Order already paid; copy count cannot be changed');
+      }
+      updatePayload.totalAmount =
+        Math.round(job.unitPrice * updatePayload.copyCount * 100) / 100;
+    }
     const updated = await this.prisma.photoJob.update({
       where: { id: jobId },
       data: updatePayload,
     });
+    if (updatePayload.totalAmount !== undefined && job.orderId) {
+      await this.prisma.order.update({
+        where: { id: job.orderId },
+        data: { copyCount: updatePayload.copyCount,
+          totalAmount: updatePayload.totalAmount },
+      }).catch(() => null);
+    }
 
     if (dto.triggerProcess !== false) {
       const kiosk = await this.resolveKiosk(updated.kioskId);
@@ -1015,7 +1074,17 @@ export class PhotoStudioService {
     if (layoutJson) {
       try {
         layout = JSON.parse(layoutJson);
-      } catch {
+        const dims = [layout.paperWidthPx, layout.paperHeightPx,
+          layout.photoWidthPx, layout.photoHeightPx];
+        if (dims.some((d) => !Number.isFinite(d) || d < 50 || d > 6000) ||
+            !Array.isArray(layout.slots) || layout.slots.length > 100 ||
+            layout.slots.some((sl: any) =>
+              ![sl?.x, sl?.y, sl?.width, sl?.height]
+                .every((n) => Number.isFinite(n) && n >= 0 && n <= 6000))) {
+          throw new BadRequestException('Invalid sheet layout');
+        }
+      } catch (err) {
+        if (err instanceof BadRequestException) throw err;
         layout = computeSheetLayout({
           paperWidthPx: 1200,
           paperHeightPx: 1800,

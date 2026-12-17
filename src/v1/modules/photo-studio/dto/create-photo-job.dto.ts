@@ -6,6 +6,7 @@ import {
   IsEnum,
   IsBoolean,
   IsIn,
+  Matches,
   Min,
   Max,
 } from 'class-validator';
@@ -32,7 +33,7 @@ export class CreatePhotoJobDto {
   name?: string;
 
   @IsOptional()
-  @IsString()
+  @Matches(/^#[0-9A-Fa-f]{6}$/, { message: 'bgColor must be a #RRGGBB hex color' })
   bgColor?: string = '#FFFFFF';
 
   @IsOptional()
@@ -44,7 +45,7 @@ export class CreatePhotoJobDto {
   govtPreset?: string;
 
   @IsOptional()
-  @IsString()
+  @IsIn(['none', 'male_blazer', 'female_blazer', 'blazer', 'sharee', 'panjabi'])
   suitType?: string;
 
   @IsOptional()
