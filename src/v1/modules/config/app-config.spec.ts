@@ -81,7 +81,8 @@ describe('app config (DB prices / services / banner)', () => {
     });
     const ok = await assertServiceEnabled(prisma, 'photo');
     expect(ok.services.photo).toBe(true);
-    // DB down -> defaults, suit still off.
+    // DB down -> FAIL-CLOSED for order creation: 503 retryable, never
+    // default prices / service-ON (display pricing may fall back).
     const down: any = {
       config: {
         findFirst: async () => {
@@ -89,8 +90,14 @@ describe('app config (DB prices / services / banner)', () => {
         },
       },
     };
-    await expect(assertServiceEnabled(down, 'suit')).rejects.toBeTruthy();
-    await expect(assertServiceEnabled(down, 'upload')).resolves.toBeTruthy();
+    await expect(assertServiceEnabled(down, 'suit')).rejects.toMatchObject({
+      status: 503,
+      response: { code: 'CONFIG_UNAVAILABLE', retryable: true },
+    });
+    await expect(assertServiceEnabled(down, 'upload')).rejects.toMatchObject({
+      status: 503,
+      response: { code: 'CONFIG_UNAVAILABLE', retryable: true },
+    });
   });
 
   it('isSuitRequested', () => {

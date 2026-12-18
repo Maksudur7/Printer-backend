@@ -200,6 +200,7 @@ model Order {
   printStatus   PrintStatus   @default(WAITING_FOR_PAYMENT)
 
   payments      Payment[]     // Payment details tracking
+  refundRequests RefundRequest[]
   photoJob      PhotoJob?     // 1-to-1 if created from Photo Studio
   designJob     DesignJob?    // 1-to-1 if created from Design Studio
   documentJob   DocumentJob?  // 1-to-1 if created from Document Service
@@ -250,6 +251,7 @@ model Payment {
   amount        Float         // Ei specific transaction-e koto dise
   method        PaymentMethod
   transactionId String?       @unique // bKash/Nagad ID ba hardware signal ID
+  refundRequests RefundRequest[]
 
   createdAt     DateTime      @default(now())
 
@@ -701,4 +703,63 @@ enum TemplateJobStatus {
   PRINTING
   COMPLETED
   FAILED
+}
+
+
+// ============================================================================
+// 10. IDEMPOTENCY + REFUNDS (MUST-gap fixes, 2026-12-18)
+// ============================================================================
+
+// One row per (route-scope, client idempotency key). Same key + same
+// payload replays responseJson; same key + different payload = 409.
+// Scope includes route + kiosk/order/token so keys cannot cross shops.
+model IdempotencyRecord {
+  id           String   @id @default(uuid())
+  scope        String
+  key          String
+  requestHash  String
+  status       String   @default("PENDING") // PENDING | COMPLETED
+  responseJson Json?
+  expiresAt    DateTime
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@unique([scope, key])
+  @@index([expiresAt])
+}
+
+// Admin refund state machine:
+// REQUESTED -> APPROVED -> PROCESSING -> COMPLETED | FAILED
+// APPROVED/PROCESSING -> MANUAL (no gateway keys / cash / unverified
+// gateway refund API) -> COMPLETED only via admin manual-confirm.
+// Order money state changes only on COMPLETED.
+model RefundRequest {
+  id           String       @id @default(uuid())
+  orderId      String
+  order        Order        @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  paymentId    String?
+  payment      Payment?     @relation(fields: [paymentId], references: [id], onDelete: SetNull)
+  amount       Float
+  method       PaymentMethod
+  status       RefundStatus @default(REQUESTED)
+  reason       String?
+  note         String?
+  gatewayRef   String?
+  requestedBy  String?
+  approvedBy   String?
+  completedAt  DateTime?
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+
+  @@index([orderId, status])
+  @@index([status, createdAt])
+}
+
+enum RefundStatus {
+  REQUESTED
+  APPROVED
+  PROCESSING
+  COMPLETED
+  FAILED
+  MANUAL
 }

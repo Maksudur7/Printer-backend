@@ -60,6 +60,12 @@ describe('security hardening', () => {
     };
     const prisma: any = {
       order: { findUnique: jest.fn().mockResolvedValue(order), update: jest.fn() },
+      // Payment path is fail-closed: shop row must be readable.
+      kiosk: {
+        findUnique: jest.fn().mockResolvedValue({
+          deviceId: 'K1', paymentMethods: null, shopLocked: false,
+        }),
+      },
       payment: { create: jest.fn() },
     };
     const gateway: any = { sendPrintJob: jest.fn() };

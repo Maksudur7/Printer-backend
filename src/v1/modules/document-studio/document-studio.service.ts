@@ -9,7 +9,7 @@ import {
 import { PrismaService } from '../../shared/prisma/prisma.service';
 import { PrintGateway } from '../print-gateway/print.gateway';
 import { CustomerService } from '../customer/customer.service';
-import { generateUniqueToken } from '../../common/utils/token.util';
+import { generateUniqueToken, normalizeServiceToken } from '../../common/utils/token.util';
 import {
   toStorageRelativePath,
   toStorageAbsolutePath,
@@ -20,7 +20,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { StorageService } from '../../shared/storage/storage.service';
 import { documentTotal, normalizeDocumentPaper } from '../design-studio/design-pricing';
-import { assertServiceEnabled, assertShopOrderAllowed, loadAppConfig } from '../config/app-config';
+import { assertServiceEnabled, assertShopOrderAllowed, loadAppConfig, loadAppConfigStrict } from '../config/app-config';
 
 @Injectable()
 export class DocumentStudioService {
@@ -234,7 +234,7 @@ export class DocumentStudioService {
 
   private async findByTokenRaw(token: string) {
     const job = await this.prisma.documentJob.findUnique({
-      where: { token: token.trim().toUpperCase() },
+      where: { token: normalizeServiceToken(token) },
       include: {
         customer: {
           select: { id: true, phone: true, name: true, totalJobs: true },
@@ -299,7 +299,8 @@ export class DocumentStudioService {
       );
     }
 
-    const appConfig = await loadAppConfig(this.prisma, kiosk.deviceId);
+    // reprint order pricing: fail-closed (503 on DB error, never default prices)
+    const appConfig = await loadAppConfigStrict(this.prisma, kiosk.deviceId);
     const priced = documentTotal(job.docType, job.pageCount || 1,
       Number(dto.copyCount) || job.copyCount || 1, job.isColor,
       appConfig.documentPrices[String(job.docType).toUpperCase()]);

@@ -13,11 +13,11 @@ import { PrismaService } from '../../shared/prisma/prisma.service';
 import { StorageService } from '../../shared/storage/storage.service';
 import { PrintGateway } from '../print-gateway/print.gateway';
 import { CustomerService } from '../customer/customer.service';
-import { generateUniqueToken } from '../../common/utils/token.util';
+import { generateUniqueToken, normalizeServiceToken } from '../../common/utils/token.util';
 import { toStorageAbsolutePath } from '../../common/utils/path.util';
 import { templateTotal } from '../design-studio/design-pricing';
 import { validateTemplateValues } from '../templates/templates.util';
-import { assertServiceEnabled, assertShopOrderAllowed, loadAppConfig } from '../config/app-config';
+import { assertServiceEnabled, assertShopOrderAllowed, loadAppConfigStrict } from '../config/app-config';
 import {
   CreateTemplateJobDto,
   ReprintTemplateJobDto,
@@ -436,7 +436,7 @@ export class TemplateStudioService {
 
   private async findByTokenRaw(token: string) {
     const job = await this.templateJobs.findUnique({
-      where: { token: token.trim().toUpperCase() },
+      where: { token: normalizeServiceToken(token) },
       include: {
         customer: { select: { id: true, phone: true, name: true } },
         order: {
@@ -485,7 +485,8 @@ export class TemplateStudioService {
     }
     const kiosk = await this.resolveKiosk(dto.kioskId || job.kioskId);
     await assertShopOrderAllowed(this.prisma, kiosk.deviceId, 'reprint');
-    const appConfig = await loadAppConfig(this.prisma, kiosk.deviceId);
+    // reprint order pricing: fail-closed (503 on DB error, never default prices)
+    const appConfig = await loadAppConfigStrict(this.prisma, kiosk.deviceId);
     const priced = templateTotal(
       Number(dto.copyCount) || job.copyCount || 1,
       job.isColor,

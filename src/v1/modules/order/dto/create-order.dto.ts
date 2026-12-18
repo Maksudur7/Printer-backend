@@ -1,5 +1,6 @@
-import { IsBoolean, IsInt, IsNotEmpty, IsOptional, IsString, Min } from 'class-validator';
-import { Type } from 'class-transformer';
+import { IsBoolean, IsInt, IsNotEmpty, IsOptional, IsString, Matches, MaxLength, Min } from 'class-validator';
+import { Transform, Type } from 'class-transformer';
+import { BD_PHONE_PATTERN, transformBdPhone } from '../../../common/utils/phone.util';
 
 export class CreateOrderDto {
   @IsString()
@@ -14,7 +15,9 @@ export class CreateOrderDto {
   @IsOptional()
   userEmail?: string;
 
-  @IsString()
+  // +880 / spaces / Bengali digits accepted, stored as 01XXXXXXXXX.
+  @Transform(transformBdPhone)
+  @Matches(BD_PHONE_PATTERN, { message: 'সঠিক ১১ ডিজিটের মোবাইল নম্বর দিন' })
   @IsOptional()
   userPhone?: string;
 
@@ -49,4 +52,11 @@ export class CreateOrderDto {
   @IsString()
   @IsOptional()
   fitMode?: string;
+
+  /** Idempotency key (or Idempotency-Key header): retry returns the
+   *  original result instead of creating a duplicate. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  clientRequestId?: string;
 }

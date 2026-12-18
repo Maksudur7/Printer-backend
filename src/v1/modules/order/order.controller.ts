@@ -2,7 +2,7 @@ import { FileInterceptor } from '@nestjs/platform-express';
 import { OrderService } from './order.service';
 import { diskStorage } from 'multer';
 import { extname } from 'path';
-import { Controller, Delete, Get, Logger, Param, Patch, Post, UploadedFile, UseInterceptors, Body, Res, UseGuards, BadRequestException, Query } from '@nestjs/common';
+import { Controller, Delete, Get, Logger, Param, Patch, Post, UploadedFile, UseInterceptors, Body, Res, Req, UseGuards, BadRequestException, HttpException, Query } from '@nestjs/common';
 import type { Response } from 'express';
 import * as path from 'path';
 import * as fs from 'fs';
@@ -12,6 +12,7 @@ import { RolesGuard, Roles } from '../../shared/guards/roles.guard';
 import { KioskAuthGuard, KioskOrAdminGuard } from '../../shared/guards/kiosk-auth.guard';
 import { Throttle } from '@nestjs/throttler';
 import { isAcceptedPrintUpload } from '../../common/utils/image-upload.util';
+import { IdempotencyInterceptor } from '../../common/idempotency.interceptor';
 
 @Controller('v1/order')
 export class OrderController {
@@ -20,10 +21,17 @@ export class OrderController {
 
   @UseGuards(KioskOrAdminGuard)
   @Get('download/:filename')
-  async downloadFile(@Param('filename') filename: string, @Res() res: Response) {
+  async downloadFile(@Param('filename') filename: string, @Req() req: any, @Res() res: Response) {
     try {
       // Sanitize: strip directory components to prevent path traversal
       const safeFilename = path.basename(filename);
+      // Cross-shop guard: a kiosk may only download its own shop's
+      // order/job files; admins unrestricted. (Previously any
+      // authenticated kiosk could fetch any filename.)
+      await this.orderService.assertDownloadAllowed(safeFilename, {
+        kioskDeviceId: req.kiosk?.deviceId,
+        isAdmin: !!req.user,
+      });
       const uploadsDir = path.resolve(process.cwd(), 'uploads');
       const resolvedPath = path.resolve(uploadsDir, safeFilename);
 
@@ -46,6 +54,9 @@ export class OrderController {
         }
       });
     } catch (error) {
+      if (error instanceof HttpException) {
+        return res.status(error.getStatus()).json(error.getResponse());
+      }
       this.logger.error(`Controller error in downloadFile: ${error}`);
       return res.status(500).json({ message: 'Internal server error' });
     }
@@ -77,7 +88,7 @@ export class OrderController {
       }
       cb(null, true);
     },
-  }))
+  }), IdempotencyInterceptor)
   async create(@UploadedFile() file: Express.Multer.File, @Body() body: any) {
     return await this.orderService.createOrder(body, file);
   }

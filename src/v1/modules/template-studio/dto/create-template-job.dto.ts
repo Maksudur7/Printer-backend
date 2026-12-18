@@ -7,9 +7,11 @@ import {
   IsString,
   Max,
   MaxLength,
+  Matches,
   Min,
 } from 'class-validator';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
+import { BD_PHONE_PATTERN, transformBdPhone } from '../../../common/utils/phone.util';
 
 export class CreateTemplateJobDto {
   @IsNotEmpty({ message: 'কিওস্ক আইডি আবশ্যক' })
@@ -28,9 +30,10 @@ export class CreateTemplateJobDto {
   @IsObject({ message: 'সঠিক তথ্য দিন' })
   values: Record<string, any>;
 
+  // +880 / spaces / Bengali digits accepted, stored as 01XXXXXXXXX.
   @IsOptional()
-  @IsString()
-  @MaxLength(20)
+  @Transform(transformBdPhone)
+  @Matches(BD_PHONE_PATTERN, { message: 'সঠিক ১১ ডিজিটের মোবাইল নম্বর দিন' })
   phone?: string;
 
   @IsOptional()
@@ -68,4 +71,11 @@ export class ReprintTemplateJobDto {
   @Min(1)
   @Max(1000)
   copyCount?: number;
+
+  /** Idempotency key (or Idempotency-Key header): retry returns the
+   *  original result instead of creating a duplicate. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  clientRequestId?: string;
 }

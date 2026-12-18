@@ -46,6 +46,9 @@ function makeHarness(opts: { template?: any } = {}) {
     ordersCreated: 0,
   };
   const prisma: any = {
+    // Order path is fail-closed on config DB errors; a missing row
+    // (null) means seed defaults, which is what this harness wants.
+    config: { findFirst: jest.fn(async () => null) },
     kiosk: {
       findUnique: jest.fn(async ({ where }: any) =>
         where.deviceId === 'kiosk-1' || where.id === 'kiosk-1'

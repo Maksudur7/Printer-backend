@@ -2,6 +2,18 @@
 // filter construction and pagination. No Nest/Prisma imports so it is unit
 // testable without a database (see templates.util.spec.ts).
 
+/** BD mobile normalize (+880/spaces/Bengali digits -> 01XXXXXXXXX) or
+ *  null. Local copy of common/utils/phone.util logic to keep this
+ *  module import-pure; keep the two in sync. */
+function tryNormalizeBdPhoneNumber(raw: string): string | null {
+  const bn = '০১২৩৪৫৬৭৮৯';
+  let digits = raw.replace(/[০-৯]/g, (d) => String(bn.indexOf(d))).replace(/\D/g, '');
+  if (digits.startsWith('00880')) digits = digits.slice(4);
+  else if (digits.startsWith('88')) digits = digits.slice(2);
+  if (digits.length === 10 && digits.startsWith('1')) digits = '0' + digits;
+  return /^01[3-9]\d{8}$/.test(digits) ? digits : null;
+}
+
 export const TEMPLATE_CATEGORIES = [
   'cv',
   'application',
@@ -446,9 +458,14 @@ export function validateTemplateValues(
     } else if (text && field.type === 'email' &&
         !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(text)) {
       errors.push(`${field.key} must be a valid email`);
-    } else if (text && field.type === 'tel' &&
-        !/^01[3-9]\d{8}$/.test(text.replace(/[\s-]/g, ''))) {
-      errors.push(`${field.key} must be an 11-digit BD mobile number`);
+    } else if (text && field.type === 'tel') {
+      // +880 / spaces / Bengali digits accepted; stored canonical.
+      const normalized = tryNormalizeBdPhoneNumber(text);
+      if (!normalized) {
+        errors.push(`${field.key} must be an 11-digit BD mobile number`);
+      } else {
+        text = normalized;
+      }
     } else if (text && field.type === 'number' &&
         !Number.isFinite(Number(text))) {
       errors.push(`${field.key} must be a number`);

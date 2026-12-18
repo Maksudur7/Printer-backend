@@ -1,4 +1,8 @@
-import { BadRequestException, ForbiddenException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ForbiddenException,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import {
   DESIGN_SERVICES,
   DOCUMENT_TYPES,
@@ -565,9 +569,17 @@ interface KioskPrismaLike {
 
 /**
  * Load one shop's settings by deviceId (kiosk uuid also accepted,
- * matching resolveKiosk in the studio services). Returns null when
- * the shop is unknown or the DB is unreachable — callers then use
- * global prices / all payment methods rather than failing the order.
+ * matching resolveKiosk in the studio services).
+ *
+ * Tolerant mode (pricing/display): returns null when the shop is
+ * unknown OR the DB is unreachable — display may fall back to global
+ * prices.
+ *
+ * Strict mode (order creation / payment init): a DB error throws
+ * 503 { code: 'CONFIG_UNAVAILABLE', retryable: true } instead of
+ * silently treating a possibly-locked / price-overridden shop as
+ * unlocked at global prices. Unknown shop still returns null so the
+ * caller's own kiosk validation produces its usual error.
  */
 const SHOP_SETTINGS_SELECT = {
   id: true,
@@ -581,50 +593,87 @@ const SHOP_SETTINGS_SELECT = {
   paymentEditLocked: true,
 };
 
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function configUnavailable(): ServiceUnavailableException {
+  return new ServiceUnavailableException({
+    code: 'CONFIG_UNAVAILABLE',
+    retryable: true,
+    message:
+      'Shop configuration could not be loaded. Please retry in a moment.',
+  });
+}
+
+async function loadShopSettingsInternal(
+  prisma: KioskPrismaLike,
+  kioskDeviceId: string | null | undefined,
+  strict: boolean,
+): Promise<ShopSettings | null> {
+  const rawId = String(kioskDeviceId ?? '').trim();
+  if (!rawId) return null;
+  if (!prisma?.kiosk?.findUnique) {
+    // No kiosk delegate at all: in production this cannot happen
+    // (Prisma always provides it); strict callers must not sell blind.
+    if (strict) throw configUnavailable();
+    return null;
+  }
+  let kiosk: any;
+  try {
+    kiosk = await prisma.kiosk.findUnique({
+      where: { deviceId: rawId },
+      select: SHOP_SETTINGS_SELECT,
+    });
+    if (!kiosk && UUID_PATTERN.test(rawId)) {
+      kiosk = await prisma.kiosk.findUnique({
+        where: { id: rawId },
+        select: SHOP_SETTINGS_SELECT,
+      });
+    }
+  } catch (err) {
+    if (strict) throw configUnavailable();
+    return null;
+  }
+  if (!kiosk) return null;
+  const printerRoles: Record<string, string> = {};
+  if (kiosk.id && prisma.printer?.findMany) {
+    // Printer routing is not a sellability gate: a routing-read
+    // failure degrades to default routing, never blocks/fakes a sale.
+    const printers = await prisma.printer
+      .findMany({
+        where: { kioskId: kiosk.id, isActive: true, role: { not: null } },
+        select: { role: true, windowsName: true },
+      })
+      .catch(() => []);
+    for (const printer of printers || []) {
+      if (printer?.role && printer?.windowsName) {
+        const role = String(printer.role).toLowerCase();
+        printerRoles[role] = printer.windowsName;
+        printerRoles[role.toUpperCase()] = printer.windowsName;
+      }
+    }
+  }
+  return {
+    deviceId: kiosk.deviceId,
+    name: kiosk.name ?? null,
+    priceOverrides: parsePriceOverrides(kiosk.priceOverrides),
+    paymentMethods: parsePaymentMethods(kiosk.paymentMethods),
+    locks: parseShopLocks(kiosk),
+    printerRoles,
+  };
+}
+
 export async function loadShopSettings(
   prisma: KioskPrismaLike,
   kioskDeviceId?: string | null,
 ): Promise<ShopSettings | null> {
-  const rawId = String(kioskDeviceId ?? '').trim();
-  if (!rawId || !prisma?.kiosk?.findUnique) return null;
-  try {
-    const kiosk =
-      (await prisma.kiosk.findUnique({
-        where: { deviceId: rawId },
-        select: SHOP_SETTINGS_SELECT,
-      })) ||
-      (await prisma.kiosk
-        .findUnique({
-          where: { id: rawId },
-          select: SHOP_SETTINGS_SELECT,
-        })
-        .catch(() => null));
-    if (!kiosk) return null;
-    const printerRoles: Record<string, string> = {};
-    if (kiosk.id && prisma.printer?.findMany) {
-      const printers = await prisma.printer
-        .findMany({
-          where: { kioskId: kiosk.id, isActive: true, role: { not: null } },
-          select: { role: true, windowsName: true },
-        })
-        .catch(() => []);
-      for (const printer of printers || []) {
-        if (printer?.role && printer?.windowsName) {
-          const role = String(printer.role).toLowerCase();
-          printerRoles[role] = printer.windowsName;
-          printerRoles[role.toUpperCase()] = printer.windowsName;
-        }
-      }
-    }
-    return {
-      deviceId: kiosk.deviceId,
-      name: kiosk.name ?? null,
-      priceOverrides: parsePriceOverrides(kiosk.priceOverrides),
-      paymentMethods: parsePaymentMethods(kiosk.paymentMethods),
-      locks: parseShopLocks(kiosk),
-      printerRoles,
-    };
-  } catch {
-    return null;
-  }
+  return loadShopSettingsInternal(prisma, kioskDeviceId, false);
+}
+
+/** Order/payment path: DB error = 503 retryable, never fail-open. */
+export async function loadShopSettingsStrict(
+  prisma: KioskPrismaLike,
+  kioskDeviceId?: string | null,
+): Promise<ShopSettings | null> {
+  return loadShopSettingsInternal(prisma, kioskDeviceId, true);
 }

@@ -17,12 +17,14 @@ import { KioskAuthGuard, KioskOrAdminGuard } from '../../shared/guards/kiosk-aut
 import { DocumentStudioService } from './document-studio.service';
 import { CreateDocumentJobDto } from './dto/create-document-job.dto';
 import { ReprintDocumentJobDto } from './dto/reprint-document-job.dto';
+import { IdempotencyInterceptor } from '../../common/idempotency.interceptor';
 
 @Controller('v1/document-studio')
 export class DocumentStudioController {
   constructor(private readonly documentStudioService: DocumentStudioService) {}
 
   @Throttle({ default: { limit: 20, ttl: 60000 } })
+  @UseInterceptors(IdempotencyInterceptor)
   @Post('jobs')
   @HttpCode(HttpStatus.CREATED)
   async createJob(@Body() dto: CreateDocumentJobDto) {
@@ -61,6 +63,7 @@ export class DocumentStudioController {
   }
 
   @Throttle({ default: { limit: 10, ttl: 60000 } })
+  @UseInterceptors(IdempotencyInterceptor)
   @Post('reprint/:token')
   @HttpCode(HttpStatus.OK)
   async reprint(
