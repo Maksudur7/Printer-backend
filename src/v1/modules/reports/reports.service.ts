@@ -12,8 +12,14 @@ import {
   dhakaToday,
   estimateWaitMinutes,
   mergeDayEnd,
+  round2,
   summarizeDayEnd,
 } from './reports.util';
+import {
+  parsePaymentMethods,
+  parsePriceOverrides,
+  parseShopLocks,
+} from '../config/shop-config';
 
 /**
  * Day-end report, shop job-history search and queue estimate.
@@ -245,6 +251,239 @@ export class ReportsService {
       page,
       limit,
       totalPages: Math.max(1, Math.ceil(total / limit)),
+    };
+  }
+
+  /**
+   * GET /v1/reports/shop-usage (admin only) — monitoring view: which
+   * shops are alive, on which agent version, and which features each
+   * shop actually uses. Read-only aggregates via groupBy (constant
+   * query count regardless of shop count; no per-kiosk N+1).
+   *
+   * Per shop: deviceId, name, status, lastHeartbeat, softwareVersion,
+   * ordersToday, totalOrders, revenueToday, features{...} where each
+   * feature is { count, todayCount, lastUsedAt }:
+   *   photo         PHOTO_STUDIO orders
+   *   documentPrint GENERAL_PRINT (upload-print) orders
+   *   design        DESIGN_STUDIO orders
+   *   template      TEMPLATE_STUDIO orders
+   *   document      DOCUMENT_SERVICE orders
+   *   cvLegal       DocumentJobs with docType CV_RESUME / BIODATA /
+   *                 LEGAL_DEED / AFFIDAVIT (subset of document)
+   *   reprint       ReprintLog rows (reprint orders also count in
+   *                 totalOrders/ordersToday)
+   * "Today" is the Asia/Dhaka calendar day. revenueToday sums
+   * paidAmount of today's orders already COMPLETED (payment-time
+   * settlement detail lives in the day-end report).
+   */
+  async shopUsage(deviceId?: string) {
+    const onlyShop = deviceId ? { kioskId: deviceId } : {};
+    const date = dhakaToday();
+    const { start, end } = dhakaDayRange(date);
+    const today = { createdAt: { gte: start, lt: end } };
+    const group = (model: string, args: any) =>
+      (this.db[model]?.groupBy
+        ? this.db[model].groupBy(args)
+        : Promise.resolve([])
+      ).catch(() => []);
+
+    const [
+      kiosks,
+      ordersByService,
+      ordersTodayByService,
+      revenueTodayRows,
+      reprints,
+      reprintsToday,
+      docJobs,
+      docJobsToday,
+    ] = await Promise.all([
+      this.db.kiosk.findMany({
+        where: deviceId ? { deviceId } : {},
+        select: {
+          deviceId: true,
+          name: true,
+          status: true,
+          lastHeartbeat: true,
+          softwareVersion: true,
+          priceOverrides: true,
+          paymentMethods: true,
+          shopLocked: true,
+          lockedFeatures: true,
+          priceEditLocked: true,
+          paymentEditLocked: true,
+        },
+        orderBy: { createdAt: 'asc' },
+      }),
+      group('order', {
+        by: ['kioskId', 'serviceType'],
+        where: onlyShop,
+        _count: { _all: true },
+        _max: { createdAt: true },
+      }),
+      group('order', {
+        by: ['kioskId', 'serviceType'],
+        where: { ...today, ...onlyShop },
+        _count: { _all: true },
+      }),
+      group('order', {
+        by: ['kioskId'],
+        where: { ...today, ...onlyShop, paymentStatus: 'COMPLETED' },
+        _sum: { paidAmount: true },
+      }),
+      group('reprintLog', {
+        by: ['kioskId'],
+        where: onlyShop,
+        _count: { _all: true },
+        _max: { createdAt: true },
+      }),
+      group('reprintLog', {
+        by: ['kioskId'],
+        where: { ...today, ...onlyShop },
+        _count: { _all: true },
+      }),
+      group('documentJob', {
+        by: ['kioskId', 'docType'],
+        where: onlyShop,
+        _count: { _all: true },
+        _max: { createdAt: true },
+      }),
+      group('documentJob', {
+        by: ['kioskId', 'docType'],
+        where: { ...today, ...onlyShop },
+        _count: { _all: true },
+      }),
+    ]);
+
+    const FEATURE_BY_SERVICE: Record<string, string> = {
+      PHOTO_STUDIO: 'photo',
+      GENERAL_PRINT: 'documentPrint',
+      DESIGN_STUDIO: 'design',
+      TEMPLATE_STUDIO: 'template',
+      DOCUMENT_SERVICE: 'document',
+    };
+    const CV_LEGAL_TYPES = new Set([
+      'CV_RESUME',
+      'BIODATA',
+      'LEGAL_DEED',
+      'AFFIDAVIT',
+    ]);
+    const emptyFeature = () => ({
+      count: 0,
+      todayCount: 0,
+      lastUsedAt: null as Date | string | null,
+    });
+    const shops = new Map<string, any>();
+    for (const k of kiosks) {
+      const overrides = parsePriceOverrides(k.priceOverrides);
+      shops.set(k.deviceId, {
+        deviceId: k.deviceId,
+        name: k.name ?? null,
+        status: k.status,
+        lastHeartbeat: k.lastHeartbeat ?? null,
+        softwareVersion: k.softwareVersion ?? null,
+        priceOverrides: Object.keys(overrides).length ? overrides : null,
+        paymentMethods: parsePaymentMethods(k.paymentMethods),
+        locks: parseShopLocks(k),
+        ordersToday: 0,
+        totalOrders: 0,
+        revenueToday: 0,
+        features: {
+          photo: emptyFeature(),
+          documentPrint: emptyFeature(),
+          design: emptyFeature(),
+          template: emptyFeature(),
+          document: emptyFeature(),
+          cvLegal: emptyFeature(),
+          reprint: emptyFeature(),
+        },
+      });
+    }
+    // Orders for a kiosk row that no longer exists still surface
+    // (deviceId only) instead of silently vanishing from totals.
+    const shopOf = (deviceId: string) => {
+      if (!shops.has(deviceId)) {
+        shops.set(deviceId, {
+          deviceId,
+          name: null,
+          status: null,
+          lastHeartbeat: null,
+          softwareVersion: null,
+          priceOverrides: null,
+          paymentMethods: parsePaymentMethods(null),
+          locks: parseShopLocks(null),
+          ordersToday: 0,
+          totalOrders: 0,
+          revenueToday: 0,
+          features: {
+            photo: emptyFeature(),
+            documentPrint: emptyFeature(),
+            design: emptyFeature(),
+            template: emptyFeature(),
+            document: emptyFeature(),
+            cvLegal: emptyFeature(),
+            reprint: emptyFeature(),
+          },
+        });
+      }
+      return shops.get(deviceId);
+    };
+    const bumpLastUsed = (feature: any, at: any) => {
+      if (!at) return;
+      if (
+        !feature.lastUsedAt ||
+        new Date(at).getTime() > new Date(feature.lastUsedAt).getTime()
+      ) {
+        feature.lastUsedAt = at;
+      }
+    };
+
+    for (const row of ordersByService) {
+      const shop = shopOf(row.kioskId);
+      const count = row._count?._all ?? 0;
+      shop.totalOrders += count;
+      const feature = FEATURE_BY_SERVICE[row.serviceType];
+      if (feature) {
+        shop.features[feature].count += count;
+        bumpLastUsed(shop.features[feature], row._max?.createdAt);
+      }
+    }
+    for (const row of ordersTodayByService) {
+      const shop = shopOf(row.kioskId);
+      const count = row._count?._all ?? 0;
+      shop.ordersToday += count;
+      const feature = FEATURE_BY_SERVICE[row.serviceType];
+      if (feature) shop.features[feature].todayCount += count;
+    }
+    for (const row of revenueTodayRows) {
+      shopOf(row.kioskId).revenueToday = round2(row._sum?.paidAmount ?? 0);
+    }
+    for (const row of reprints) {
+      const feature = shopOf(row.kioskId).features.reprint;
+      feature.count += row._count?._all ?? 0;
+      bumpLastUsed(feature, row._max?.createdAt);
+    }
+    for (const row of reprintsToday) {
+      shopOf(row.kioskId).features.reprint.todayCount +=
+        row._count?._all ?? 0;
+    }
+    for (const row of docJobs) {
+      if (!CV_LEGAL_TYPES.has(row.docType)) continue;
+      const feature = shopOf(row.kioskId).features.cvLegal;
+      feature.count += row._count?._all ?? 0;
+      bumpLastUsed(feature, row._max?.createdAt);
+    }
+    for (const row of docJobsToday) {
+      if (!CV_LEGAL_TYPES.has(row.docType)) continue;
+      shopOf(row.kioskId).features.cvLegal.todayCount +=
+        row._count?._all ?? 0;
+    }
+
+    return {
+      date,
+      timezone: 'Asia/Dhaka',
+      currency: 'BDT',
+      generatedAt: new Date(),
+      shops: [...shops.values()],
     };
   }
 

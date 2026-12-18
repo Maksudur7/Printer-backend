@@ -20,7 +20,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { StorageService } from '../../shared/storage/storage.service';
 import { documentTotal, normalizeDocumentPaper } from '../design-studio/design-pricing';
-import { assertServiceEnabled, loadAppConfig } from '../config/app-config';
+import { assertServiceEnabled, assertShopOrderAllowed, loadAppConfig } from '../config/app-config';
 
 @Injectable()
 export class DocumentStudioService {
@@ -85,7 +85,7 @@ export class DocumentStudioService {
    * ১. নতুন ডকুমেন্ট জব তৈরি
    */
   async createDocumentJob(dto: CreateDocumentJobDto) {
-    const appConfig = await assertServiceEnabled(this.prisma, 'document');
+    const appConfig = await assertServiceEnabled(this.prisma, 'document', dto.kioskId);
     this.assertDataSize(dto.docData);
     const d: any = dto.docData;
     const partyName = (x: any) => typeof x === 'string' ? x : x?.name;
@@ -284,6 +284,7 @@ export class DocumentStudioService {
       throw new BadRequestException(`Job is ${job.status}; it cannot be reprinted`);
     }
     const kiosk = await this.resolveKiosk(dto.kioskId || job.kioskId);
+    await assertShopOrderAllowed(this.prisma, kiosk.deviceId, 'reprint');
 
     const relativePrintPath = job.outputFilePath;
     if (!relativePrintPath) {
@@ -298,7 +299,7 @@ export class DocumentStudioService {
       );
     }
 
-    const appConfig = await loadAppConfig(this.prisma);
+    const appConfig = await loadAppConfig(this.prisma, kiosk.deviceId);
     const priced = documentTotal(job.docType, job.pageCount || 1,
       Number(dto.copyCount) || job.copyCount || 1, job.isColor,
       appConfig.documentPrices[String(job.docType).toUpperCase()]);

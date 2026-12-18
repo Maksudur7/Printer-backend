@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Patch, Body, UseGuards } from '@nestjs/common';
+import { Controller, Get, Post, Patch, Body, Query, UseGuards } from '@nestjs/common';
 import { ConfigService } from './config.service';
 import { JwtAuthGuard } from '../../shared/guards/jwt-auth.guard';
 import { RolesGuard, Roles } from '../../shared/guards/roles.guard';
@@ -49,13 +49,14 @@ export class ConfigController {
 }
 
 /** Public display pricing: the frontend must show these server numbers,
- *  never its own hardcoded copy. Charging uses the same table. */
+ *  never its own hardcoded copy. Charging uses the same table.
+ *  ?kiosk=<deviceId> returns that shop's prices + paymentMethods. */
 @Controller('v1/pricing')
 export class PricingController {
   constructor(private readonly configService: ConfigService) {}
 
   @Get()
-  getPricing() {
-    return this.configService.pricing();
+  getPricing(@Query('kiosk') kiosk?: string) {
+    return this.configService.pricing(kiosk);
   }
 }
