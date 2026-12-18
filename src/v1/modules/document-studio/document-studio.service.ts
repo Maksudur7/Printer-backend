@@ -20,6 +20,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { StorageService } from '../../shared/storage/storage.service';
 import { documentTotal, normalizeDocumentPaper } from '../design-studio/design-pricing';
+import { assertServiceEnabled, loadAppConfig } from '../config/app-config';
 
 @Injectable()
 export class DocumentStudioService {
@@ -84,6 +85,7 @@ export class DocumentStudioService {
    * ১. নতুন ডকুমেন্ট জব তৈরি
    */
   async createDocumentJob(dto: CreateDocumentJobDto) {
+    const appConfig = await assertServiceEnabled(this.prisma, 'document');
     this.assertDataSize(dto.docData);
     const d: any = dto.docData;
     const partyName = (x: any) => typeof x === 'string' ? x : x?.name;
@@ -126,7 +128,7 @@ export class DocumentStudioService {
     });
 
     // Server-side pricing; client dto.unitPrice ignored.
-    const priced = documentTotal(dto.docType, Number(dto.pageCount) || 1, Number(dto.copyCount) || 1, dto.isColor);
+    const priced = documentTotal(dto.docType, Number(dto.pageCount) || 1, Number(dto.copyCount) || 1, dto.isColor, appConfig.documentPrices[String(dto.docType).toUpperCase()]);
     const pageCount = priced.pageCount;
     const copyCount = priced.copyCount;
     const totalAmount = priced.totalAmount;
@@ -296,8 +298,10 @@ export class DocumentStudioService {
       );
     }
 
+    const appConfig = await loadAppConfig(this.prisma);
     const priced = documentTotal(job.docType, job.pageCount || 1,
-      Number(dto.copyCount) || job.copyCount || 1, job.isColor);
+      Number(dto.copyCount) || job.copyCount || 1, job.isColor,
+      appConfig.documentPrices[String(job.docType).toUpperCase()]);
     const copyCount = priced.copyCount;
     const reprintAmount = priced.totalAmount;
 
@@ -395,6 +399,7 @@ export class DocumentStudioService {
    * ৬. ডকুমেন্ট টাইপ তালিকা
    */
   async getTypes() {
+    const appConfig = await loadAppConfig(this.prisma);
     const types = [
       {
         type: 'CV_RESUME',
@@ -441,7 +446,8 @@ export class DocumentStudioService {
     ];
     return types.map((t: any) => ({
       ...t,
-      defaultPricePerPage: documentTotal(t.type, 1, 1, false).unitPrice,
+      defaultPricePerPage: documentTotal(t.type, 1, 1, false,
+        appConfig.documentPrices[String(t.type).toUpperCase()]).unitPrice,
     }));
   }
 }

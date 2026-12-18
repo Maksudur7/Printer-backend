@@ -28,6 +28,7 @@ export class CreateTemplateDto {
   @IsOptional() @IsObject() margins?: Record<string, number>;
   @IsOptional() @IsString() font?: string;
   @IsOptional() @IsBoolean() active?: boolean;
+  @IsOptional() @IsBoolean() featured?: boolean;
   @IsOptional() @IsInt() @Min(1) version?: number;
   @IsOptional() @IsString() source?: string;
 }
@@ -47,8 +48,13 @@ export class UpdateTemplateDto {
   @IsOptional() @IsObject() margins?: Record<string, number>;
   @IsOptional() @IsString() font?: string;
   @IsOptional() @IsBoolean() active?: boolean;
+  @IsOptional() @IsBoolean() featured?: boolean;
   @IsOptional() @IsInt() @Min(1) version?: number;
   @IsOptional() @IsString() source?: string;
+}
+
+export class FeaturedTemplateDto {
+  @IsBoolean() featured: boolean;
 }
 
 export class ImportTemplatesDto {

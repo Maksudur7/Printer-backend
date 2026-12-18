@@ -6,15 +6,20 @@ import {
   Get,
   Header,
   Param,
+  Patch,
   Post,
   Put,
   Query,
   Req,
+  UploadedFile,
   UseGuards,
+  UseInterceptors,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import { TemplatesService } from './templates.service';
 import {
   CreateTemplateDto,
+  FeaturedTemplateDto,
   ImportTemplatesDto,
   UpdateTemplateDto,
 } from './dto/template.dto';
@@ -119,6 +124,22 @@ export class TemplatesController {
     return this.templatesService.create(dto);
   }
 
+  // Admin asset upload: multipart file (PNG/JPG/PDF/SVG/HTML/JSON,
+  // max 20MB) + title/category/subcategory/paper/fields(JSON string).
+  // Creates an inactive template by default; activate via PUT :id.
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('ADMIN', 'SUPER_ADMIN')
+  @Post('upload')
+  @UseInterceptors(
+    FileInterceptor('file', { limits: { fileSize: 20 * 1024 * 1024 } }),
+  )
+  uploadAsset(
+    @UploadedFile() file: Express.Multer.File,
+    @Body() body: Record<string, unknown>,
+  ) {
+    return this.templatesService.uploadAsset(file, body);
+  }
+
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('ADMIN', 'SUPER_ADMIN')
   @Post('import')
@@ -138,6 +159,14 @@ export class TemplatesController {
   @Delete(':id')
   remove(@Param('id') id: string) {
     return this.templatesService.remove(id);
+  }
+
+  // Admin featured pin: { featured: true|false } — featured list first.
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('ADMIN', 'SUPER_ADMIN')
+  @Patch(':id/featured')
+  setFeatured(@Param('id') id: string, @Body() dto: FeaturedTemplateDto) {
+    return this.templatesService.setFeatured(id, dto?.featured);
   }
 
   @UseGuards(JwtAuthGuard, RolesGuard)

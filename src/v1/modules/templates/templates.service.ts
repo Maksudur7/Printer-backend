@@ -3,16 +3,29 @@ import {
   ConflictException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
+import * as crypto from 'crypto';
+import { StorageService } from '../../shared/storage/storage.service';
+import {
+  ASSET_CONTENT_TYPES,
+  AssetValidation,
+  extractHtmlFragment,
+  sanitizeTemplateMarkup,
+  validateTemplateAsset,
+} from './template-asset.util';
 import { PrismaService } from '../../shared/prisma/prisma.service';
 import {
   TemplateInput,
   TemplateListQuery,
   buildTemplateWhere,
   duplicateSlug,
+  extractPlaceholders,
+  normalizeSlug,
   paginationMeta,
   parsePagination,
   toExportTemplate,
+  validateFields,
   validateTemplateInput,
 } from './templates.util';
 
@@ -61,6 +74,9 @@ const LIST_SELECT = {
   orientation: true,
   font: true,
   active: true,
+  featured: true,
+  assetPath: true,
+  assetKind: true,
   version: true,
   source: true,
   createdAt: true,
@@ -69,7 +85,24 @@ const LIST_SELECT = {
 
 @Injectable()
 export class TemplatesService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly storage?: StorageService,
+  ) {}
+
+  /** Signed preview URL for an uploaded asset (7 days; refetch the
+   *  list/detail to renew). Null for builtin HTML templates. */
+  private withPreview<T extends Record<string, any>>(row: T): T {
+    if (!row?.assetPath || !this.storage) return { ...row, previewUrl: null };
+    try {
+      return {
+        ...row,
+        previewUrl: this.storage.getSignedUrl(row.assetPath, 7 * 24 * 3600),
+      };
+    } catch {
+      return { ...row, previewUrl: null };
+    }
+  }
 
   private get templates(): TemplateDelegate {
     return (this.prisma as unknown as PrismaWithTemplates).template;
@@ -88,7 +121,9 @@ export class TemplatesService {
       this.templates.findMany({
         where,
         select: LIST_SELECT,
+        // Featured (admin-pinned) templates first, then the usual order.
         orderBy: [
+          { featured: 'desc' },
           { category: 'asc' },
           { subcategory: 'asc' },
           { title: 'asc' },
@@ -107,7 +142,7 @@ export class TemplatesService {
     for (const row of grouped)
       byCategory[row.category as string] = row._count._all;
     return {
-      data,
+      data: data.map((row: any) => this.withPreview(row)),
       ...paginationMeta(total, page, limit),
       counts: { total, byCategory },
     };
@@ -160,7 +195,7 @@ export class TemplatesService {
       where: { slug, active: true },
     });
     if (!template) throw new NotFoundException(`Template "${slug}" not found`);
-    return template;
+    return this.withPreview(template as any);
   }
 
   /** Admin-only full row by id, inactive drafts included (the public
@@ -168,7 +203,24 @@ export class TemplatesService {
   async getById(id: string) {
     const template = await this.templates.findUnique({ where: { id } });
     if (!template) throw new NotFoundException(`Template ${id} not found`);
-    return template;
+    return this.withPreview(template as any);
+  }
+
+  /** Admin pin/unpin: featured templates list first everywhere. */
+  async setFeatured(id: string, featured: unknown) {
+    if (typeof featured !== 'boolean') {
+      throw new BadRequestException('featured must be true or false');
+    }
+    const existing = await this.templates.findUnique({
+      where: { id },
+      select: { id: true },
+    });
+    if (!existing) throw new NotFoundException(`Template ${id} not found`);
+    const updated = await this.templates.update({
+      where: { id },
+      data: { featured },
+    });
+    return this.withPreview(updated as any);
   }
 
   private assertValid(input: TemplateInput, partial = false) {
@@ -196,6 +248,9 @@ export class TemplatesService {
         input.font ??
         (input.language === 'en' ? 'Times New Roman' : 'Hind Siliguri'),
       active: input.active ?? true,
+      featured: input.featured ?? false,
+      assetPath: input.assetPath ?? null,
+      assetKind: input.assetKind ?? null,
       version: input.version ?? 1,
       source: input.source ?? source,
     };
@@ -276,10 +331,139 @@ export class TemplatesService {
         // A fresh copy starts as an inactive admin draft so it never
         // appears in the public library before it is edited/reviewed.
         active: false,
+        featured: false,
         version: 1,
         source: 'admin',
       },
     });
+  }
+
+  /**
+   * Admin asset upload (Figma/Canva export): PNG/JPG/PDF/SVG/HTML/JSON.
+   * Stores the file via StorageService and creates the template record
+   * with category/paper/fields. HTML/SVG are sanitized and inlined as
+   * the printable body; raster/PDF bodies reference the asset (the
+   * order snapshot carries assetPath for the agent renderer).
+   * Multipart fields: file, title, category, subcategory, language,
+   * description, slug, paper, orientation, fields (JSON string),
+   * style, active ('true'/'false', default false), featured.
+   */
+  async uploadAsset(file: any, body: Record<string, any> = {}) {
+    let asset: AssetValidation;
+    try {
+      asset = validateTemplateAsset(file);
+    } catch (err: any) {
+      throw new BadRequestException(err.message);
+    }
+    if (!this.storage) {
+      throw new BadRequestException('File storage is not configured');
+    }
+    const jsonObj =
+      asset.kind === 'json' && asset.json && typeof asset.json === 'object' &&
+      !Array.isArray(asset.json)
+        ? (asset.json as Record<string, any>)
+        : {};
+    const pick = (key: string) =>
+      body[key] !== undefined && body[key] !== '' ? body[key] : jsonObj[key];
+
+    const title = String(pick('title') || '').trim();
+    if (title.length < 3) {
+      throw new BadRequestException('title is required (min 3 characters)');
+    }
+    let fields: unknown = pick('fields');
+    if (typeof fields === 'string') {
+      try { fields = JSON.parse(fields); }
+      catch { throw new BadRequestException('fields must be a JSON array string'); }
+    }
+
+    // Build the printable body + the exact bytes to store.
+    let storeBuffer: Buffer = file.buffer;
+    let templateBody: string;
+    let style = typeof pick('style') === 'string' ? pick('style') : '';
+    if (asset.kind === 'html') {
+      const frag = extractHtmlFragment(sanitizeTemplateMarkup(asset.text!));
+      templateBody = frag.body;
+      if (!style) style = frag.style;
+      storeBuffer = Buffer.from(templateBody, 'utf8');
+    } else if (asset.kind === 'svg') {
+      const svg = sanitizeTemplateMarkup(asset.text!);
+      storeBuffer = Buffer.from(svg, 'utf8');
+      templateBody = svg.length <= 190_000
+        ? `<div class="asset-template">${svg}</div>`
+        : '<div class="asset-template" data-asset-kind="svg"></div>';
+    } else if (asset.kind === 'json' &&
+               typeof (jsonObj.body ?? jsonObj.html) === 'string') {
+      const frag = extractHtmlFragment(
+        sanitizeTemplateMarkup(String(jsonObj.body ?? jsonObj.html)));
+      templateBody = frag.body;
+      if (!style) style = frag.style;
+    } else {
+      templateBody =
+        `<div class="asset-template" data-asset-kind="${asset.kind}"></div>`;
+    }
+    if (templateBody.length > 200_000) {
+      throw new BadRequestException('Template body is too large (max 200000 characters)');
+    }
+
+    // Fields: supplied schema wins; otherwise auto-create one text
+    // field per {{placeholder}}; fixed assets may have none.
+    if (fields === undefined || fields === null) {
+      fields = extractPlaceholders(templateBody).map((key) => ({
+        key,
+        label: key.replace(/_/g, ' '),
+        type: 'text',
+        required: false,
+        placeholder: '',
+      }));
+    }
+    if (Array.isArray(fields) && fields.length) {
+      const fieldErrors = validateFields(fields, templateBody);
+      if (fieldErrors.length) {
+        throw new BadRequestException({ message: 'Invalid fields', errors: fieldErrors });
+      }
+    } else if (!Array.isArray(fields)) {
+      throw new BadRequestException('fields must be an array');
+    }
+
+    const baseSlug =
+      normalizeSlug(String(pick('slug') || title)) || 'uploaded-template';
+    let slug = baseSlug;
+    for (let n = 2; ; n++) {
+      const clash = await this.templates.findUnique({
+        where: { slug }, select: { id: true },
+      });
+      if (!clash) break;
+      slug = `${baseSlug.slice(0, 150)}-${n}`;
+    }
+    const ext = asset.kind === 'jpg' ? 'jpg' : asset.kind;
+    const assetPath =
+      `templates/assets/${slug}-${crypto.randomBytes(6).toString('hex')}.${ext}`;
+
+    const input: TemplateInput = {
+      slug,
+      category: String(pick('category') || 'design'),
+      subcategory: normalizeSlug(String(pick('subcategory') || 'uploaded')),
+      language: pick('language') ? String(pick('language')) : 'bn',
+      title: title.slice(0, 200),
+      description: String(pick('description') || '').slice(0, 1000),
+      fields,
+      body: templateBody,
+      style: style.slice(0, 20_000),
+      paper: pick('paper') ? String(pick('paper')) : 'A4',
+      orientation: pick('orientation') ? String(pick('orientation')) : 'portrait',
+      active: body.active === true || body.active === 'true',
+      featured: body.featured === true || body.featured === 'true',
+      assetPath,
+      assetKind: asset.kind,
+      source: 'admin',
+    };
+    this.assertValid(input);
+    await this.storage.saveFile(
+      assetPath, storeBuffer, ASSET_CONTENT_TYPES[asset.kind]);
+    const created = await this.templates.create({
+      data: this.withDefaults(input, 'admin'),
+    });
+    return this.withPreview(created as any);
   }
 
   async exportAll() {

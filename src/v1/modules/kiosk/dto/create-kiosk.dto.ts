@@ -1,4 +1,4 @@
-import { IsNotEmpty, IsOptional, IsString } from 'class-validator';
+import { IsNotEmpty, IsNumber, IsOptional, IsString, Max, Min } from 'class-validator';
 
 export class CreateKioskDto {
     @IsString()
@@ -12,4 +12,11 @@ export class CreateKioskDto {
     @IsString()
     @IsOptional()
     location?: string;
+
+    // Platform commission percent for this shop (default 15).
+    @IsNumber()
+    @Min(0)
+    @Max(100)
+    @IsOptional()
+    commissionRate?: number;
 }
