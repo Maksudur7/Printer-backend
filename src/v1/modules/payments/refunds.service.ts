@@ -1,0 +1,388 @@
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  NotFoundException,
+  Optional,
+  ServiceUnavailableException,
+} from '@nestjs/common';
+import { PrismaService } from '../../shared/prisma/prisma.service';
+import { gatewayConfig, GatewayMethod } from './gateways';
+import { emitAnalyticsEvent } from '../../common/monitoring';
+
+/**
+ * Gateway/manual refund structure (no merchant keys required to run).
+ *
+ * State machine:
+ *   REQUESTED --approve--> APPROVED --process--> PROCESSING
+ *   PROCESSING --gateway ok--> COMPLETED
+ *   PROCESSING --gateway error--> FAILED
+ *   APPROVED/PROCESSING --no keys / cash / unverified gateway--> MANUAL
+ *   MANUAL --manual-confirm (admin, money actually returned)--> COMPLETED
+ *   REQUESTED/APPROVED/MANUAL --reject/fail--> FAILED
+ *
+ * Honesty rules:
+ *  - Without gateway keys (or for cash, or a gateway whose refund API
+ *    is not sandbox-verified yet) a refund becomes MANUAL with a
+ *    clear note. It is NEVER marked COMPLETED by the system alone.
+ *  - Order/payment status changes only on COMPLETED (gateway success
+ *    or admin manual-confirm): full refund -> REFUNDED, partial ->
+ *    paidAmount reduced, status stays COMPLETED.
+ *  - Stripe refund is implemented via the official API when
+ *    STRIPE_SECRET_KEY is set (session -> payment_intent -> refund).
+ *    SSLCommerz/bKash/Nagad refund APIs are not yet verified in
+ *    sandbox with merchant keys, so they route to MANUAL until then.
+ */
+
+export type RefundStatus =
+  | 'REQUESTED'
+  | 'APPROVED'
+  | 'PROCESSING'
+  | 'COMPLETED'
+  | 'FAILED'
+  | 'MANUAL';
+
+export const ACTIVE_REFUND_STATUSES: RefundStatus[] = [
+  'REQUESTED',
+  'APPROVED',
+  'PROCESSING',
+  'MANUAL',
+];
+
+const TRANSITIONS: Record<RefundStatus, RefundStatus[]> = {
+  REQUESTED: ['APPROVED', 'FAILED'],
+  APPROVED: ['PROCESSING', 'MANUAL', 'FAILED'],
+  PROCESSING: ['COMPLETED', 'FAILED', 'MANUAL'],
+  MANUAL: ['COMPLETED', 'FAILED'],
+  COMPLETED: [],
+  FAILED: [],
+};
+
+export function canTransitionRefund(
+  from: RefundStatus,
+  to: RefundStatus,
+): boolean {
+  return (TRANSITIONS[from] || []).includes(to);
+}
+
+export function assertRefundTransition(
+  from: RefundStatus,
+  to: RefundStatus,
+): void {
+  if (!canTransitionRefund(from, to)) {
+    throw new ConflictException({
+      code: 'REFUND_INVALID_TRANSITION',
+      message: `Refund cannot move from ${from} to ${to}`,
+    });
+  }
+}
+
+/** Why a refund must be handled manually, or null if gateway-ready. */
+export function manualRefundReason(method: string): string | null {
+  const m = String(method || '').toUpperCase();
+  if (m === 'CASH') {
+    return 'Cash payment: return cash at the counter, then manual-confirm.';
+  }
+  if (m === 'STRIPE') {
+    return process.env.STRIPE_SECRET_KEY
+      ? null
+      : 'Stripe is not configured (STRIPE_SECRET_KEY missing): refund manually, then manual-confirm.';
+  }
+  if (['SSLCOMMERZ', 'BKASH', 'NAGAD'].includes(m)) {
+    const cfg = gatewayConfig(m as GatewayMethod);
+    if (!cfg.configured) {
+      return `${m} is not configured (missing: ${cfg.missing.join(', ')}): refund manually via the gateway/merchant channel, then manual-confirm.`;
+    }
+    return `${m} refund API is not sandbox-verified yet: refund via the merchant portal, then manual-confirm.`;
+  }
+  return `Unknown payment method ${m || '(none)'}: refund manually, then manual-confirm.`;
+}
+
+@Injectable()
+export class RefundsService {
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly stripeClient?: any,
+  ) {}
+
+  private delegate(): any {
+    const d = (this.prisma as any)?.refundRequest;
+    if (!d?.create) {
+      throw new ServiceUnavailableException({
+        code: 'REFUND_TABLE_UNAVAILABLE',
+        retryable: false,
+        message:
+          'Refund table is not migrated yet (run the idempotency/refund migration). No refund was recorded.',
+      });
+    }
+    return d;
+  }
+
+  private present(row: any) {
+    return {
+      id: row.id,
+      orderId: row.orderId,
+      paymentId: row.paymentId ?? null,
+      amount: row.amount,
+      method: row.method,
+      status: row.status,
+      reason: row.reason ?? null,
+      note: row.note ?? null,
+      gatewayRef: row.gatewayRef ?? null,
+      requestedBy: row.requestedBy ?? null,
+      approvedBy: row.approvedBy ?? null,
+      completedAt: row.completedAt ?? null,
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt,
+      manual: row.status === 'MANUAL',
+    };
+  }
+
+  async create(
+    input: { orderId: string; amount?: number; reason?: string },
+    adminId?: string,
+  ) {
+    if (!input?.orderId) throw new BadRequestException('orderId is required');
+    const order = await this.prisma.order.findUnique({
+      where: { id: input.orderId },
+      include: { payments: { orderBy: { createdAt: 'desc' } } },
+    });
+    if (!order) throw new NotFoundException('Order not found');
+    if (!['COMPLETED', 'PARTIAL'].includes(order.paymentStatus)) {
+      throw new BadRequestException(
+        `Order payment status is ${order.paymentStatus}; only a paid order can be refunded`,
+      );
+    }
+    const paid = Number(order.paidAmount) > 0
+      ? Number(order.paidAmount)
+      : Number(order.totalAmount) || 0;
+    const amount =
+      input.amount === undefined || input.amount === null
+        ? paid
+        : Math.round(Number(input.amount) * 100) / 100;
+    if (!Number.isFinite(amount) || amount <= 0 || amount > paid + 0.01) {
+      throw new BadRequestException(
+        `Refund amount must be greater than 0 and at most the paid amount (${paid})`,
+      );
+    }
+    // Settled payment = latest non-marker payment row.
+    const payment = (order.payments || []).find(
+      (p: any) =>
+        Number(p.amount) > 0 &&
+        !String(p.transactionId || '').startsWith('CASH-INTENT-'),
+    );
+    const delegate = this.delegate();
+    const active = await delegate.findFirst({
+      where: { orderId: order.id, status: { in: ACTIVE_REFUND_STATUSES } },
+    });
+    if (active) {
+      throw new ConflictException({
+        code: 'REFUND_ALREADY_ACTIVE',
+        refundId: active.id,
+        message: 'An active refund already exists for this order',
+      });
+    }
+    const row = await delegate.create({
+      data: {
+        orderId: order.id,
+        paymentId: payment?.id ?? null,
+        amount,
+        method: payment?.method || 'CASH',
+        status: 'REQUESTED',
+        reason: input.reason ? String(input.reason).slice(0, 500) : null,
+        requestedBy: adminId ?? null,
+      },
+    });
+    emitAnalyticsEvent('refund_requested', {
+      orderId: order.id,
+      refundId: row.id,
+      method: row.method,
+      amount,
+      status: row.status,
+    });
+    return this.present(row);
+  }
+
+  async list(status?: string) {
+    const delegate = this.delegate();
+    const rows = await delegate.findMany({
+      where: status ? { status: String(status).toUpperCase() } : {},
+      orderBy: { createdAt: 'desc' },
+      take: 100,
+    });
+    return rows.map((r: any) => this.present(r));
+  }
+
+  async get(id: string) {
+    const row = await this.delegate().findUnique({ where: { id } });
+    if (!row) throw new NotFoundException('Refund not found');
+    return this.present(row);
+  }
+
+  private async transition(
+    id: string,
+    to: RefundStatus,
+    data: Record<string, unknown> = {},
+  ) {
+    const delegate = this.delegate();
+    const row = await delegate.findUnique({ where: { id } });
+    if (!row) throw new NotFoundException('Refund not found');
+    assertRefundTransition(row.status, to);
+    // Atomic claim so two admins cannot process the same refund.
+    const claimed = await delegate.updateMany({
+      where: { id, status: row.status },
+      data: { status: to, ...data },
+    });
+    if (!claimed.count) {
+      throw new ConflictException({
+        code: 'REFUND_INVALID_TRANSITION',
+        message: 'Refund status changed concurrently; reload and retry',
+      });
+    }
+    return delegate.findUnique({ where: { id } });
+  }
+
+  /** Approve, then immediately attempt processing (gateway or MANUAL). */
+  async approve(id: string, adminId?: string) {
+    const approved = await this.transition(id, 'APPROVED', {
+      approvedBy: adminId ?? null,
+    });
+    return this.process(approved);
+  }
+
+  private async process(row: any) {
+    const manualReason = manualRefundReason(row.method);
+    if (manualReason) {
+      const manual = await this.transition(row.id, 'MANUAL', {
+        note: manualReason,
+      });
+      emitAnalyticsEvent('refund_manual', {
+        orderId: row.orderId,
+        refundId: row.id,
+        method: row.method,
+        amount: row.amount,
+        status: 'MANUAL',
+      });
+      return this.present(manual);
+    }
+    const processing = await this.transition(row.id, 'PROCESSING');
+    try {
+      const gatewayRef = await this.gatewayRefund(processing);
+      return this.complete(processing, gatewayRef, 'Gateway refund completed');
+    } catch (err: any) {
+      const failed = await this.transition(row.id, 'FAILED', {
+        note: `Gateway refund failed: ${String(err?.message || err).slice(0, 300)}`,
+      });
+      emitAnalyticsEvent('refund_failed', {
+        orderId: row.orderId,
+        refundId: row.id,
+        method: row.method,
+        amount: row.amount,
+        status: 'FAILED',
+      });
+      return this.present(failed);
+    }
+  }
+
+  private async gatewayRefund(row: any): Promise<string> {
+    if (String(row.method).toUpperCase() !== 'STRIPE') {
+      // manualRefundReason() routes everything else to MANUAL, so
+      // reaching here means a new gateway was enabled without an
+      // adapter — refuse rather than fake success.
+      throw new Error(`No verified refund adapter for ${row.method}`);
+    }
+    const stripe =
+      this.stripeClient ||
+      new (require('stripe'))(process.env.STRIPE_SECRET_KEY);
+    const payment = row.paymentId
+      ? await this.prisma.payment.findUnique({ where: { id: row.paymentId } })
+      : null;
+    const sessionId = payment?.transactionId;
+    if (!sessionId) throw new Error('Original Stripe session not found');
+    const session = await stripe.checkout.sessions.retrieve(sessionId);
+    const paymentIntent =
+      typeof session.payment_intent === 'string'
+        ? session.payment_intent
+        : session.payment_intent?.id;
+    if (!paymentIntent) throw new Error('Stripe payment_intent not found');
+    const refund = await stripe.refunds.create({
+      payment_intent: paymentIntent,
+      amount: Math.round(Number(row.amount) * 100),
+    });
+    if (!['succeeded', 'pending'].includes(String(refund.status))) {
+      throw new Error(`Stripe refund status: ${refund.status}`);
+    }
+    return refund.id;
+  }
+
+  /** Admin confirms the money was actually returned manually. */
+  async manualConfirm(
+    id: string,
+    input: { confirmed?: boolean; note?: string; reference?: string },
+    adminId?: string,
+  ) {
+    if (input?.confirmed !== true) {
+      throw new BadRequestException(
+        'confirmed=true is required: only confirm after the customer actually received the refund',
+      );
+    }
+    const delegate = this.delegate();
+    const row = await delegate.findUnique({ where: { id } });
+    if (!row) throw new NotFoundException('Refund not found');
+    if (row.status !== 'MANUAL') {
+      throw new ConflictException({
+        code: 'REFUND_INVALID_TRANSITION',
+        message: `Only a MANUAL refund can be manual-confirmed (current: ${row.status})`,
+      });
+    }
+    const note = [
+      input.note ? String(input.note).slice(0, 400) : 'Manual refund confirmed by admin',
+      adminId ? `by ${adminId}` : '',
+    ]
+      .filter(Boolean)
+      .join(' ');
+    return this.complete(
+      row,
+      input.reference ? String(input.reference).slice(0, 200) : null,
+      note,
+    );
+  }
+
+  async fail(id: string, note?: string) {
+    const row = await this.transition(id, 'FAILED', {
+      note: note ? String(note).slice(0, 500) : 'Refund rejected/failed by admin',
+    });
+    return this.present(row);
+  }
+
+  /** COMPLETED is the only point order money state changes. */
+  private async complete(row: any, gatewayRef: string | null, note: string) {
+    const completed = await this.transition(row.id, 'COMPLETED', {
+      gatewayRef,
+      note,
+      completedAt: new Date(),
+    });
+    const order = await this.prisma.order.findUnique({
+      where: { id: row.orderId },
+    });
+    if (order) {
+      const paid = Number(order.paidAmount) || 0;
+      const remaining = Math.round((paid - Number(row.amount)) * 100) / 100;
+      await this.prisma.order.update({
+        where: { id: order.id },
+        data:
+          remaining <= 0.01
+            ? { paymentStatus: 'REFUNDED', paidAmount: 0 }
+            : { paidAmount: remaining },
+      });
+    }
+    emitAnalyticsEvent('refund_completed', {
+      orderId: row.orderId,
+      refundId: row.id,
+      method: row.method,
+      amount: row.amount,
+      status: 'COMPLETED',
+    });
+    return this.present(completed);
+  }
+}

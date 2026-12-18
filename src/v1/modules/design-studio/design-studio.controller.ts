@@ -17,12 +17,14 @@ import { KioskAuthGuard, KioskOrAdminGuard } from '../../shared/guards/kiosk-aut
 import { DesignStudioService } from './design-studio.service';
 import { CreateDesignJobDto } from './dto/create-design-job.dto';
 import { ReprintDesignJobDto } from './dto/reprint-design-job.dto';
+import { IdempotencyInterceptor } from '../../common/idempotency.interceptor';
 
 @Controller('v1/design-studio')
 export class DesignStudioController {
   constructor(private readonly designStudioService: DesignStudioService) {}
 
   @Throttle({ default: { limit: 20, ttl: 60000 } })
+  @UseInterceptors(IdempotencyInterceptor)
   @Post('jobs')
   @HttpCode(HttpStatus.CREATED)
   async createJob(@Body() dto: CreateDesignJobDto) {
@@ -61,6 +63,7 @@ export class DesignStudioController {
   }
 
   @Throttle({ default: { limit: 10, ttl: 60000 } })
+  @UseInterceptors(IdempotencyInterceptor)
   @Post('reprint/:token')
   @HttpCode(HttpStatus.OK)
   async reprint(

@@ -24,4 +24,11 @@ export class ReprintUnifiedDto {
   @IsOptional()
   @IsString()
   printerName?: string;
+
+  /** Idempotency key (or Idempotency-Key header): retry returns the
+   *  original result instead of creating a duplicate. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  clientRequestId?: string;
 }
