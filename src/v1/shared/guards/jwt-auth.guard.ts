@@ -3,11 +3,13 @@ import {
   CanActivate,
   ExecutionContext,
   UnauthorizedException,
+  ServiceUnavailableException,
   SetMetadata,
   Optional,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import * as jwt from 'jsonwebtoken';
+import { PrismaService } from '../prisma/prisma.service';
 
 /** Routes an authenticated-but-unapproved user may still reach
  *  (e.g. GET /v1/auth/me, which the pending-approval page polls). */
@@ -26,11 +28,50 @@ export function jwtSecret(): string {
   return 'dev-only-insecure-jwt-secret-change-me';
 }
 
+/**
+ * Revocation check (gap wave-2): a JWT alone is not enough. The user
+ * row must still exist, the token's tv claim must equal the current
+ * User.tokenVersion (logout / password change / role change / demote
+ * bumps it, killing every older token immediately), and role +
+ * approval are read fresh from the DB — a demoted or un-approved
+ * admin loses access on the next request, not after 7 days.
+ * Returns the fresh identity, or null when revoked/unknown.
+ */
+export async function verifyTokenIdentity(
+  prisma: any,
+  decoded: any,
+): Promise<any | null> {
+  if (!prisma?.user?.findUnique) return decoded; // unit tests w/o DB
+  const user = await prisma.user.findUnique({
+    where: { id: decoded.sub },
+    select: {
+      id: true,
+      email: true,
+      role: true,
+      isApproved: true,
+      tokenVersion: true,
+    },
+  });
+  if (!user) return null; // deleted admin: token is dead
+  if ((decoded.tv ?? 0) !== (user.tokenVersion ?? 0)) return null;
+  return {
+    ...decoded,
+    sub: user.id,
+    email: user.email,
+    role: user.role,
+    isApproved: user.isApproved,
+    tv: user.tokenVersion ?? 0,
+  };
+}
+
 @Injectable()
 export class JwtAuthGuard implements CanActivate {
-  constructor(@Optional() private readonly reflector?: Reflector) {}
+  constructor(
+    @Optional() private readonly reflector?: Reflector,
+    @Optional() private readonly prisma?: PrismaService,
+  ) {}
 
-  canActivate(context: ExecutionContext): boolean {
+  async canActivate(context: ExecutionContext): Promise<boolean> {
     const request = context.switchToHttp().getRequest();
     const authHeader = request.headers.authorization;
 
@@ -39,40 +80,58 @@ export class JwtAuthGuard implements CanActivate {
     }
 
     const token = authHeader.split(' ')[1];
-
+    let decoded: any;
     try {
-      const decoded = jwt.verify(token, jwtSecret(), {
+      decoded = jwt.verify(token, jwtSecret(), {
         algorithms: ['HS256'], // Prevent algorithm confusion attacks
       }) as any;
-
-      // Block unapproved users from protected routes, except routes
-      // explicitly marked @AllowUnapproved() (own-profile check only).
-      const allowUnapproved = this.reflector?.getAllAndOverride<boolean>(
-        ALLOW_UNAPPROVED_KEY,
-        [context.getHandler(), context.getClass()],
-      );
-      if (!allowUnapproved && !decoded.isApproved && decoded.role !== 'SUPER_ADMIN') {
-        throw new UnauthorizedException('Account pending administrator approval');
-      }
-
-      request.user = decoded;
-      return true;
-    } catch (err) {
-      if (err instanceof UnauthorizedException) throw err;
+    } catch {
       throw new UnauthorizedException('Invalid or expired token');
     }
+
+    let identity: any;
+    try {
+      identity = await verifyTokenIdentity(this.prisma, decoded);
+    } catch {
+      // Fail closed: if revocation cannot be checked, admin access
+      // waits for the DB instead of trusting a possibly-revoked token.
+      throw new ServiceUnavailableException(
+        'Session check unavailable; please retry',
+      );
+    }
+    if (!identity) {
+      throw new UnauthorizedException(
+        'Session revoked; please log in again',
+      );
+    }
+
+    // Block unapproved users from protected routes, except routes
+    // explicitly marked @AllowUnapproved() (own-profile check only).
+    const allowUnapproved = this.reflector?.getAllAndOverride<boolean>(
+      ALLOW_UNAPPROVED_KEY,
+      [context.getHandler(), context.getClass()],
+    );
+    if (!allowUnapproved && !identity.isApproved && identity.role !== 'SUPER_ADMIN') {
+      throw new UnauthorizedException('Account pending administrator approval');
+    }
+
+    request.user = identity;
+    return true;
   }
 }
 
 /**
  * Optional admin identity for endpoints that are public by default but
  * widen for admins (e.g. template list ?includeInactive=true). Never
- * throws: a missing/invalid/non-admin token simply leaves req.user
- * unset, and the handler decides whether the widened view is allowed.
+ * throws: a missing/invalid/revoked/non-admin token simply leaves
+ * req.user unset, and the handler decides whether the widened view
+ * is allowed.
  */
 @Injectable()
 export class OptionalAdminGuard implements CanActivate {
-  canActivate(context: ExecutionContext): boolean {
+  constructor(@Optional() private readonly prisma?: PrismaService) {}
+
+  async canActivate(context: ExecutionContext): Promise<boolean> {
     const request = context.switchToHttp().getRequest();
     const authHeader = request.headers?.authorization;
     if (authHeader?.startsWith('Bearer ')) {
@@ -80,14 +139,16 @@ export class OptionalAdminGuard implements CanActivate {
         const decoded = jwt.verify(authHeader.split(' ')[1], jwtSecret(), {
           algorithms: ['HS256'],
         }) as any;
+        const identity = await verifyTokenIdentity(this.prisma, decoded);
         if (
-          ['ADMIN', 'SUPER_ADMIN'].includes(decoded.role) &&
-          (decoded.isApproved || decoded.role === 'SUPER_ADMIN')
+          identity &&
+          ['ADMIN', 'SUPER_ADMIN'].includes(identity.role) &&
+          (identity.isApproved || identity.role === 'SUPER_ADMIN')
         ) {
-          request.user = decoded;
+          request.user = identity;
         }
       } catch {
-        // Anonymous/invalid token: public view only.
+        // Anonymous/invalid/revoked token: public view only.
       }
     }
     return true;

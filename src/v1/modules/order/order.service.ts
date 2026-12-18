@@ -22,6 +22,7 @@ import { assertServiceEnabled } from '../config/app-config';
 import { selectPrinterForRole } from '../config/shop-config';
 import { findFileOwnerKioskId } from '../../shared/storage/file-ownership';
 import { tryNormalizeBdPhoneNumber } from '../../common/utils/phone.util';
+import { mulQty } from '../../common/money';
 
 export interface CreateOrderInput {
   kioskId: string;
@@ -198,7 +199,7 @@ export class OrderService {
 
     // DB Config price (admin page); env only seeds initial defaults.
     const rate = isColor ? appConfig.colorPrice : appConfig.bwPrice;
-    const totalAmount = pageCount * rate * copyCount;
+    const totalAmount = mulQty(rate, pageCount * copyCount);
 
     // No public /uploads fileUrl (static uploads are not served in
     // prod): payments/order dispatch resolve a signed URL from filePath.

@@ -19,6 +19,7 @@ import {
 } from './app-config';
 import { retentionPolicy } from '../../common/retention';
 import { PrismaService } from '../../shared/prisma/prisma.service';
+import { fromPaisa, money, mulQty, toPaisa } from '../../common/money';
 
 /**
  * Single-row admin configuration. GET returns the flat row plus nested
@@ -152,7 +153,7 @@ export class ConfigService {
           `${label} must be a number greater than 0 and at most 100000`,
         );
       }
-      return Math.round(n * 100) / 100;
+      return money(n);
     };
     const bool = (v: any, label: string) => {
       if (v === undefined) return undefined;
@@ -196,14 +197,14 @@ export class ConfigService {
     }
     // visitingCard100 <-> per-card price stay in sync (legacy mirror).
     if (out.priceDesignVisitingCard !== undefined && data.visitingCard100 === undefined) {
-      out.visitingCard100 =
-        Math.round((out.priceDesignVisitingCard as number) * 10000) / 100;
+      out.visitingCard100 = mulQty(out.priceDesignVisitingCard as number, 100);
     } else if (
       out.visitingCard100 !== undefined &&
       out.priceDesignVisitingCard === undefined
     ) {
+      // Per-card price is Decimal(12,2) like all money: 255.00/100 = 2.55.
       out.priceDesignVisitingCard =
-        Math.round(((out.visitingCard100 as number) / 100) * 10000) / 10000;
+        fromPaisa(Math.round(toPaisa(out.visitingCard100 as number) / 100));
     }
 
     for (const name of SERVICE_NAMES as ServiceName[]) {

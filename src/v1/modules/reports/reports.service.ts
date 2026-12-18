@@ -62,7 +62,7 @@ export class ReportsService {
 
   /**
    * GET /v1/reports/day-end?date=YYYY-MM-DD&kioskId=<deviceId>
-   * Money is counted by payment time in Asia/Dhaka. shopDue is what
+   * Money is counted by settlement time (settledAt) in Asia/Dhaka. shopDue is what
    * the shop pays the platform at day end (commission minus gateway
    * money the platform already holds); see reports.util.
    */
@@ -82,10 +82,19 @@ export class ReportsService {
     });
     const rawPayments = await this.db.payment.findMany({
       where: {
-        createdAt: { gte: range.start, lt: range.end },
-        // Settled money only: gateway/Stripe init rows and zero-amount
-        // CASH-INTENT markers are created BEFORE payment and must not
-        // inflate day-end revenue/commission for unpaid orders.
+        // Settlement day, not init day: a gateway session created
+        // before midnight but paid after counts on the paid day.
+        // Legacy rows backfilled without settledAt fall back to
+        // createdAt. Only SETTLED money counts — INITIATED gateway
+        // sessions / cash intents are not revenue.
+        status: 'SETTLED',
+        OR: [
+          { settledAt: { gte: range.start, lt: range.end } },
+          {
+            settledAt: null,
+            createdAt: { gte: range.start, lt: range.end },
+          },
+        ],
         amount: { gt: 0 },
         order: {
           paymentStatus: 'COMPLETED',
@@ -97,9 +106,9 @@ export class ReportsService {
           select: { kioskId: true, serviceType: true, paymentStatus: true },
         },
       },
-      orderBy: { createdAt: 'asc' },
+      orderBy: { settledAt: 'asc' },
     });
-    // One settled row per order: repeated init attempts create several
+    // One settled row per order (belt-and-braces for legacy rows): repeated init attempts create several
     // Payment rows for the same order; counting all of them would
     // double-count revenue. (No partial-payment flow exists yet; if
     // one is added this must sum by payment state instead.)
@@ -135,8 +144,8 @@ export class ReportsService {
     }
     const rateOf = (deviceId: string) => {
       const k = kiosks.find((x: any) => x.deviceId === deviceId);
-      const rate = Number(k?.commissionRate);
-      return Number.isFinite(rate) && rate >= 0 && rate <= 100 ? rate : 15;
+      const rate = round2(k?.commissionRate ?? 15);
+      return rate >= 0 && rate <= 100 ? rate : 15;
     };
     // Include kiosks with zero payments so the shop desk sees its row.
     const deviceIds = new Set<string>([
