@@ -1,9 +1,11 @@
 import { Module } from '@nestjs/common';
 import { KioskService } from './kiosk.service';
-import { KioskController } from './kiosk.controller';
+import { KioskController, KiosksController } from './kiosk.controller';
+import { ReportsModule } from '../reports/reports.module';
 
 @Module({
-  controllers: [KioskController],
+  imports: [ReportsModule],
+  controllers: [KioskController, KiosksController],
   providers: [KioskService],
 })
 export class KioskModule {}

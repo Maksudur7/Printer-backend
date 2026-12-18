@@ -6,6 +6,12 @@ import { StorageService } from '../../shared/storage/storage.service';
 import { designSheets } from '../design-studio/design-pricing';
 import { retentionDays } from '../../common/retention';
 import { gatewayConfig, notConfigured, amountCoversOrder, sslcommerzInitPayload, bkashCreatePayload, parseGatewayCallback, GatewayMethod } from './gateways';
+import {
+  assertPaymentMethodEnabled,
+  assertShopNotLocked,
+  parseShopLocks,
+  selectPrinterForRole,
+} from '../config/shop-config';
 
 @Injectable()
 export class PaymentsService {
@@ -73,12 +79,27 @@ export class PaymentsService {
       where: { deviceId: order.kioskId },
       include: { printers: { where: { isActive: true } } },
     });
-    let selectedPrinter: any = null;
-    if (kiosk?.printers?.length > 0) {
-      selectedPrinter = order.isColor
-        ? kiosk.printers.find((p: any) => p.supportsColor) || kiosk.printers[0]
-        : kiosk.printers.find((p: any) => p.supportsBW) || kiosk.printers[0];
-    }
+    // Admin printer routing: service role -> admin default -> agent
+    // default -> colour/BW capability.
+    const printerRole =
+      order.serviceType === 'PHOTO_STUDIO'
+        ? 'photo'
+        : order.serviceType === 'DOCUMENT_SERVICE'
+          ? 'document'
+          : order.serviceType === 'TEMPLATE_STUDIO'
+            ? 'template'
+            : order.serviceType === 'DESIGN_STUDIO'
+              ? 'design'
+              : order.serviceType === 'GENERAL_PRINT'
+                ? 'upload'
+                : order.isColor
+                  ? 'color'
+                  : 'bw';
+    const selectedPrinter: any = selectPrinterForRole(
+      kiosk?.printers,
+      printerRole as any,
+      order.isColor,
+    );
     try {
       await (this.prisma as any).printJob?.create({ data: {
         orderId: order.id, kioskId: order.kioskId, status: 'QUEUED',
@@ -134,6 +155,30 @@ export class PaymentsService {
     });
   }
 
+  /**
+   * Per-shop payment switches: a method the shop disabled is rejected
+   * with 400 { code: 'PAYMENT_METHOD_DISABLED' } before any gateway
+   * session/intent is created. CARD gates STRIPE + SSLCOMMERZ;
+   * BKASH/NAGAD/CASH gate themselves. If the kiosk row cannot be
+   * read the check fails open (global default = all methods) rather
+   * than blocking payment on an infra error.
+   */
+  private async assertShopPaymentMethod(order: any, method: string) {
+    const kiosk: any = await (this.prisma as any).kiosk
+      ?.findUnique({
+        where: { deviceId: order.kioskId },
+        select: { paymentMethods: true, shopLocked: true },
+      })
+      .catch(() => null);
+    if (kiosk) {
+      // Admin-locked shop: no new payment init / cash intent either
+      // (403 SHOP_LOCKED). Confirming an already-recorded cash intent
+      // and gateway callbacks for money already taken stay allowed.
+      assertShopNotLocked(parseShopLocks(kiosk));
+      assertPaymentMethodEnabled(kiosk.paymentMethods, method);
+    }
+  }
+
   async initPayment(orderId: string, method?: string) {
     const order = await this.prisma.order.findUnique({ where: { id: orderId } });
     if (!order) {
@@ -144,7 +189,11 @@ export class PaymentsService {
       throw new BadRequestException('Order is already paid');
     }
 
-    const selectedMethod = (method || 'STRIPE').toUpperCase();
+    // CARD is the shop-level switch name; the card gateway is Stripe.
+    const requestedMethod = (method || 'STRIPE').toUpperCase();
+    const selectedMethod =
+      requestedMethod === 'CARD' ? 'STRIPE' : requestedMethod;
+    await this.assertShopPaymentMethod(order, selectedMethod);
 
     if (['SSLCOMMERZ', 'BKASH', 'NAGAD'].includes(selectedMethod)) {
       return this.initGatewayPayment(order, selectedMethod as GatewayMethod);
@@ -428,6 +477,10 @@ export class PaymentsService {
       return { message: 'Order already paid', orderId, success: true,
         alreadyPaid: true };
     }
+    // Shop switched cash off: no new cash intent. (Confirming an
+    // intent recorded before the switch stays allowed — the customer
+    // already chose cash; see confirmCashPayment.)
+    await this.assertShopPaymentMethod(order, 'CASH');
     await this.prisma.payment.create({
       data: {
         orderId: order.id,
