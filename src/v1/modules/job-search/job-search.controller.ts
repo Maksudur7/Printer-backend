@@ -1,9 +1,10 @@
-import { Controller, Get, Post, Query, Body, Headers, HttpCode, HttpStatus, BadRequestException } from '@nestjs/common';
+import { Controller, Get, Post, Query, Body, Headers, HttpCode, HttpStatus, BadRequestException, UseInterceptors } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import { JobSearchService } from './job-search.service';
 import { OtpService } from './otp.service';
 import { ReprintUnifiedDto } from './dto/reprint-unified.dto';
 import { normalizeBdPhoneNumber } from '../../common/utils/phone.util';
+import { IdempotencyInterceptor } from '../../common/idempotency.interceptor';
 
 @Controller('v1/search')
 export class JobSearchController {
@@ -12,11 +13,28 @@ export class JobSearchController {
     private readonly otp: OtpService,
   ) {}
 
+  // PIN via x-customer-pin header (preferred: query strings land in
+  // logs/proxies). ?pin= still accepted for old clients — deprecated.
+  // POST /v1/search with { q, pin } body also works (see below).
   @Throttle({ default: { limit: 20, ttl: 60000 } })
   @Get()
   async search(@Query('q') query: string, @Query('pin') pin?: string,
-               @Headers('x-search-token') token?: string) {
-    return this.jobSearchService.search(query, { pin, token });
+               @Headers('x-search-token') token?: string,
+               @Headers('x-customer-pin') pinHeader?: string) {
+    return this.jobSearchService.search(query, { pin: pinHeader || pin, token });
+  }
+
+  @Throttle({ default: { limit: 20, ttl: 60000 } })
+  @Post()
+  @HttpCode(HttpStatus.OK)
+  async searchPost(
+    @Body() body: { q?: string; query?: string; pin?: string },
+    @Headers('x-search-token') token?: string,
+    @Headers('x-customer-pin') pinHeader?: string,
+  ) {
+    const q = body?.q || body?.query;
+    if (!q) throw new BadRequestException('q is required');
+    return this.jobSearchService.search(q, { pin: pinHeader || body?.pin, token });
   }
 
   @Throttle({ default: { limit: 5, ttl: 60000 } })
@@ -37,6 +55,7 @@ export class JobSearchController {
   }
 
   @Throttle({ default: { limit: 10, ttl: 60000 } })
+  @UseInterceptors(IdempotencyInterceptor)
   @Post('reprint')
   @HttpCode(HttpStatus.OK)
   async reprint(@Body() dto: ReprintUnifiedDto) {

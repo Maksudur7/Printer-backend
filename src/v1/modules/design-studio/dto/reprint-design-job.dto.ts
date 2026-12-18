@@ -13,4 +13,11 @@ export class ReprintDesignJobDto {
   @Min(1)
   @Max(10000)
   copyCount?: number;
+
+  /** Idempotency key (or Idempotency-Key header): retry returns the
+   *  original result instead of creating a duplicate. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  clientRequestId?: string;
 }

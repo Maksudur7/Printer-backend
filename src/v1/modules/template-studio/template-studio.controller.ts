@@ -19,12 +19,14 @@ import {
   CreateTemplateJobDto,
   ReprintTemplateJobDto,
 } from './dto/create-template-job.dto';
+import { IdempotencyInterceptor } from '../../common/idempotency.interceptor';
 
 @Controller('v1/template-studio')
 export class TemplateStudioController {
   constructor(private readonly templateStudioService: TemplateStudioService) {}
 
   @Throttle({ default: { limit: 20, ttl: 60000 } })
+  @UseInterceptors(IdempotencyInterceptor)
   @Post('jobs')
   @HttpCode(HttpStatus.CREATED)
   async createJob(@Body() dto: CreateTemplateJobDto) {
@@ -76,6 +78,7 @@ export class TemplateStudioController {
   }
 
   @Throttle({ default: { limit: 10, ttl: 60000 } })
+  @UseInterceptors(IdempotencyInterceptor)
   @Post('reprint/:token')
   @HttpCode(HttpStatus.OK)
   async reprint(

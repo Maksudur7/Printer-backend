@@ -1,4 +1,4 @@
-import { IsNotEmpty, IsOptional, IsString, IsNumber, IsEnum, Min, Max } from 'class-validator';
+import { IsNotEmpty, IsOptional, IsString, IsNumber, IsEnum, Min, Max, MaxLength } from 'class-validator';
 import { Type } from 'class-transformer';
 import { PaperType } from '@prisma/client';
 
@@ -21,4 +21,11 @@ export class ReprintPhotoJobDto {
   @IsOptional()
   @IsString()
   printerName?: string;
+
+  /** Idempotency key (or Idempotency-Key header): retry returns the
+   *  original result instead of creating a duplicate. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  clientRequestId?: string;
 }

@@ -15,6 +15,10 @@ import {
   maskPhoneNumber,
 } from '../../common/utils/phone.util';
 import { ReprintUnifiedDto } from './dto/reprint-unified.dto';
+import {
+  isServiceToken,
+  normalizeServiceToken,
+} from '../../common/utils/token.util';
 import { OtpService } from './otp.service';
 import { UnauthorizedException, Optional } from '@nestjs/common';
 
@@ -45,15 +49,11 @@ export class JobSearchService {
 
     const q = query.trim();
 
-    // Check if query matches Token format: (PH|DS|DC|PR)-YYYYMMDD-XXXX
-    const tokenRegex = /^(PH|DS|DC|TP|PR)-\d{8}-[A-Za-z0-9]{4}$/i;
-    if (tokenRegex.test(q)) {
-      return this.searchByToken(q.toUpperCase());
-    }
-
-    // Check if query could be a token without strict format (e.g. user typed lowercase or prefix)
-    if (/^(PH|DS|DC|TP)-/i.test(q)) {
-      return this.searchByToken(q.toUpperCase());
+    // Token format: (PH|DS|DC|TP|PR)-YYYYMMDD-XXXXXXXX (new, 8-char
+    // segment); legacy 4-char tokens from old receipts still match.
+    const normalizedToken = normalizeServiceToken(q);
+    if (isServiceToken(normalizedToken) || /^(PH|DS|DC|TP)-/i.test(q)) {
+      return this.searchByToken(normalizedToken);
     }
 
     // Try parsing as Phone Number
@@ -75,12 +75,13 @@ export class JobSearchService {
     const customer = await this.prisma.customer.findUnique({ where: { phone } });
     if (!customer) throw new NotFoundException('Customer not found');
     if (customer.pinHash && auth.pin) {
-      await this.customerService.verifyCustomerPin(phone, auth.pin);
-      return;
+      const ok = await this.customerService.verifyCustomerPin(phone, auth.pin);
+      if (ok) return;
+      throw new UnauthorizedException('Incorrect PIN');
     }
     throw new UnauthorizedException(
       customer.pinHash
-        ? 'PIN required: ?pin=XXXX or OTP token'
+        ? 'PIN required: send x-customer-pin header (or POST body pin), or OTP token'
         : 'OTP verification required: POST /v1/search/otp/request');
   }
 
@@ -253,7 +254,7 @@ export class JobSearchService {
    * Unified Reprint: Handles any token (PH, DS, DC) automatically
    */
   async reprint(dto: ReprintUnifiedDto) {
-    const token = dto.token.trim().toUpperCase();
+    const token = normalizeServiceToken(dto.token);
     const prefix = token.slice(0, 2);
 
     if (prefix === 'PH') {

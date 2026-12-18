@@ -26,6 +26,7 @@ import { ReprintPhotoJobDto } from './dto/reprint-photo-job.dto';
 import { UpdateSettingsDto } from './dto/update-settings.dto';
 import { KioskAuthGuard, KioskOrAdminGuard } from '../../shared/guards/kiosk-auth.guard';
 import { isAcceptedPhotoUpload } from '../../common/utils/image-upload.util';
+import { IdempotencyInterceptor } from '../../common/idempotency.interceptor';
 
 // Shared multer filter for customer photo uploads: JPG/PNG/WEBP/BMP
 // plus HEIC/HEIF (converted to JPEG in the service; 415 if this
@@ -70,6 +71,8 @@ export class PhotoStudioController {
         fileSize: 20 * 1024 * 1024, // 20 MB max
       },
     }),
+    // After multer so body/file exist for the payload hash.
+    IdempotencyInterceptor,
   )
   async upload(
     @UploadedFile() file: Express.Multer.File,
@@ -150,6 +153,7 @@ export class PhotoStudioController {
   }
 
   @Throttle({ default: { limit: 10, ttl: 60000 } })
+  @UseInterceptors(IdempotencyInterceptor)
   @Post('reprint/:token')
   @HttpCode(HttpStatus.OK)
   async reprint(
