@@ -19,6 +19,9 @@ export class KioskService {
 
   async create(createKioskDto: CreateKioskDto) {
     const { name, deviceId, location } = createKioskDto;
+    const commissionRate = (createKioskDto as any).commissionRate !== undefined
+      ? KioskService.parseCommissionRate((createKioskDto as any).commissionRate)
+      : undefined;
 
     const frontendUrl = (process.env.FRONTEND_URL || 'http://localhost:3000').trim().replace(/\/$/, '');
     const targetUrl = `${frontendUrl}/upload?deviceId=${encodeURIComponent(deviceId)}`;
@@ -31,7 +34,7 @@ export class KioskService {
     }
     const apiSecret = crypto.randomBytes(32).toString('hex');
     const kiosk = await this.prisma.kiosk.create({
-      data: { name, deviceId, location, qrCodeUrl: qrCodeImage, status: 'ONLINE', apiSecret },
+      data: { name, deviceId, location, qrCodeUrl: qrCodeImage, status: 'ONLINE', apiSecret, ...(commissionRate !== undefined ? { commissionRate } : {}) } as any,
     });
     // apiSecret returned exactly once, at provisioning time.
     return { ...publicKiosk(kiosk), apiSecret };
@@ -180,12 +183,37 @@ export class KioskService {
   }
 
   // ৫. কিওস্ক ইনফো আপডেট করা
-  async updateInfo(deviceId: string, data: { name?: string; location?: string }) {
+  /** Validate a commission percent (0-100, decimals allowed). */
+  static parseCommissionRate(v: unknown): number {
+    const n = Number(v);
+    if (!Number.isFinite(n) || n < 0 || n > 100) {
+      throw new BadRequestException(
+        'commissionRate must be a number between 0 and 100 (percent)');
+    }
+    return Math.round(n * 100) / 100;
+  }
+
+  /** Admin: set this shop's platform commission percent. */
+  async setCommissionRate(deviceId: string, commissionRate: unknown) {
+    const rate = KioskService.parseCommissionRate(commissionRate);
+    const kiosk = await this.prisma.kiosk.findUnique({ where: { deviceId } });
+    if (!kiosk) throw new NotFoundException('Kiosk not found');
+    return publicKiosk(await this.prisma.kiosk.update({
+      where: { deviceId },
+      data: { commissionRate: rate } as any,
+    }));
+  }
+
+  async updateInfo(deviceId: string, data: { name?: string; location?: string; commissionRate?: number }) {
     const kiosk = await this.prisma.kiosk.findUnique({ where: { deviceId } });
     if (!kiosk) throw new NotFoundException('Kiosk not found');
     // Whitelist: body is untyped, so apiSecret/status/totalRevenue/
     // wifiPassword must never be mass-assignable through this route.
-    const safe: { name?: string; location?: string } = {};
+    const safe: { name?: string; location?: string; commissionRate?: number } = {};
+    if ((data as any)?.commissionRate !== undefined) {
+      safe.commissionRate =
+        KioskService.parseCommissionRate((data as any).commissionRate);
+    }
     if (typeof data?.name === 'string' && data.name.trim()) {
       safe.name = data.name.trim().slice(0, 200);
     }
@@ -194,7 +222,7 @@ export class KioskService {
     }
     return publicKiosk(await this.prisma.kiosk.update({
       where: { deviceId },
-      data: safe,
+      data: safe as any,
     }));
   }
 

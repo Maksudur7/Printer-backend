@@ -27,6 +27,7 @@ model Kiosk {
   inkLevel       Int         @default(100) // Percentage (0-100)
   lastError      String?     // Recording specific error messages
   totalRevenue   Float       @default(0)   // Total earnings of this device
+  commissionRate Float       @default(15)  // Platform commission % for this shop (admin-set, 0-100)
   lastHeartbeat  DateTime    @default(now())
   apiSecret      String?     // Shared secret for WebSocket auth
 
@@ -498,13 +499,51 @@ enum UserRole {
   USER
 }
 
+// Single-row admin configuration: EVERY price, service on/off switch and
+// the home banner live here (admin page edits this row; env vars only seed
+// the initial defaults when the row is first created).
 model Config {
   id              String   @id @default(uuid())
   bwPrice         Float    @default(2.0)
   colorPrice      Float    @default(5.0)
   photo4RPrice    Float    @default(20.0)
-  visitingCard100 Float    @default(250.0)
+  visitingCard100 Float    @default(250.0) // legacy mirror of priceDesignVisitingCard * 100
   paperThreshold  Int      @default(5)
+
+  // Design-studio per-copy prices (BDT, before paper/double-side multipliers)
+  priceDesignVisitingCard  Float @default(2.5)
+  priceDesignIdCardStudent Float @default(50.0)
+  priceDesignIdCardOffice  Float @default(50.0)
+  priceDesignBanner        Float @default(300.0)
+  priceDesignPoster        Float @default(100.0)
+  priceDesignLeaflet       Float @default(5.0)
+  priceDesignWeddingCard   Float @default(30.0)
+  priceDesignMiladCard     Float @default(10.0)
+  priceDesignCashMemo      Float @default(5.0)
+  priceDesignInvoice       Float @default(5.0)
+
+  // Document-studio per-page prices (BDT; colour = x1.5)
+  priceDocCvResume      Float @default(50.0)
+  priceDocBiodata       Float @default(50.0)
+  priceDocLegalDeed     Float @default(200.0)
+  priceDocAffidavit     Float @default(150.0)
+  priceDocGeneralTyping Float @default(30.0) // also the template-library rate
+  priceDocGovtForm      Float @default(50.0)
+
+  // Service on/off switches. Suit stays OFF until real photographed suit
+  // assets exist (placeholder drawings must not be sold).
+  photoEnabled     Boolean @default(true)
+  uploadEnabled    Boolean @default(true)
+  designEnabled    Boolean @default(true)
+  documentEnabled  Boolean @default(true)
+  templatesEnabled Boolean @default(true)
+  suitEnabled      Boolean @default(false)
+
+  // Home banner / offer (public GET via /v1/pricing + /v1/config)
+  bannerTitle  String  @default("")
+  bannerText   String  @default("")
+  bannerActive Boolean @default(false)
+
   updatedAt       DateTime @updatedAt
 }
 
@@ -561,6 +600,9 @@ model Template {
   margins     Json     @default("{}") // {top,right,bottom,left} in mm
   font        String   @default("Hind Siliguri")
   active      Boolean  @default(true)
+  featured    Boolean  @default(false) // admin pin: listed first
+  assetPath   String?  // uploaded asset key (PNG/JPG/PDF/SVG/HTML/JSON import)
+  assetKind   String?  // png | jpg | pdf | svg | html | json
   version     Int      @default(1)
   source      String   @default("builtin") // builtin | admin
   createdAt   DateTime @default(now())
@@ -569,6 +611,7 @@ model Template {
   @@index([category, subcategory])
   @@index([category, language, active])
   @@index([active])
+  @@index([featured, active])
 }
 
 // ============================================================================

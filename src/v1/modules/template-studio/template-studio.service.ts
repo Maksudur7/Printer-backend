@@ -17,6 +17,7 @@ import { generateUniqueToken } from '../../common/utils/token.util';
 import { toStorageAbsolutePath } from '../../common/utils/path.util';
 import { templateTotal } from '../design-studio/design-pricing';
 import { validateTemplateValues } from '../templates/templates.util';
+import { assertServiceEnabled, loadAppConfig } from '../config/app-config';
 import {
   CreateTemplateJobDto,
   ReprintTemplateJobDto,
@@ -94,6 +95,7 @@ export class TemplateStudioService {
   }
 
   async createTemplateJob(dto: CreateTemplateJobDto) {
+    const appConfig = await assertServiceEnabled(this.prisma, 'templates');
     const kiosk = await this.resolveKiosk(dto.kioskId);
 
     // Idempotent submit: same clientRequestId -> existing job, no
@@ -169,7 +171,7 @@ export class TemplateStudioService {
     });
 
     // Server-side pricing; any client-sent price is ignored.
-    const priced = templateTotal(Number(dto.copyCount) || 1, dto.isColor);
+    const priced = templateTotal(Number(dto.copyCount) || 1, dto.isColor, appConfig.documentPrices.GENERAL_TYPING);
     const paperSize = String(template.paper || 'A4');
     const orientation =
       template.orientation === 'landscape' ? 'landscape' : 'portrait';
@@ -207,6 +209,10 @@ export class TemplateStudioService {
       margins: template.margins ?? {},
       font: template.font ?? '',
       version: template.version ?? 1,
+      // Uploaded-asset templates (PNG/JPG/PDF/...): agent fetches this
+      // storage key to render/print the asset with the values.
+      assetPath: template.assetPath ?? null,
+      assetKind: template.assetKind ?? null,
     };
 
     let job: any;
@@ -478,9 +484,11 @@ export class TemplateStudioService {
       );
     }
     const kiosk = await this.resolveKiosk(dto.kioskId || job.kioskId);
+    const appConfig = await loadAppConfig(this.prisma);
     const priced = templateTotal(
       Number(dto.copyCount) || job.copyCount || 1,
       job.isColor,
+      appConfig.documentPrices.GENERAL_TYPING,
     );
     const updatedJob = await this.templateJobs.update({
       where: { token: job.token },

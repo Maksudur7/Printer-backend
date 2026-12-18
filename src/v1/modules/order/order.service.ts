@@ -18,6 +18,7 @@ import {
   sniffImageFormat,
 } from '../../common/utils/image-upload.util';
 import 'multer';
+import { assertServiceEnabled } from '../config/app-config';
 
 export interface CreateOrderInput {
   kioskId: string;
@@ -77,6 +78,12 @@ export class OrderService {
         'No file uploaded. Please select a file with key "file"',
       );
     }
+    // Admin service switch: upload-print off -> reject before storing.
+    const appConfig = await assertServiceEnabled(this.prisma, 'upload')
+      .catch((err) => {
+        if (file.path) fs.promises.unlink(file.path).catch(() => null);
+        throw err;
+      });
 
     // ১. কিওস্ক আছে কি না চেক করো (Foreign Key Error এড়াতে)
     const rawKioskId = (data.kioskId || '').toString().trim();
@@ -169,25 +176,8 @@ export class OrderService {
         ? data.isDuplex
         : String(data.isDuplex).toLowerCase() === 'true';
 
-    let rate: number;
-    try {
-      const config = await this.prisma.config.findFirst();
-      if (config) {
-        rate = isColor ? config.colorPrice : config.bwPrice;
-      } else {
-        rate = isColor
-          ? Number(process.env.PRICE_COLOR) || 5
-          : Number(process.env.PRICE_BW) || 2;
-      }
-    } catch {
-      rate = isColor
-        ? Number(process.env.PRICE_COLOR) || 5
-        : Number(process.env.PRICE_BW) || 2;
-    }
-    // Safety guard: if rate is 0 or invalid, fallback to standard pricing
-    if (!rate || rate <= 0) {
-      rate = isColor ? 5 : 2;
-    }
+    // DB Config price (admin page); env only seeds initial defaults.
+    const rate = isColor ? appConfig.colorPrice : appConfig.bwPrice;
     const totalAmount = pageCount * rate * copyCount;
 
     // No public /uploads fileUrl (static uploads are not served in

@@ -4,6 +4,7 @@ import {
   resolvePhotoOrderSettings,
   studioUnitPrice,
 } from '../photo-studio/studio-pricing';
+import { resolveAppConfig } from './app-config';
 import {
   DESIGN_SERVICES,
   DOCUMENT_TYPES,
@@ -26,18 +27,16 @@ export interface PricingConfigLike {
   colorPrice?: number | null;
   photo4RPrice?: number | null;
   updatedAt?: Date | string | null;
+  [key: string]: unknown;
 }
 
-const positive = (v: unknown, fallback: number): number => {
-  const n = Number(v);
-  return Number.isFinite(n) && n > 0 ? n : fallback;
-};
-
 export function buildPricingTable(config: PricingConfigLike | null | undefined) {
-  // Same fallbacks the charging code uses when Config is missing/invalid.
-  const bwPerPage = positive(config?.bwPrice, 2);
-  const colorPerPage = positive(config?.colorPrice, 5);
-  const photoBase4R = positive(config?.photo4RPrice, 20);
+  // DB Config row is authoritative for every price (admin page);
+  // env-seeded defaults only fill a missing row/field.
+  const resolved = resolveAppConfig(config);
+  const bwPerPage = resolved.bwPrice;
+  const colorPerPage = resolved.colorPrice;
+  const photoBase4R = resolved.photo4RPrice;
 
   const photoPresets: Record<string, {
     preset: string;
@@ -69,11 +68,11 @@ export function buildPricingTable(config: PricingConfigLike | null | undefined) 
     const minQuantity = designMinQuantity(serviceType);
     design[serviceType] = {
       serviceType,
-      unitPrice: designChargedUnitPrice(serviceType),
-      doubleSideUnitPrice: designChargedUnitPrice(serviceType, true),
+      unitPrice: designChargedUnitPrice(serviceType, false, resolved.designPrices[serviceType]),
+      doubleSideUnitPrice: designChargedUnitPrice(serviceType, true, resolved.designPrices[serviceType]),
       paperSize: normalizeDesignPaper(serviceType),
       minQuantity,
-      minTotal: designChargedTotal(serviceType, minQuantity).totalAmount,
+      minTotal: designChargedTotal(serviceType, minQuantity, false, resolved.designPrices[serviceType]).totalAmount,
     };
   }
 
@@ -85,8 +84,8 @@ export function buildPricingTable(config: PricingConfigLike | null | undefined) 
   for (const docType of DOCUMENT_TYPES) {
     document[docType] = {
       docType,
-      unitPricePerPage: documentTotal(docType, 1, 1, false).unitPrice,
-      colorUnitPricePerPage: documentTotal(docType, 1, 1, true).unitPrice,
+      unitPricePerPage: documentTotal(docType, 1, 1, false, resolved.documentPrices[docType]).unitPrice,
+      colorUnitPricePerPage: documentTotal(docType, 1, 1, true, resolved.documentPrices[docType]).unitPrice,
     };
   }
 
@@ -97,6 +96,18 @@ export function buildPricingTable(config: PricingConfigLike | null | undefined) 
     photo: { base4RPrice: photoBase4R, presets: photoPresets },
     design,
     document,
+    // Raw editable base prices for the admin price page (same values
+    // the design/document tables above are derived from).
+    basePrices: {
+      bwPrice: bwPerPage,
+      colorPrice: colorPerPage,
+      photo4RPrice: photoBase4R,
+      visitingCard100: resolved.visitingCard100,
+      design: resolved.designPrices,
+      document: resolved.documentPrices,
+    },
+    services: resolved.services,
+    banner: resolved.banner,
   };
 }
 
