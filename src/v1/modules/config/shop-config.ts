@@ -8,6 +8,7 @@ import {
   DOCUMENT_TYPES,
 } from '../design-studio/design-pricing';
 import type { ResolvedAppConfig } from './app-config';
+import { money, mulQty } from '../../common/money';
 
 /**
  * Per-shop (kiosk) settings: price overrides + enabled payment methods.
@@ -43,7 +44,7 @@ const MAX_PRICE = 100000;
 const isPlainObject = (v: unknown): v is Record<string, unknown> =>
   !!v && typeof v === 'object' && !Array.isArray(v);
 
-const round2 = (n: number) => Math.round(n * 100) / 100;
+const round2 = (n: number) => money(n);
 
 /** Positive price or null (strings that parse as numbers are accepted,
  *  matching the global Config update behaviour). */
@@ -219,7 +220,7 @@ export function applyPriceOverrides(
     // Legacy mirror stays in sync with the per-card design price.
     visitingCard100:
       parsed.designPrices?.VISITING_CARD !== undefined
-        ? round2(parsed.designPrices.VISITING_CARD * 100)
+        ? mulQty(parsed.designPrices.VISITING_CARD, 100)
         : config.visitingCard100,
     designPrices,
     documentPrices: { ...config.documentPrices, ...parsed.documentPrices },

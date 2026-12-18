@@ -76,7 +76,7 @@ describe('security hardening', () => {
     // Marker row for the operator cash-pending list: amount 0, unique
     // txnId, and crucially no order status change / dispatch.
     expect(prisma.payment.create).toHaveBeenCalledWith({
-      data: { orderId: 'o1', amount: 0, method: 'CASH',
+      data: { orderId: 'o1', amount: 0, method: 'CASH', status: 'INITIATED',
         transactionId: 'CASH-INTENT-o1' },
     });
     expect(prisma.order.update).not.toHaveBeenCalled();

@@ -5,6 +5,7 @@ import { UpdateKioskStatusDto } from './dto/update-kiosk.dto';
 import * as QRCode from 'qrcode';
 import { KioskStatus } from '@prisma/client';
 import * as crypto from 'crypto';
+import { addMoney, money } from '../../common/money';
 import {
   parsePaymentMethods,
   parsePriceOverrides,
@@ -194,7 +195,7 @@ export class KioskService {
     const kiosks = await this.prisma.kiosk.findMany();
     const online = kiosks.filter(k => k.status === 'ONLINE').length;
     const errors = kiosks.filter(k => ['OUT_OF_PAPER', 'OUT_OF_INK', 'SYSTEM_ERROR'].includes(k.status)).length;
-    const totalRev = kiosks.reduce((acc, k) => acc + (k.totalRevenue || 0), 0);
+    const totalRev = addMoney(...kiosks.map((k) => k.totalRevenue ?? 0));
 
     return {
         totalDevices: kiosks.length,
@@ -264,7 +265,7 @@ export class KioskService {
       throw new BadRequestException(
         'commissionRate must be a number between 0 and 100 (percent)');
     }
-    return Math.round(n * 100) / 100;
+    return money(n);
   }
 
   /** Admin: set this shop's platform commission percent. */

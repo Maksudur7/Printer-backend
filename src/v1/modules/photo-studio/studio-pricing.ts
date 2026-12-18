@@ -1,4 +1,6 @@
 /** Server-side studio price table (BDT). Client-sent unitPrice is IGNORED. */
+import { mulRate } from '../../common/money';
+
 export const STUDIO_PRICE_MULTIPLIERS: Record<string, number> = {
   stamp: 0.6, '4_stamp': 0.6, passport: 1, '4_passport': 1, '8_passport': 1.6,
   nid: 1, job: 1, visa: 1.2, us_visa: 1.2, '4r': 1, '4r_full': 1, family_4r: 1,
@@ -8,7 +10,7 @@ export const STUDIO_PRICE_MULTIPLIERS: Record<string, number> = {
 export function studioUnitPrice(base4R: number, preset?: string | null, sheetSize?: string | null): number {
   const key = String(preset || sheetSize || 'passport').trim().toLowerCase();
   const mult = STUDIO_PRICE_MULTIPLIERS[key] ?? STUDIO_PRICE_MULTIPLIERS[String(sheetSize || '').toLowerCase()] ?? 1;
-  return Math.round(base4R * mult * 100) / 100;
+  return mulRate(base4R, mult);
 }
 export function clampCopies(n: any): number {
   const v = Math.floor(Number(n) || 1);
