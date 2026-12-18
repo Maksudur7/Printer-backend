@@ -100,7 +100,7 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
     const clean = relPath.replace(/^uploads\//, '');
     this.sendPrintJob(order.kioskId, {
       orderId: order.id, orderNumber: order.orderNumber,
-      fileUrl: this.storage ? this.storage.getSignedUrl(clean, 6 * 3600) : null,
+      fileUrl: this.storage ? this.storage.getSignedUrl(clean, 6 * 3600, order.kioskId) : null,
       filePath: relPath, fileName: order.fileName,
       pageCount: job.pageCount ?? order.pageCount,
       copyCount: serviceType === 'DESIGN_STUDIO'

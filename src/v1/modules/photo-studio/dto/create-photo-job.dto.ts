@@ -9,8 +9,10 @@ import {
   Matches,
   Min,
   Max,
+  MaxLength,
 } from 'class-validator';
 import { Type, Transform } from 'class-transformer';
+import { BD_PHONE_PATTERN, transformBdPhone } from '../../../common/utils/phone.util';
 import { PaperType } from '@prisma/client';
 import {
   PHOTO_PRESETS,
@@ -24,8 +26,10 @@ export class CreatePhotoJobDto {
   @IsString()
   kioskId: string;
 
+  // +880 / spaces / Bengali digits accepted, stored as 01XXXXXXXXX.
   @IsOptional()
-  @IsString()
+  @Transform(transformBdPhone)
+  @Matches(BD_PHONE_PATTERN, { message: 'সঠিক ১১ ডিজিটের মোবাইল নম্বর দিন' })
   phone?: string;
 
   @IsOptional()
@@ -147,4 +151,11 @@ export class CreatePhotoJobDto {
   @IsOptional()
   @IsIn(PHOTO_PAPERS as unknown as string[])
   paper?: string;
+
+  /** Idempotency key (or Idempotency-Key header): retry returns the
+   *  original result instead of creating a duplicate. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  clientRequestId?: string;
 }

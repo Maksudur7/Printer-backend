@@ -8,9 +8,11 @@ import {
   Min,
   Max,
   MaxLength,
+  Matches,
   IsObject,
 } from 'class-validator';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
+import { BD_PHONE_PATTERN, transformBdPhone } from '../../../common/utils/phone.util';
 import { DesignService } from '@prisma/client';
 
 export class CreateDesignJobDto {
@@ -19,9 +21,10 @@ export class CreateDesignJobDto {
   @MaxLength(128)
   kioskId: string;
 
+  // +880 / spaces / Bengali digits accepted, stored as 01XXXXXXXXX.
   @IsOptional()
-  @IsString()
-  @MaxLength(20)
+  @Transform(transformBdPhone)
+  @Matches(BD_PHONE_PATTERN, { message: 'সঠিক ১১ ডিজিটের মোবাইল নম্বর দিন' })
   phone?: string;
 
   @IsOptional()
@@ -66,4 +69,11 @@ export class CreateDesignJobDto {
   @Type(() => Number)
   @IsNumber()
   unitPrice?: number = 2.5;
+
+  /** Idempotency key (or Idempotency-Key header): retry returns the
+   *  original result instead of creating a duplicate. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  clientRequestId?: string;
 }
