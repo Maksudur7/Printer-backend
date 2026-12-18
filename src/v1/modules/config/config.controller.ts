@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Body, UseGuards } from '@nestjs/common';
+import { Controller, Get, Post, Patch, Body, UseGuards } from '@nestjs/common';
 import { ConfigService } from './config.service';
 import { JwtAuthGuard } from '../../shared/guards/jwt-auth.guard';
 import { RolesGuard, Roles } from '../../shared/guards/roles.guard';
@@ -21,10 +21,29 @@ export class ConfigController {
     return this.configService.retention();
   }
 
+  // Public home banner/offer: { title, text, active }
+  // (also included in GET /v1/pricing and GET /v1/config)
+  @Get('banner')
+  getBanner() {
+    return this.configService.banner();
+  }
+
+  // Admin price/service/banner page: one endpoint for every field.
+  // Body: flat prices + designPrices{} + documentPrices{} +
+  // services{photo,upload,design,document,templates,suit} +
+  // banner{title,text,active} (see ConfigService). POST kept for
+  // existing clients; PATCH is the same update.
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('ADMIN', 'SUPER_ADMIN')
   @Post()
-  updateConfig(@Body() data: { bwPrice?: number; colorPrice?: number; photo4RPrice?: number; visitingCard100?: number; paperThreshold?: number }) {
+  updateConfig(@Body() data: Record<string, unknown>) {
+    return this.configService.update(data);
+  }
+
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('ADMIN', 'SUPER_ADMIN')
+  @Patch()
+  patchConfig(@Body() data: Record<string, unknown>) {
     return this.configService.update(data);
   }
 }

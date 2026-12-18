@@ -34,6 +34,10 @@ import {
   sniffImageFormat,
 } from '../../common/utils/image-upload.util';
 import { Optional } from '@nestjs/common';
+import {
+  assertServiceEnabled,
+  isSuitRequested,
+} from '../config/app-config';
 
 @Injectable()
 export class PhotoStudioService {
@@ -79,6 +83,17 @@ export class PhotoStudioService {
   async createPhotoJob(dto: CreatePhotoJobDto, file?: Express.Multer.File) {
     if (!file) {
       throw new BadRequestException('ছবি আপলোড করা বাধ্যতামূলক');
+    }
+    // Admin switches: photo off rejects the order; suit off (default)
+    // rejects suit requests while plain photo orders still work.
+    try {
+      const appConfig = await assertServiceEnabled(this.prisma, 'photo');
+      if (isSuitRequested(dto.suitType) && !appConfig.services.suit) {
+        await assertServiceEnabled(this.prisma, 'suit');
+      }
+    } catch (err) {
+      if (file.path) fs.promises.unlink(file.path).catch(() => null);
+      throw err;
     }
 
     const kiosk = await this.resolveKiosk(dto.kioskId);
@@ -804,6 +819,9 @@ export class PhotoStudioService {
    * ৬. Settings Update (AI প্রসেসিং প্যারামিটার পরিবর্তন)
    */
   async updateSettings(jobId: string, dto: UpdateSettingsDto) {
+    if (isSuitRequested(dto.suitType)) {
+      await assertServiceEnabled(this.prisma, 'suit');
+    }
     const job = await this.findById(jobId);
 
     const settings = resolvePhotoOrderSettings({

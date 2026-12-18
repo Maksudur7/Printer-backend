@@ -57,6 +57,9 @@ export interface TemplateInput {
   margins?: unknown;
   font?: string;
   active?: boolean;
+  featured?: boolean;
+  assetPath?: string | null;
+  assetKind?: string | null;
   version?: number;
   source?: string;
 }
@@ -260,6 +263,15 @@ export function validateTemplateInput(
   if (input.active !== undefined && typeof input.active !== 'boolean') {
     errors.push('active must be a boolean');
   }
+  if (input.featured !== undefined && typeof input.featured !== 'boolean') {
+    errors.push('featured must be a boolean');
+  }
+  if (
+    input.assetKind !== undefined && input.assetKind !== null &&
+    !['png', 'jpg', 'pdf', 'svg', 'html', 'json'].includes(input.assetKind)
+  ) {
+    errors.push('assetKind must be png, jpg, pdf, svg, html or json');
+  }
   if (
     input.version !== undefined &&
     (!Number.isInteger(input.version) || input.version < 1)
@@ -274,13 +286,19 @@ export function validateTemplateInput(
   }
   if (!opts.partial || input.fields !== undefined) {
     // Placeholder cross-check only when both sides are present; on partial
-    // update the service re-validates the merged record.
-    errors.push(
-      ...validateFields(
-        input.fields,
-        typeof input.body === 'string' ? input.body : undefined,
-      ),
-    );
+    // update the service re-validates the merged record. Fixed uploaded
+    // assets (assetPath set) may legitimately have zero editable fields.
+    const emptyAssetFields =
+      Array.isArray(input.fields) && input.fields.length === 0 &&
+      Boolean(input.assetPath);
+    if (!emptyAssetFields) {
+      errors.push(
+        ...validateFields(
+          input.fields,
+          typeof input.body === 'string' ? input.body : undefined,
+        ),
+      );
+    }
   }
   errors.push(...validateMargins(input.margins));
   return errors;

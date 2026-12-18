@@ -20,6 +20,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { StorageService } from '../../shared/storage/storage.service';
 import { designTotal, designUnitPrice, designMinQuantity, normalizeDesignPaper, designChargedUnitPrice, designChargedTotal } from './design-pricing';
+import { assertServiceEnabled, loadAppConfig } from '../config/app-config';
 
 @Injectable()
 export class DesignStudioService {
@@ -84,6 +85,7 @@ export class DesignStudioService {
    * ১. নতুন ডিজাইন জব তৈরি
    */
   async createDesignJob(dto: CreateDesignJobDto) {
+    const appConfig = await assertServiceEnabled(this.prisma, 'design');
     this.assertDataSize(dto.designData);
     const d: any = dto.designData;
     if (!String(d.companyName || d.instituteName || d.shopName || '').trim() &&
@@ -121,7 +123,7 @@ export class DesignStudioService {
     });
 
     // Server-side pricing; client dto.unitPrice ignored.
-    const priced = designTotal(dto.serviceType, Number(dto.copyCount) || minQty, paperSize, dto.isDoubleSide);
+    const priced = designTotal(dto.serviceType, Number(dto.copyCount) || minQty, paperSize, dto.isDoubleSide, appConfig.designPrices[String(dto.serviceType).toUpperCase()]);
     const copyCount = priced.copyCount;
     const unitPrice = priced.unitPrice;
     const totalAmount = priced.totalAmount;
@@ -297,8 +299,10 @@ export class DesignStudioService {
 
     // Capped copy count is what is priced AND what the order prints;
     // previously order.copyCount was uncapped (pay for 10k, print 999999).
+    const appConfig = await loadAppConfig(this.prisma);
     const priced = designTotal(job.serviceType,
-      Number(dto.copyCount) || job.copyCount || 100, job.paperSize, job.isDoubleSide);
+      Number(dto.copyCount) || job.copyCount || 100, job.paperSize, job.isDoubleSide,
+      appConfig.designPrices[String(job.serviceType).toUpperCase()]);
     const copyCount = priced.copyCount;
     const reprintAmount = priced.totalAmount;
 
@@ -504,12 +508,15 @@ export class DesignStudioService {
     // Displayed price must equal charged price: derive from pricing
     // table at the normalized print paper (banner charges A3 rates,
     // so showing the A4 unit price understated it by half).
+    const appConfig = await loadAppConfig(this.prisma);
     return templates.map((t: any) => ({
       ...t,
       minQuantity: designMinQuantity(t.serviceType),
-      unitPrice: designChargedUnitPrice(t.serviceType),
+      unitPrice: designChargedUnitPrice(t.serviceType, false,
+        appConfig.designPrices[String(t.serviceType).toUpperCase()]),
       defaultPrice: designChargedTotal(t.serviceType,
-        designMinQuantity(t.serviceType)).totalAmount,
+        designMinQuantity(t.serviceType), false,
+        appConfig.designPrices[String(t.serviceType).toUpperCase()]).totalAmount,
     }));
   }
 }

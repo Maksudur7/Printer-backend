@@ -47,6 +47,14 @@ export class KioskController {
   }
   // -----------------------
 
+  // Admin: per-shop commission percent { commissionRate: 15 }
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('ADMIN', 'SUPER_ADMIN')
+  @Patch('admin/commission/:deviceId')
+  setCommission(@Param('deviceId') deviceId: string, @Body() body: any) {
+    return this.kioskService.setCommissionRate(deviceId, body?.commissionRate);
+  }
+
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('ADMIN', 'SUPER_ADMIN')
   @Post('admin/rotate-secret/:deviceId')
