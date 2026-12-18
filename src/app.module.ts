@@ -3,6 +3,9 @@ import { ScheduleModule } from '@nestjs/schedule';
 import { ThrottlerModule, ThrottlerGuard } from '@nestjs/throttler';
 import { APP_FILTER, APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { MonitoringInterceptor } from './v1/common/monitoring.interceptor';
+import { MoneyInterceptor } from './v1/common/money.interceptor';
+import { AuditInterceptor } from './v1/common/audit.interceptor';
+import { AuditModule } from './v1/common/audit.module';
 import { PrismaExceptionFilter } from './v1/common/prisma-exception.filter';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
@@ -32,6 +35,7 @@ import { StorageModule } from './v1/shared/storage/storage.module';
       limit: 100,  // 100 requests per minute default
     }]),
     PrismaModule,
+    AuditModule,
     StorageModule,
     KioskModule,
     OrderModule,
@@ -64,6 +68,16 @@ import { StorageModule } from './v1/shared/storage/storage.module';
       // Privacy-safe funnel/error webhooks (no-op when env unset).
       provide: APP_INTERCEPTOR,
       useClass: MonitoringInterceptor,
+    },
+    {
+      // Prisma Decimal money -> plain 2dp numbers in JSON.
+      provide: APP_INTERCEPTOR,
+      useClass: MoneyInterceptor,
+    },
+    {
+      // Admin audit trail for every admin mutation.
+      provide: APP_INTERCEPTOR,
+      useClass: AuditInterceptor,
     },
   ],
 })

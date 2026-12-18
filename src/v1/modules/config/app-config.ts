@@ -5,6 +5,7 @@ import {
   envDesignBase,
   envDocumentBase,
 } from '../design-studio/design-pricing';
+import { money, mulQty } from '../../common/money';
 import {
   applyPriceOverrides,
   assertFeatureNotLocked,
@@ -91,8 +92,9 @@ export const DOCUMENT_PRICE_COLUMNS: Record<string, string> = {
 export type ConfigRow = Record<string, any> | null | undefined;
 
 const positive = (v: unknown, fallback: number): number => {
-  const n = Number(v);
-  return Number.isFinite(n) && n > 0 ? n : fallback;
+  // Config prices are Decimal in the DB; normalize to exact 2dp taka.
+  const n = money(v as any);
+  return n > 0 ? n : fallback;
 };
 
 export interface ResolvedAppConfig {
@@ -136,7 +138,7 @@ export function resolveAppConfig(row: ConfigRow): ResolvedAppConfig {
     photo4RPrice: positive(row?.photo4RPrice, 20),
     visitingCard100: positive(
       row?.visitingCard100,
-      designPrices.VISITING_CARD * 100,
+      mulQty(designPrices.VISITING_CARD, 100),
     ),
     paperThreshold:
       Number.isFinite(threshold) && threshold >= 0 && threshold <= 100

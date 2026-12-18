@@ -27,6 +27,7 @@ import sharp from 'sharp';
 import { generatePrintSheet, saveSheetAndPdf } from './sheetGenerator';
 import { computeSheetLayout, LayoutPlan } from './layoutEngine';
 import { studioUnitPrice, clampCopies, resolvePhotoOrderSettings } from './studio-pricing';
+import { mulQty } from '../../common/money';
 import { StorageService } from '../../shared/storage/storage.service';
 import {
   convertHeicFileInPlace,
@@ -218,7 +219,7 @@ export class PhotoStudioService {
       settings.preset || settings.govtPreset || settings.layoutPreset || settings.photoCategory,
       settings.sheetSize,
     );
-    const totalAmount = unitPrice * copyCount;
+    const totalAmount = mulQty(unitPrice, copyCount);
 
     // Create Order record for unified billing
     const order = await this.prisma.order.create({
@@ -765,7 +766,7 @@ export class PhotoStudioService {
     const printerName = dto.printerName || job.printerName;
     // reprint pricing: fail-closed (503 on DB error, never default prices)
     const appConfig = await loadAppConfigStrict(this.prisma, kiosk.deviceId);
-    const reprintAmount = studioUnitPrice(appConfig.photo4RPrice, job.govtPreset || job.layoutPreset) * copyCount;
+    const reprintAmount = mulQty(studioUnitPrice(appConfig.photo4RPrice, job.govtPreset || job.layoutPreset), copyCount);
 
     // Update PhotoJob reprint metadata
     const updatedJob = await this.prisma.photoJob.update({
@@ -883,8 +884,7 @@ export class PhotoStudioService {
         settings.sheetSize,
       );
       updatePayload.unitPrice = unitPrice;
-      updatePayload.totalAmount = Math.round(
-        unitPrice * (updatePayload.copyCount ?? job.copyCount) * 100) / 100;
+      updatePayload.totalAmount = mulQty(unitPrice, updatePayload.copyCount ?? job.copyCount);
     }
     const updated = await this.prisma.photoJob.update({
       where: { id: jobId },

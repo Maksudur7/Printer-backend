@@ -1,4 +1,14 @@
-/** Pure day-end / queue math (unit-testable, no Nest/Prisma). */
+/** Pure day-end / queue math (unit-testable, no Nest/Prisma).
+ *  All sums are integer-paisa exact (see common/money). */
+import {
+  MoneyInput,
+  addMoney,
+  fromPaisa,
+  money,
+  percentOf,
+  subMoney,
+  toPaisa,
+} from '../../common/money';
 
 export const DHAKA_OFFSET_MS = 6 * 60 * 60 * 1000; // Asia/Dhaka = UTC+6, no DST
 
@@ -26,10 +36,10 @@ export function dhakaDayRange(date: string): { start: Date; end: Date } {
   };
 }
 
-export const round2 = (n: number) => Math.round(n * 100) / 100;
+export const round2 = (n: MoneyInput) => money(n);
 
 export interface DayEndPayment {
-  amount: number;
+  amount: MoneyInput; // taka, Decimal from DB or number
   method: string; // CASH | BKASH | NAGAD | SSLCOMMERZ | STRIPE
   orderId: string;
   kioskId: string;
@@ -58,58 +68,59 @@ export interface DayEndSummary {
 
 export function summarizeDayEnd(
   payments: DayEndPayment[],
-  commissionRate: number,
+  commissionRate: MoneyInput,
   kioskId: string | null,
 ): DayEndSummary {
   const byMethod: Record<string, number> = {};
   const byService: Record<string, number> = {};
   const orderIds = new Set<string>();
-  let cash = 0;
-  let gateway = 0;
+  let cashPaisa = 0;
+  let gatewayPaisa = 0;
   for (const p of payments) {
-    const amount = Number(p.amount) || 0;
-    byMethod[p.method] = round2((byMethod[p.method] || 0) + amount);
+    const paisa = toPaisa(p.amount);
+    byMethod[p.method] = addMoney(byMethod[p.method] || 0, p.amount);
     if (p.serviceType) {
-      byService[p.serviceType] = round2(
-        (byService[p.serviceType] || 0) + amount,
+      byService[p.serviceType] = addMoney(
+        byService[p.serviceType] || 0,
+        p.amount,
       );
     }
     orderIds.add(p.orderId);
-    if (p.method === 'CASH') cash += amount;
-    else gateway += amount;
+    if (p.method === 'CASH') cashPaisa += paisa;
+    else gatewayPaisa += paisa;
   }
-  const gross = cash + gateway;
-  const commission = (gross * commissionRate) / 100;
-  const net = commission - gateway;
+  const gross = fromPaisa(cashPaisa + gatewayPaisa);
+  const commission = percentOf(gross, commissionRate);
+  const net = subMoney(commission, fromPaisa(gatewayPaisa));
   return {
     kioskId,
-    commissionRate,
+    commissionRate: money(commissionRate),
     ordersPaid: orderIds.size,
     paymentsCount: payments.length,
-    cashCollected: round2(cash),
-    gatewayCollected: round2(gateway),
-    grossCollected: round2(gross),
+    cashCollected: fromPaisa(cashPaisa),
+    gatewayCollected: fromPaisa(gatewayPaisa),
+    grossCollected: gross,
     byMethod,
     byService,
-    commissionAmount: round2(commission),
-    shopShare: round2(gross - commission),
-    netSettlement: round2(net),
-    shopDue: round2(Math.max(0, net)),
-    platformDueToShop: round2(Math.max(0, -net)),
+    commissionAmount: commission,
+    shopShare: subMoney(gross, commission),
+    netSettlement: net,
+    shopDue: Math.max(0, net),
+    platformDueToShop: Math.max(0, -net),
   };
 }
 
 /** Merge per-kiosk summaries into totals (commission already per-rate). */
 export function mergeDayEnd(rows: DayEndSummary[]): DayEndSummary {
   const sum = (k: keyof DayEndSummary) =>
-    round2(rows.reduce((a, r) => a + (Number(r[k]) || 0), 0));
+    addMoney(...rows.map((r) => (r[k] as number) || 0));
   const byMethod: Record<string, number> = {};
   const byService: Record<string, number> = {};
   for (const r of rows) {
     for (const [k, v] of Object.entries(r.byMethod))
-      byMethod[k] = round2((byMethod[k] || 0) + v);
+      byMethod[k] = addMoney(byMethod[k] || 0, v);
     for (const [k, v] of Object.entries(r.byService))
-      byService[k] = round2((byService[k] || 0) + v);
+      byService[k] = addMoney(byService[k] || 0, v);
   }
   const net = sum('netSettlement');
   return {
@@ -125,8 +136,8 @@ export function mergeDayEnd(rows: DayEndSummary[]): DayEndSummary {
     commissionAmount: sum('commissionAmount'),
     shopShare: sum('shopShare'),
     netSettlement: net,
-    shopDue: round2(Math.max(0, net)),
-    platformDueToShop: round2(Math.max(0, -net)),
+    shopDue: Math.max(0, net),
+    platformDueToShop: Math.max(0, -net),
   };
 }
 
