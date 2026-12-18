@@ -6,6 +6,10 @@ import {
 } from '../photo-studio/studio-pricing';
 import { resolveAppConfig } from './app-config';
 import {
+  ShopPriceOverrides,
+  applyPriceOverrides,
+} from './shop-config';
+import {
   DESIGN_SERVICES,
   DOCUMENT_TYPES,
   designChargedTotal,
@@ -30,10 +34,18 @@ export interface PricingConfigLike {
   [key: string]: unknown;
 }
 
-export function buildPricingTable(config: PricingConfigLike | null | undefined) {
+export function buildPricingTable(
+  config: PricingConfigLike | null | undefined,
+  shopOverrides?: ShopPriceOverrides | null,
+) {
   // DB Config row is authoritative for every price (admin page);
-  // env-seeded defaults only fill a missing row/field.
-  const resolved = resolveAppConfig(config);
+  // env-seeded defaults only fill a missing row/field. A shop's own
+  // price overrides (when the customer scanned that shop's QR) win
+  // over the global row — same numbers its orders are charged with.
+  const resolved = applyPriceOverrides(
+    resolveAppConfig(config),
+    shopOverrides,
+  );
   const bwPerPage = resolved.bwPrice;
   const colorPerPage = resolved.colorPrice;
   const photoBase4R = resolved.photo4RPrice;

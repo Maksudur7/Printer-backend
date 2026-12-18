@@ -5,6 +5,12 @@ import {
   envDesignBase,
   envDocumentBase,
 } from '../design-studio/design-pricing';
+import {
+  applyPriceOverrides,
+  assertFeatureNotLocked,
+  assertShopNotLocked,
+  loadShopSettings,
+} from './shop-config';
 
 /**
  * One admin-config contract for the whole product: every price, the
@@ -162,6 +168,7 @@ export function seedConfigData(): Record<string, unknown> {
 
 interface PrismaLike {
   config: { findFirst(args?: any): Promise<any> };
+  kiosk?: { findUnique(args: any): Promise<any> };
 }
 
 /** Read the Config row; null when the DB is unreachable (callers then
@@ -174,10 +181,21 @@ export async function loadConfigRow(prisma: PrismaLike): Promise<ConfigRow> {
   }
 }
 
+/**
+ * Global config, with one shop's price overrides applied when
+ * `kioskDeviceId` is given (deviceId or kiosk uuid). Unknown shop /
+ * unreachable DB falls back to global prices — ordering never breaks
+ * because of shop settings.
+ */
 export async function loadAppConfig(
   prisma: PrismaLike,
+  kioskDeviceId?: string | null,
 ): Promise<ResolvedAppConfig> {
-  return resolveAppConfig(await loadConfigRow(prisma));
+  const [row, shop] = await Promise.all([
+    loadConfigRow(prisma),
+    loadShopSettings(prisma, kioskDeviceId),
+  ]);
+  return applyPriceOverrides(resolveAppConfig(row), shop?.priceOverrides);
 }
 
 const SERVICE_LABELS: Record<ServiceName, string> = {
@@ -190,15 +208,44 @@ const SERVICE_LABELS: Record<ServiceName, string> = {
 };
 
 /**
- * Gate for order creation: rejects with 403 SERVICE_DISABLED when the
- * admin switched the service off. Returns the resolved config so the
- * caller can price from the same row without a second query.
+ * Lock gate for paths that don't go through assertServiceEnabled
+ * (reprint order creation, payment init): 403 SHOP_LOCKED when the
+ * admin locked the whole shop, 403 FEATURE_LOCKED when this feature
+ * is locked for the shop. Unknown shop / unreachable DB = no lock
+ * found, so the caller's own kiosk validation decides.
+ */
+export async function assertShopOrderAllowed(
+  prisma: PrismaLike,
+  kioskDeviceId?: string | null,
+  feature?: string,
+): Promise<void> {
+  const shop = await loadShopSettings(prisma, kioskDeviceId);
+  if (!shop) return;
+  if (feature) assertFeatureNotLocked(shop.locks, feature);
+  else assertShopNotLocked(shop.locks);
+}
+
+/**
+ * Gate for order creation: 403 SHOP_LOCKED / FEATURE_LOCKED when the
+ * admin locked this shop (or this feature for this shop), else 403
+ * SERVICE_DISABLED when the service is switched off globally.
+ * Returns the resolved (shop-priced) config so the caller can price
+ * from the same row without a second query.
  */
 export async function assertServiceEnabled(
   prisma: PrismaLike,
   service: ServiceName,
+  kioskDeviceId?: string | null,
 ): Promise<ResolvedAppConfig> {
-  const config = await loadAppConfig(prisma);
+  const [row, shop] = await Promise.all([
+    loadConfigRow(prisma),
+    loadShopSettings(prisma, kioskDeviceId),
+  ]);
+  if (shop) assertFeatureNotLocked(shop.locks, service);
+  const config = applyPriceOverrides(
+    resolveAppConfig(row),
+    shop?.priceOverrides,
+  );
   if (!config.services[service]) {
     throw new ForbiddenException({
       code: 'SERVICE_DISABLED',

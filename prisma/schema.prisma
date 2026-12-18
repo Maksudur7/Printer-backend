@@ -28,6 +28,23 @@ model Kiosk {
   lastError      String?     // Recording specific error messages
   totalRevenue   Float       @default(0)   // Total earnings of this device
   commissionRate Float       @default(15)  // Platform commission % for this shop (admin-set, 0-100)
+  // Per-shop overrides (admin-set; null = global Config prices / all
+  // payment methods). priceOverrides shape:
+  // { bwPrice?, colorPrice?, photo4RPrice?, designPrices?{SVC:price},
+  //   documentPrices?{DOC:price} } — validated in config/shop-config.ts.
+  // paymentMethods: subset of ["CASH","BKASH","NAGAD","CARD"].
+  priceOverrides Json?
+  paymentMethods Json?
+  softwareVersion String?    // Agent version from heartbeat/register
+  // Admin locks (full admin control): shopLocked stops all new orders
+  // + payment init; lockedFeatures is a JSON list of service names
+  // (photo|upload|design|document|templates|suit|reprint) disabled
+  // for this shop only; price/payment edit locks stop the shop itself
+  // (kiosk secret) editing those settings — admin always can.
+  shopLocked       Boolean @default(false)
+  lockedFeatures   Json?
+  priceEditLocked   Boolean @default(false)
+  paymentEditLocked Boolean @default(false)
   lastHeartbeat  DateTime    @default(now())
   apiSecret      String?     // Shared secret for WebSocket auth
 
@@ -79,6 +96,18 @@ model Printer {
   supportsBW    Boolean @default(true)
   isActive      Boolean @default(true)
   isNetwork     Boolean @default(false) // Network printer (IP/WSD) naki local (USB)?
+
+  // Admin routing: role = photo|document|bw|color (one printer per
+  // role per shop), isDefault = admin-chosen fallback printer.
+  role        String?
+  isDefault   Boolean @default(false)
+  // Agent-reported live state (kiosk:register printer sync).
+  status      String?   // e.g. ONLINE|OFFLINE|ERROR|OUT_OF_PAPER (agent string)
+  paperSizes  Json?     // e.g. ["A4","4R","Legal"]
+  queueCount  Int?      // jobs waiting on this printer
+  agentDefault Boolean @default(false) // Windows default per agent
+  capabilities Json?     // Agent-reported capability map/list (color, duplex, ...)
+  lastSeenAt  DateTime?
 
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt

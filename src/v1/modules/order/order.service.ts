@@ -19,6 +19,7 @@ import {
 } from '../../common/utils/image-upload.util';
 import 'multer';
 import { assertServiceEnabled } from '../config/app-config';
+import { selectPrinterForRole } from '../config/shop-config';
 
 export interface CreateOrderInput {
   kioskId: string;
@@ -60,13 +61,9 @@ export class OrderService {
     printers: Printer[] | undefined,
     isColor: boolean,
   ): Printer | null {
-    if (!printers || printers.length === 0) {
-      return null;
-    }
-    if (isColor) {
-      return printers.find((p) => p.supportsColor) || printers[0];
-    }
-    return printers.find((p) => p.supportsBW) || printers[0];
+    // Admin routing first: role (bw/color) -> admin default ->
+    // agent default -> capability (see selectPrinterForRole).
+    return selectPrinterForRole(printers as any[], 'upload', isColor);
   }
 
   async createOrder(
@@ -79,7 +76,7 @@ export class OrderService {
       );
     }
     // Admin service switch: upload-print off -> reject before storing.
-    const appConfig = await assertServiceEnabled(this.prisma, 'upload')
+    const appConfig = await assertServiceEnabled(this.prisma, 'upload', data.kioskId)
       .catch((err) => {
         if (file.path) fs.promises.unlink(file.path).catch(() => null);
         throw err;

@@ -20,7 +20,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { StorageService } from '../../shared/storage/storage.service';
 import { designTotal, designUnitPrice, designMinQuantity, normalizeDesignPaper, designChargedUnitPrice, designChargedTotal } from './design-pricing';
-import { assertServiceEnabled, loadAppConfig } from '../config/app-config';
+import { assertServiceEnabled, assertShopOrderAllowed, loadAppConfig } from '../config/app-config';
 
 @Injectable()
 export class DesignStudioService {
@@ -85,7 +85,7 @@ export class DesignStudioService {
    * ১. নতুন ডিজাইন জব তৈরি
    */
   async createDesignJob(dto: CreateDesignJobDto) {
-    const appConfig = await assertServiceEnabled(this.prisma, 'design');
+    const appConfig = await assertServiceEnabled(this.prisma, 'design', dto.kioskId);
     this.assertDataSize(dto.designData);
     const d: any = dto.designData;
     if (!String(d.companyName || d.instituteName || d.shopName || '').trim() &&
@@ -283,6 +283,7 @@ export class DesignStudioService {
       throw new BadRequestException(`Job is ${job.status}; it cannot be reprinted`);
     }
     const kiosk = await this.resolveKiosk(dto.kioskId || job.kioskId);
+    await assertShopOrderAllowed(this.prisma, kiosk.deviceId, 'reprint');
 
     const relativePrintPath = job.printFilePath;
     if (!relativePrintPath) {
@@ -299,7 +300,7 @@ export class DesignStudioService {
 
     // Capped copy count is what is priced AND what the order prints;
     // previously order.copyCount was uncapped (pay for 10k, print 999999).
-    const appConfig = await loadAppConfig(this.prisma);
+    const appConfig = await loadAppConfig(this.prisma, kiosk.deviceId);
     const priced = designTotal(job.serviceType,
       Number(dto.copyCount) || job.copyCount || 100, job.paperSize, job.isDoubleSide,
       appConfig.designPrices[String(job.serviceType).toUpperCase()]);

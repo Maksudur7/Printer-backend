@@ -2,6 +2,8 @@ import { Controller, Get, Param, Query, Req, UseGuards } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import { ReportsService } from './reports.service';
 import { KioskOrAdminGuard } from '../../shared/guards/kiosk-auth.guard';
+import { JwtAuthGuard } from '../../shared/guards/jwt-auth.guard';
+import { RolesGuard, Roles } from '../../shared/guards/roles.guard';
 
 /** Admin JWT (any/all kiosks) or kiosk secret (own kiosk only). */
 @Controller('v1/reports')
@@ -16,6 +18,15 @@ export class ReportsController {
     @Query('kioskId') kioskId?: string,
   ) {
     return this.reports.dayEnd(req, date, kioskId);
+  }
+
+  // Admin monitoring: per-shop status/version/orders/revenue today +
+  // per-feature usage counts. Admin JWT only (not kiosk secret).
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('ADMIN', 'SUPER_ADMIN')
+  @Get('shop-usage')
+  shopUsage() {
+    return this.reports.shopUsage();
   }
 }
 

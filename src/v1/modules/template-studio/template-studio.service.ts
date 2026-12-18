@@ -17,7 +17,7 @@ import { generateUniqueToken } from '../../common/utils/token.util';
 import { toStorageAbsolutePath } from '../../common/utils/path.util';
 import { templateTotal } from '../design-studio/design-pricing';
 import { validateTemplateValues } from '../templates/templates.util';
-import { assertServiceEnabled, loadAppConfig } from '../config/app-config';
+import { assertServiceEnabled, assertShopOrderAllowed, loadAppConfig } from '../config/app-config';
 import {
   CreateTemplateJobDto,
   ReprintTemplateJobDto,
@@ -95,7 +95,7 @@ export class TemplateStudioService {
   }
 
   async createTemplateJob(dto: CreateTemplateJobDto) {
-    const appConfig = await assertServiceEnabled(this.prisma, 'templates');
+    const appConfig = await assertServiceEnabled(this.prisma, 'templates', dto.kioskId);
     const kiosk = await this.resolveKiosk(dto.kioskId);
 
     // Idempotent submit: same clientRequestId -> existing job, no
@@ -484,7 +484,8 @@ export class TemplateStudioService {
       );
     }
     const kiosk = await this.resolveKiosk(dto.kioskId || job.kioskId);
-    const appConfig = await loadAppConfig(this.prisma);
+    await assertShopOrderAllowed(this.prisma, kiosk.deviceId, 'reprint');
+    const appConfig = await loadAppConfig(this.prisma, kiosk.deviceId);
     const priced = templateTotal(
       Number(dto.copyCount) || job.copyCount || 1,
       job.isColor,
