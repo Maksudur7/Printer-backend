@@ -207,13 +207,20 @@ export class KioskService {
 
   async findAll() {
     const kiosks = await this.prisma.kiosk.findMany({ orderBy: { createdAt: 'desc' } });
-    return kiosks.map(publicKiosk);
+    return kiosks.map((k) => KioskService.stripNetwork(publicKiosk(k)));
+  }
+
+  /** Public kiosk views must not leak shop network/revenue details. */
+  static stripNetwork<T extends Record<string, any>>(kiosk: T): T {
+    const { wifiSsid, wifiSecurity, localIp, localPort, totalRevenue, ...rest } =
+      kiosk as any;
+    return rest;
   }
 
   async findOne(deviceId: string) {
     const kiosk = await this.prisma.kiosk.findUnique({ where: { deviceId } });
     if (!kiosk) throw new NotFoundException('Kiosk not found');
-    return publicKiosk(kiosk);
+    return KioskService.stripNetwork(publicKiosk(kiosk));
   }
 
   // ৪. কিওস্ক ডিলিট করা (Cascade with atomic $transaction)

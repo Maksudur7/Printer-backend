@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, Injectable, NotFoundException, Optional } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { PrismaService } from '../../shared/prisma/prisma.service';
 import Stripe from 'stripe';
 import { PrintGateway } from '../print-gateway/print.gateway';
@@ -9,9 +9,11 @@ import { gatewayConfig, notConfigured, amountCoversOrder, sslcommerzInitPayload,
 import {
   assertPaymentMethodEnabled,
   assertShopNotLocked,
+  configUnavailable,
   parseShopLocks,
   selectPrinterForRole,
 } from '../config/shop-config';
+import { emitAnalyticsEvent, emitFailureEvent } from '../../common/monitoring';
 
 @Injectable()
 export class PaymentsService {
@@ -61,7 +63,7 @@ export class PaymentsService {
     const clean = String(rel).replace(/\\/g, '/')
       .replace(/^.*\/uploads\//, '').replace(/^\.?\/?uploads\//, '');
     // Signed expiring link; agent downloads within TTL. No public /uploads.
-    if (this.storage) return this.storage.getSignedUrl(clean, 6 * 3600);
+    if (this.storage) return this.storage.getSignedUrl(clean, 6 * 3600, order.kioskId);
     const appUrl = (process.env.BACKEND_URL || process.env.APP_URL || 'http://localhost:5000').replace(/\/$/, '');
     return `${appUrl}/uploads/${clean}`;
   }
@@ -159,24 +161,29 @@ export class PaymentsService {
    * Per-shop payment switches: a method the shop disabled is rejected
    * with 400 { code: 'PAYMENT_METHOD_DISABLED' } before any gateway
    * session/intent is created. CARD gates STRIPE + SSLCOMMERZ;
-   * BKASH/NAGAD/CASH gate themselves. If the kiosk row cannot be
-   * read the check fails open (global default = all methods) rather
-   * than blocking payment on an infra error.
+   * BKASH/NAGAD/CASH gate themselves. FAIL-CLOSED: if the kiosk row
+   * cannot be read (DB error, or the order's shop row is missing)
+   * payment init throws 503 CONFIG_UNAVAILABLE (retryable) — a
+   * locked shop / disabled method must not become sellable during a
+   * transient outage. Gateway callbacks and cash-confirm for money
+   * already taken do not pass through here and stay allowed.
    */
   private async assertShopPaymentMethod(order: any, method: string) {
-    const kiosk: any = await (this.prisma as any).kiosk
-      ?.findUnique({
+    let kiosk: any;
+    try {
+      kiosk = await (this.prisma as any).kiosk.findUnique({
         where: { deviceId: order.kioskId },
-        select: { paymentMethods: true, shopLocked: true },
-      })
-      .catch(() => null);
-    if (kiosk) {
-      // Admin-locked shop: no new payment init / cash intent either
-      // (403 SHOP_LOCKED). Confirming an already-recorded cash intent
-      // and gateway callbacks for money already taken stay allowed.
-      assertShopNotLocked(parseShopLocks(kiosk));
-      assertPaymentMethodEnabled(kiosk.paymentMethods, method);
+        select: { paymentMethods: true, shopLocked: true, lockedFeatures: true },
+      });
+    } catch {
+      throw configUnavailable();
     }
+    if (!kiosk) throw configUnavailable();
+    // Admin-locked shop: no new payment init / cash intent either
+    // (403 SHOP_LOCKED). Confirming an already-recorded cash intent
+    // and gateway callbacks for money already taken stay allowed.
+    assertShopNotLocked(parseShopLocks(kiosk));
+    assertPaymentMethodEnabled(kiosk.paymentMethods, method);
   }
 
   async initPayment(orderId: string, method?: string) {
@@ -187,6 +194,12 @@ export class PaymentsService {
 
     if (order.paymentStatus === 'COMPLETED') {
       throw new BadRequestException('Order is already paid');
+    }
+    if (order.paymentStatus === 'REFUNDED') {
+      throw new BadRequestException('Order was refunded; create a new order');
+    }
+    if (!(Number(order.totalAmount) > 0)) {
+      throw new BadRequestException('Order total must be greater than 0');
     }
 
     // CARD is the shop-level switch name; the card gateway is Stripe.
@@ -261,7 +274,7 @@ export class PaymentsService {
       if (method === 'SSLCOMMERZ') {
         const tranId = `SP-${Date.now()}-${order.id.slice(0, 8)}`;
         const res = await fetch(`${cfg.baseUrl}/gwprocess/v4/api.php`, {
-          method: 'POST', body: sslcommerzInitPayload(order, tranId, appUrl, this.frontendUrl),
+          method: 'POST', body: sslcommerzInitPayload(order, tranId, appUrl, this.frontendUrl), signal: AbortSignal.timeout(15000),
         });
         const data: any = await res.json().catch(() => ({}));
         if (!data.GatewayPageURL) throw new BadRequestException(`SSLCommerz init failed: ${data.failedreason || res.status}`);
@@ -272,14 +285,14 @@ export class PaymentsService {
         const tokenRes = await fetch(`${cfg.baseUrl}/tokenized/checkout/token/grant`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', username: process.env.BKASH_USERNAME!, password: process.env.BKASH_PASSWORD! },
-          body: JSON.stringify({ app_key: process.env.BKASH_APP_KEY, app_secret: process.env.BKASH_APP_SECRET }),
+          body: JSON.stringify({ app_key: process.env.BKASH_APP_KEY, app_secret: process.env.BKASH_APP_SECRET }), signal: AbortSignal.timeout(15000),
         });
         const tokenData: any = await tokenRes.json().catch(() => ({}));
         if (!tokenData.id_token) throw new BadRequestException('bKash token grant failed');
         const res = await fetch(`${cfg.baseUrl}/tokenized/checkout/create`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: tokenData.id_token, 'X-APP-Key': process.env.BKASH_APP_KEY! },
-          body: JSON.stringify(bkashCreatePayload(order, appUrl)),
+          body: JSON.stringify(bkashCreatePayload(order, appUrl)), signal: AbortSignal.timeout(15000),
         });
         const data: any = await res.json().catch(() => ({}));
         if (!data.bkashURL) throw new BadRequestException(`bKash create failed: ${data.statusMessage || res.status}`);
@@ -301,6 +314,26 @@ export class PaymentsService {
    * duplicate webhook/IPN never double-dispatches.
    */
   async completeGatewayPayment(method: GatewayMethod, body: any) {
+    try {
+      const result: any = await this.completeGatewayPaymentInternal(method, body);
+      if (!result?.duplicate) {
+        emitAnalyticsEvent('payment_completed', {
+          orderId: result?.orderId, method, status: 'COMPLETED',
+        });
+      }
+      return result;
+    } catch (err: any) {
+      emitFailureEvent('payment_failed', {
+        method,
+        code: err?.response?.code || err?.code,
+        httpStatus: err?.status,
+        status: 'FAILED',
+      });
+      throw err;
+    }
+  }
+
+  private async completeGatewayPaymentInternal(method: GatewayMethod, body: any) {
     const parsed = parseGatewayCallback(method, body);
     let { orderId, transactionId, amount } = parsed;
     // SSLCommerz: server-side validation by val_id before trusting IPN.
@@ -310,7 +343,7 @@ export class PaymentsService {
       if (!parsed.valId) throw new BadRequestException('Missing val_id');
       const q = new URLSearchParams({ val_id: parsed.valId, store_id: process.env.SSLCOMMERZ_STORE_ID!,
         store_passwd: process.env.SSLCOMMERZ_STORE_PASSWORD!, format: 'json' });
-      const res = await fetch(`${cfg.baseUrl}/validator/api/validationserverAPI.php?${q}`);
+      const res = await fetch(`${cfg.baseUrl}/validator/api/validationserverAPI.php?${q}`, { signal: AbortSignal.timeout(15000) });
       const v: any = await res.json().catch(() => ({}));
       if (!['VALID', 'VALIDATED'].includes(String(v.status || '').toUpperCase())) {
         throw new BadRequestException('SSLCommerz validation failed');
@@ -351,7 +384,7 @@ export class PaymentsService {
       const res = await fetch(`${cfg.baseUrl}/tokenized/checkout/execute`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: tokenData.id_token, 'X-APP-Key': process.env.BKASH_APP_KEY! },
-        body: JSON.stringify({ paymentID: parsed.valId }),
+        body: JSON.stringify({ paymentID: parsed.valId }), signal: AbortSignal.timeout(15000),
       });
       const v: any = await res.json().catch(() => ({}));
       if (String(v.transactionStatus || '').toLowerCase() !== 'completed') {
@@ -446,7 +479,9 @@ export class PaymentsService {
 
         const jobSent = await this.dispatchPrint(updatedOrder);
         if (!jobSent) console.warn(`Kiosk ${updatedOrder.kioskId} OFFLINE. Order ${orderId} queued.`);
-
+        emitAnalyticsEvent('payment_completed', {
+          orderId, method: 'STRIPE', amount: paidAmount, status: 'COMPLETED',
+        });
         return { message: 'Payment successful', orderId };
       }
 
@@ -488,7 +523,13 @@ export class PaymentsService {
         method: 'CASH',
         transactionId: PaymentsService.cashIntentTxnId(order.id),
       },
-    }).catch(() => null); // unique txnId: duplicate intent is a no-op
+    }).catch((err: any) => {
+      // Unique txnId: duplicate intent is a no-op. Any other DB error
+      // must surface — reporting success would leave the operator
+      // cash-pending list without this order.
+      if (err?.code === 'P2002') return null;
+      throw err;
+    });
     return {
       message: 'Cash intent recorded. Operator must confirm cash receipt via /cash-confirm.',
       orderId,
@@ -501,9 +542,15 @@ export class PaymentsService {
   }
 
   /** Called only from authenticated kiosk/admin cash-confirm endpoint. */
-  async confirmCashPayment(orderId: string) {
+  async confirmCashPayment(orderId: string, kioskScope?: string) {
     const order = await this.prisma.order.findUnique({ where: { id: orderId } });
     if (!order) throw new NotFoundException('Order not found');
+    // A kiosk operator may only confirm cash for its own shop
+    // (admin JWT callers pass no scope). Defence in depth with the
+    // guard's owner-derived device resolution.
+    if (kioskScope && order.kioskId !== kioskScope) {
+      throw new ForbiddenException('Order belongs to another kiosk');
+    }
     if (order.paymentStatus === 'COMPLETED') {
       // Idempotent: a double-tap / retry is success, never a second
       // payment row or a second dispatch.
@@ -544,6 +591,9 @@ export class PaymentsService {
     }
     const updatedOrder = await this.prisma.order.findUnique({ where: { id: orderId } });
     const dispatched = await this.dispatchPrint(updatedOrder);
+    emitAnalyticsEvent('payment_completed', {
+      orderId, method: 'CASH', amount: order.totalAmount, status: 'COMPLETED',
+    });
     return {
       message: dispatched
         ? 'Cash confirmed and print job dispatched.'
@@ -678,6 +728,9 @@ export class PaymentsService {
 
       const updated = await this.prisma.order.findUnique({ where: { id: orderId } });
       await this.dispatchPrint(updated || order);
+      emitAnalyticsEvent('payment_completed', {
+        orderId, method: 'STRIPE', amount: paidAmount, status: 'COMPLETED',
+      });
     }
 
     return { received: true };

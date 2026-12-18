@@ -103,7 +103,24 @@ describe('ReportsService scoping + history + queue', () => {
             amount: 100,
             method: 'CASH',
             orderId: 'o1',
-            order: { kioskId: 'shop-1', serviceType: 'PHOTO_STUDIO' },
+            transactionId: 'CASH-CONFIRMED-1',
+            order: { kioskId: 'shop-1', serviceType: 'PHOTO_STUDIO', paymentStatus: 'COMPLETED' },
+          },
+          // Unpaid gateway init row: must not count as revenue.
+          {
+            amount: 500,
+            method: 'BKASH',
+            orderId: 'o-unpaid',
+            transactionId: 'bk-init',
+            order: { kioskId: 'shop-1', serviceType: 'GENERAL_PRINT', paymentStatus: 'PENDING' },
+          },
+          // Duplicate init row for the same settled order: count once.
+          {
+            amount: 100,
+            method: 'CASH',
+            orderId: 'o1',
+            transactionId: 'CASH-INTENT-o1',
+            order: { kioskId: 'shop-1', serviceType: 'PHOTO_STUDIO', paymentStatus: 'COMPLETED' },
           },
         ],
       },

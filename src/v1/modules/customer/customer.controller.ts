@@ -19,6 +19,7 @@ import { RolesGuard, Roles } from '../../shared/guards/roles.guard';
 export class CustomerController {
   constructor(private readonly customerService: CustomerService) {}
 
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
   @Post()
   @HttpCode(HttpStatus.CREATED)
   async create(@Body() dto: CreateCustomerDto) {

@@ -49,7 +49,7 @@ export class ConfigService {
   }
 
   async get() {
-    let config = await this.prisma.config.findFirst();
+    let config = await this.prisma.config.findFirst({ orderBy: { id: 'asc' } });
     if (!config) {
       // First creation seeds DB prices from env/defaults exactly once;
       // after this the DB row is authoritative.
@@ -67,6 +67,11 @@ export class ConfigService {
    * price overrides, its enabled paymentMethods and its name; without
    * it, global prices + all payment methods. Unknown shop = 404 so
    * the frontend can fall back to the global table explicitly.
+   *
+   * DISPLAY ONLY: on DB error this may serve env-seeded default
+   * prices so the home page still renders. It never authorizes a
+   * sale — order creation / payment init re-read config fail-closed
+   * (503 CONFIG_UNAVAILABLE) via app-config strict loaders.
    */
   async pricing(kioskDeviceId?: string) {
     const wanted = String(kioskDeviceId ?? '').trim();
@@ -77,7 +82,7 @@ export class ConfigService {
       });
     const [config, shop] = await Promise.all([
       Promise.race([
-        this.prisma.config.findFirst().catch(() => null),
+        this.prisma.config.findFirst({ orderBy: { id: 'asc' } }).catch(() => null),
         timeout(),
       ]),
       wanted
@@ -126,7 +131,7 @@ export class ConfigService {
 
   /** Public home banner/offer (GET /v1/config/banner). */
   async banner() {
-    const config = await this.prisma.config.findFirst().catch(() => null);
+    const config = await this.prisma.config.findFirst({ orderBy: { id: 'asc' } }).catch(() => null);
     return resolveAppConfig(config).banner;
   }
 
