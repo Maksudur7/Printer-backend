@@ -1,6 +1,8 @@
 /** Server-side design/document pricing. Client unitPrice is ignored.
  *  Base prices come from the DB Config row (admin page); the env vars
  *  below are only the initial seed/fallback when no DB price is passed. */
+import { money, mulQty, mulRate } from '../../common/money';
+
 const num = (k: string, d: number) => {
   const v = parseFloat(process.env[k] || '');
   return Number.isFinite(v) && v > 0 ? v : d;
@@ -22,13 +24,14 @@ export function designUnitPrice(serviceType: string, paperSize?: string, doubleS
     ? baseOverride
     : num(`PRICE_DESIGN_${key}`, DESIGN_BASE[key] ?? 20);
   const mult = PAPER_MULT[String(paperSize || 'A4').toUpperCase()] ?? 1;
-  return Math.round(base * mult * (doubleSide ? 1.6 : 1) * 100) / 100;
+  // Exact paisa math: base x paper mult x double-side, no float drift.
+  return mulRate(mulRate(base, mult), doubleSide ? 1.6 : 1);
 }
 
 export function designTotal(serviceType: string, copyCount: number, paperSize?: string, doubleSide?: boolean, baseOverride?: number | null) {
   const copies = Math.min(10000, Math.max(1, Math.floor(copyCount) || 1));
   const unitPrice = designUnitPrice(serviceType, paperSize, doubleSide, baseOverride);
-  return { unitPrice, copyCount: copies, totalAmount: Math.round(unitPrice * copies * 100) / 100 };
+  return { unitPrice, copyCount: copies, totalAmount: mulQty(unitPrice, copies) };
 }
 
 // Per-page BDT by document type
@@ -44,9 +47,9 @@ export function documentTotal(docType: string, pageCount: number, copyCount: num
   const base = baseOverride && baseOverride > 0
     ? baseOverride
     : num(`PRICE_DOC_${key}`, DOC_BASE[key] ?? 30);
-  const unitPrice = base * (isColor ? 1.5 : 1);
+  const unitPrice = mulRate(base, isColor ? 1.5 : 1);
   return { unitPrice, pageCount: pages, copyCount: copies,
-    totalAmount: Math.round(unitPrice * pages * copies * 100) / 100 };
+    totalAmount: mulQty(unitPrice, pages * copies) };
 }
 
 /** Minimum order quantity per design service (catalog minQuantity). */

@@ -26,8 +26,8 @@ model Kiosk {
   paperLevel     Int         @default(100) // Percentage (0-100)
   inkLevel       Int         @default(100) // Percentage (0-100)
   lastError      String?     // Recording specific error messages
-  totalRevenue   Float       @default(0)   // Total earnings of this device
-  commissionRate Float       @default(15)  // Platform commission % for this shop (admin-set, 0-100)
+  totalRevenue   Decimal       @default(0) @db.Decimal(12, 2)   // Total earnings of this device
+  commissionRate Decimal     @default(15) @db.Decimal(5, 2)  // Platform commission % for this shop (admin-set, 0-100)
   // Per-shop overrides (admin-set; null = global Config prices / all
   // payment methods). priceOverrides shape:
   // { bwPrice?, colorPrice?, photo4RPrice?, designPrices?{SVC:price},
@@ -136,7 +136,7 @@ model Customer {
   email        String?
   pinHash      String?       // Optional 4-digit security PIN (bcrypt hash)
   totalJobs    Int           @default(0)
-  totalSpent   Float         @default(0.0)
+  totalSpent   Decimal         @default(0.0) @db.Decimal(12, 2)
   lastVisitAt  DateTime?
   isBlocked    Boolean       @default(false)
   notes        String?
@@ -192,8 +192,8 @@ model Order {
   fitMode       String        @default("fit")      // "fit" (contain / no-crop) ba "fill" (cover / crop)
 
   // Money details
-  totalAmount   Float?        // Mot koto taka bill holo
-  paidAmount    Float         @default(0) // Koto taka ekhon porjonto dise
+  totalAmount   Decimal? @db.Decimal(12, 2)        // Mot koto taka bill holo
+  paidAmount    Decimal         @default(0) @db.Decimal(12, 2) // Koto taka ekhon porjonto dise
 
   // Statuses
   paymentStatus PaymentStatus @default(PENDING)
@@ -248,7 +248,12 @@ model Payment {
   orderId       String
   order         Order         @relation(fields: [orderId], references: [id], onDelete: Cascade)
 
-  amount        Float         // Ei specific transaction-e koto dise
+  amount        Decimal @db.Decimal(12, 2)         // Ei specific transaction-e koto dise
+  // Explicit money state (gap wave-2): INITIATED rows are created at
+  // gateway init / cash intent BEFORE money arrives and must never
+  // count as revenue; only SETTLED (settledAt set) is real money.
+  status        PaymentState @default(INITIATED)
+  settledAt     DateTime?
   method        PaymentMethod
   transactionId String?       @unique // bKash/Nagad ID ba hardware signal ID
   refundRequests RefundRequest[]
@@ -257,6 +262,13 @@ model Payment {
 
   @@index([orderId])
   @@index([transactionId])
+}
+
+enum PaymentState {
+  INITIATED // gateway session / cash intent created, no money yet
+  SETTLED   // money received (cash confirmed / gateway verified)
+  FAILED
+  REFUNDED  // fully refunded (partial refund keeps SETTLED)
 }
 
 enum PaymentMethod {
@@ -310,8 +322,8 @@ model PhotoJob {
   printerName        String?
 
   // Pricing
-  unitPrice          Float          @default(20.0)
-  totalAmount        Float
+  unitPrice          Decimal          @default(20.0) @db.Decimal(12, 2)
+  totalAmount        Decimal @db.Decimal(12, 2)
 
   // Status & reprint
   status             PhotoJobStatus @default(PROCESSING)
@@ -377,8 +389,8 @@ model DesignJob {
   paperSize        String          @default("A4")
   isDoubleSide     Boolean         @default(false)
   copyCount        Int             @default(100)
-  unitPrice        Float
-  totalAmount      Float
+  unitPrice        Decimal @db.Decimal(12, 2)
+  totalAmount      Decimal @db.Decimal(12, 2)
 
   status           DesignJobStatus @default(PENDING)
   reprintCount     Int             @default(0)
@@ -447,7 +459,7 @@ model DocumentJob {
   copyCount      Int               @default(1)
   isColor        Boolean           @default(false)
   paperSize      String            @default("A4")
-  totalAmount    Float
+  totalAmount    Decimal @db.Decimal(12, 2)
 
   status         DocumentJobStatus @default(PENDING)
   reprintCount   Int               @default(0)
@@ -497,7 +509,7 @@ model ReprintLog {
   order       Order?      @relation(fields: [orderId], references: [id], onDelete: SetNull)
 
   copyCount   Int         @default(1)
-  amountPaid  Float       @default(0.0)
+  amountPaid  Decimal       @default(0.0) @db.Decimal(12, 2)
 
   createdAt   DateTime    @default(now())
 
@@ -517,6 +529,14 @@ model User {
   name       String?
   role       UserRole @default(USER)
   isApproved Boolean  @default(false) // Admin approval logic
+  // JWT revocation (gap wave-2): every token carries tv=tokenVersion;
+  // logout / password change / role change / demote bumps it and all
+  // previously issued tokens die immediately (not after 7 days).
+  tokenVersion Int @default(0)
+  // Password reset: only the SHA-256 hash of the one-time token is
+  // stored, with a short expiry. Cleared on use / password change.
+  passwordResetTokenHash String?
+  passwordResetExpiresAt DateTime?
   createdAt  DateTime @default(now())
   updatedAt  DateTime @updatedAt
 
@@ -535,31 +555,31 @@ enum UserRole {
 // the initial defaults when the row is first created).
 model Config {
   id              String   @id @default(uuid())
-  bwPrice         Float    @default(2.0)
-  colorPrice      Float    @default(5.0)
-  photo4RPrice    Float    @default(20.0)
-  visitingCard100 Float    @default(250.0) // legacy mirror of priceDesignVisitingCard * 100
+  bwPrice         Decimal    @default(2.0) @db.Decimal(12, 2)
+  colorPrice      Decimal    @default(5.0) @db.Decimal(12, 2)
+  photo4RPrice    Decimal    @default(20.0) @db.Decimal(12, 2)
+  visitingCard100 Decimal    @default(250.0) @db.Decimal(12, 2) // legacy mirror of priceDesignVisitingCard * 100
   paperThreshold  Int      @default(5)
 
   // Design-studio per-copy prices (BDT, before paper/double-side multipliers)
-  priceDesignVisitingCard  Float @default(2.5)
-  priceDesignIdCardStudent Float @default(50.0)
-  priceDesignIdCardOffice  Float @default(50.0)
-  priceDesignBanner        Float @default(300.0)
-  priceDesignPoster        Float @default(100.0)
-  priceDesignLeaflet       Float @default(5.0)
-  priceDesignWeddingCard   Float @default(30.0)
-  priceDesignMiladCard     Float @default(10.0)
-  priceDesignCashMemo      Float @default(5.0)
-  priceDesignInvoice       Float @default(5.0)
+  priceDesignVisitingCard  Decimal @default(2.5) @db.Decimal(12, 2)
+  priceDesignIdCardStudent Decimal @default(50.0) @db.Decimal(12, 2)
+  priceDesignIdCardOffice  Decimal @default(50.0) @db.Decimal(12, 2)
+  priceDesignBanner        Decimal @default(300.0) @db.Decimal(12, 2)
+  priceDesignPoster        Decimal @default(100.0) @db.Decimal(12, 2)
+  priceDesignLeaflet       Decimal @default(5.0) @db.Decimal(12, 2)
+  priceDesignWeddingCard   Decimal @default(30.0) @db.Decimal(12, 2)
+  priceDesignMiladCard     Decimal @default(10.0) @db.Decimal(12, 2)
+  priceDesignCashMemo      Decimal @default(5.0) @db.Decimal(12, 2)
+  priceDesignInvoice       Decimal @default(5.0) @db.Decimal(12, 2)
 
   // Document-studio per-page prices (BDT; colour = x1.5)
-  priceDocCvResume      Float @default(50.0)
-  priceDocBiodata       Float @default(50.0)
-  priceDocLegalDeed     Float @default(200.0)
-  priceDocAffidavit     Float @default(150.0)
-  priceDocGeneralTyping Float @default(30.0) // also the template-library rate
-  priceDocGovtForm      Float @default(50.0)
+  priceDocCvResume      Decimal @default(50.0) @db.Decimal(12, 2)
+  priceDocBiodata       Decimal @default(50.0) @db.Decimal(12, 2)
+  priceDocLegalDeed     Decimal @default(200.0) @db.Decimal(12, 2)
+  priceDocAffidavit     Decimal @default(150.0) @db.Decimal(12, 2)
+  priceDocGeneralTyping Decimal @default(30.0) @db.Decimal(12, 2) // also the template-library rate
+  priceDocGovtForm      Decimal @default(50.0) @db.Decimal(12, 2)
 
   // Service on/off switches. Suit stays OFF until real photographed suit
   // assets exist (placeholder drawings must not be sold).
@@ -675,7 +695,7 @@ model TemplateJob {
   isColor          Boolean           @default(false)
   paperSize        String            @default("A4")
   orientation      String            @default("portrait")
-  totalAmount      Float
+  totalAmount      Decimal @db.Decimal(12, 2)
 
   // Client-generated idempotency key: a retried submit returns the
   // existing job instead of creating a second order/charge.
@@ -739,7 +759,7 @@ model RefundRequest {
   order        Order        @relation(fields: [orderId], references: [id], onDelete: Restrict)
   paymentId    String?
   payment      Payment?     @relation(fields: [paymentId], references: [id], onDelete: SetNull)
-  amount       Float
+  amount       Decimal @db.Decimal(12, 2)
   method       PaymentMethod
   status       RefundStatus @default(REQUESTED)
   reason       String?
@@ -762,4 +782,32 @@ enum RefundStatus {
   COMPLETED
   FAILED
   MANUAL
+}
+
+// ============================================================================
+// 11. ADMIN AUDIT LOG (gap wave-2)
+// One row per admin mutation + auth event: who changed price / lock /
+// payment / template / user, when, from where. Actor email/role are
+// snapshots (no FK) so the record survives user deletion. details is
+// a sanitized summary (field names + safe values, never passwords,
+// secrets or file contents).
+// ============================================================================
+model AdminAuditLog {
+  id         String   @id @default(uuid())
+  actorId    String?
+  actorEmail String?
+  actorRole  String?
+  action     String   // e.g. config.update, kiosk.lock, auth.login
+  method     String?
+  path       String?
+  targetType String?
+  targetId   String?
+  statusCode Int?
+  ip         String?
+  details    Json?
+  createdAt  DateTime @default(now())
+
+  @@index([actorId, createdAt])
+  @@index([action, createdAt])
+  @@index([createdAt])
 }

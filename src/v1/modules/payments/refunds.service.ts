@@ -9,6 +9,7 @@ import {
 import { PrismaService } from '../../shared/prisma/prisma.service';
 import { gatewayConfig, GatewayMethod } from './gateways';
 import { emitAnalyticsEvent } from '../../common/monitoring';
+import { money, subMoney, toPaisa } from '../../common/money';
 
 /**
  * Gateway/manual refund structure (no merchant keys required to run).
@@ -153,14 +154,14 @@ export class RefundsService {
         `Order payment status is ${order.paymentStatus}; only a paid order can be refunded`,
       );
     }
-    const paid = Number(order.paidAmount) > 0
-      ? Number(order.paidAmount)
-      : Number(order.totalAmount) || 0;
+    const paid = money(order.paidAmount) > 0
+      ? money(order.paidAmount)
+      : money(order.totalAmount);
     const amount =
       input.amount === undefined || input.amount === null
         ? paid
-        : Math.round(Number(input.amount) * 100) / 100;
-    if (!Number.isFinite(amount) || amount <= 0 || amount > paid + 0.01) {
+        : money(input.amount);
+    if (!Number.isFinite(amount) || amount <= 0 || toPaisa(amount) > toPaisa(paid) + 1) {
       throw new BadRequestException(
         `Refund amount must be greater than 0 and at most the paid amount (${paid})`,
       );
@@ -307,7 +308,7 @@ export class RefundsService {
     if (!paymentIntent) throw new Error('Stripe payment_intent not found');
     const refund = await stripe.refunds.create({
       payment_intent: paymentIntent,
-      amount: Math.round(Number(row.amount) * 100),
+      amount: toPaisa(row.amount), // Stripe minor units = paisa
     });
     if (!['succeeded', 'pending'].includes(String(refund.status))) {
       throw new Error(`Stripe refund status: ${refund.status}`);
@@ -366,15 +367,24 @@ export class RefundsService {
       where: { id: row.orderId },
     });
     if (order) {
-      const paid = Number(order.paidAmount) || 0;
-      const remaining = Math.round((paid - Number(row.amount)) * 100) / 100;
+      const paid = money(order.paidAmount);
+      const remaining = subMoney(paid, row.amount);
       await this.prisma.order.update({
         where: { id: order.id },
         data:
-          remaining <= 0.01
+          toPaisa(remaining) <= 1
             ? { paymentStatus: 'REFUNDED', paidAmount: 0 }
             : { paidAmount: remaining },
       });
+    }
+    // Payment state mirrors a FULL refund; partial keeps SETTLED.
+    if (row.paymentId && order && toPaisa(subMoney(order.paidAmount, row.amount)) <= 1) {
+      await (this.prisma.payment as any)
+        .updateMany?.({
+          where: { id: row.paymentId, status: 'SETTLED' },
+          data: { status: 'REFUNDED' },
+        })
+        ?.catch(() => null);
     }
     emitAnalyticsEvent('refund_completed', {
       orderId: row.orderId,
