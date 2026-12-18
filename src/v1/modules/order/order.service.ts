@@ -20,6 +20,8 @@ import {
 import 'multer';
 import { assertServiceEnabled } from '../config/app-config';
 import { selectPrinterForRole } from '../config/shop-config';
+import { findFileOwnerKioskId } from '../../shared/storage/file-ownership';
+import { tryNormalizeBdPhoneNumber } from '../../common/utils/phone.util';
 
 export interface CreateOrderInput {
   kioskId: string;
@@ -46,12 +48,33 @@ export class OrderService {
     @Optional() private readonly storage?: StorageService,
   ) {}
 
-  /** Signed download URL for dispatch; never a public /uploads URL. */
-  private signedFileUrl(filePath?: string | null): string | null {
+  /** Signed, shop-scoped download URL for dispatch; never public. */
+  private signedFileUrl(filePath?: string | null, kioskId?: string | null): string | null {
     if (!filePath || !this.storage) return null;
     const clean = String(filePath).replace(/\\/g, '/')
       .replace(/^.*\/uploads\//, '').replace(/^\.?\/?uploads\//, '');
-    return this.storage.getSignedUrl(clean, 6 * 3600);
+    return this.storage.getSignedUrl(clean, 6 * 3600, kioskId);
+  }
+
+  /**
+   * Cross-shop download guard for GET /v1/order/download/:filename.
+   * Admins may fetch any file; an authenticated kiosk only files
+   * referenced by its own shop's orders/jobs. Orphan/ambiguous
+   * filenames are denied to kiosks (a guessed filename is not proof
+   * of ownership).
+   */
+  async assertDownloadAllowed(
+    filename: string,
+    auth: { kioskDeviceId?: string | null; isAdmin?: boolean },
+  ): Promise<void> {
+    if (auth.isAdmin) return;
+    if (!auth.kioskDeviceId) {
+      throw new ForbiddenException('Kiosk authentication required');
+    }
+    const owner = await findFileOwnerKioskId(this.prisma, filename);
+    if (owner !== auth.kioskDeviceId) {
+      throw new ForbiddenException('File belongs to another shop');
+    }
   }
 
   /**
@@ -185,7 +208,11 @@ export class OrderService {
       data: {
         userId: data.userId ? String(data.userId).slice(0, 128) : null,
         userEmail: data.userEmail ? String(data.userEmail).slice(0, 254) : null,
-        userPhone: data.userPhone ? String(data.userPhone).slice(0, 20) : null,
+        // +880 / spaces / Bengali digits -> canonical 01XXXXXXXXX.
+        userPhone: data.userPhone
+          ? tryNormalizeBdPhoneNumber(data.userPhone) ??
+            (() => { throw new BadRequestException('সঠিক ১১ ডিজিটের মোবাইল নম্বর দিন'); })()
+          : null,
         kioskId: kiosk.deviceId, // Use validated deviceId
         filePath: file.path || null,
         fileName: file.originalname,
@@ -244,10 +271,14 @@ export class OrderService {
     });
   }
 
-  async findOne(id: string): Promise<Order> {
+  async findOne(id: string): Promise<any> {
     const order = await this.prisma.order.findUnique({ where: { id } });
     if (!order) throw new NotFoundException(`Order with ID ${id} not found`);
-    return order;
+    // GET /v1/order/:id is public (customer status polling by uuid):
+    // never expose contact details or storage paths.
+    const { userId, userEmail, userPhone, filePath, fileUrl, ...safe } =
+      order as any;
+    return safe;
   }
 
   async update(id: string, updateOrderDto: UpdateOrderDto): Promise<Order> {
@@ -286,7 +317,7 @@ export class OrderService {
       const jobSent = this.printGateway.sendPrintJob(order.kioskId, {
         orderId: updatedOrder.id,
         orderNumber: updatedOrder.orderNumber,
-        fileUrl: this.signedFileUrl(updatedOrder.filePath) || updatedOrder.fileUrl,
+        fileUrl: this.signedFileUrl(updatedOrder.filePath, updatedOrder.kioskId) || updatedOrder.fileUrl,
         filePath: updatedOrder.filePath,
         fileName: updatedOrder.fileName,
         pageCount: updatedOrder.pageCount,

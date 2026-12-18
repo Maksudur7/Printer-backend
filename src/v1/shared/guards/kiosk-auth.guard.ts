@@ -28,16 +28,14 @@ function extractSecret(req: any): string {
   return '';
 }
 
-async function resolveDeviceId(prisma: PrismaService, req: any): Promise<string> {
-  const direct =
-    req.params?.deviceId ||
-    req.params?.kioskId ||
-    req.body?.kioskId ||
-    req.body?.deviceId ||
-    req.query?.kioskId ||
-    req.query?.deviceId ||
-    req.headers?.['x-device-id'];
-  if (direct) return String(direct);
+export async function resolveDeviceId(prisma: PrismaService, req: any): Promise<string> {
+  // Route-param device is the target. Otherwise the OWNING kiosk of the
+  // job/order in the request wins over any client-supplied kioskId:
+  // previously body {kioskId: <own>, orderId: <other shop's>} authenticated
+  // as the caller's shop and then acted on the other shop's order
+  // (cash-confirm / render / process cross-shop hole).
+  const paramDevice = req.params?.deviceId || req.params?.kioskId;
+  if (paramDevice) return String(paramDevice);
   const jobId = req.params?.jobId;
   if (jobId) {
     for (const model of ['photoJob', 'designJob', 'documentJob', 'templateJob'] as const) {
@@ -55,7 +53,13 @@ async function resolveDeviceId(prisma: PrismaService, req: any): Promise<string>
     });
     if (order) return order.kioskId;
   }
-  return '';
+  const supplied =
+    req.body?.kioskId ||
+    req.body?.deviceId ||
+    req.query?.kioskId ||
+    req.query?.deviceId ||
+    req.headers?.['x-device-id'];
+  return supplied ? String(supplied) : '';
 }
 
 /**

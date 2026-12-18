@@ -6,10 +6,11 @@ import { UserRole } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
 import * as jwt from 'jsonwebtoken';
 
-const JWT_SECRET: string = process.env.JWT_SECRET || '';
-if (!JWT_SECRET) {
-  throw new Error('FATAL: JWT_SECRET environment variable is required.');
-}
+import { jwtSecret } from '../../shared/guards/jwt-auth.guard';
+
+// Precomputed bcrypt hash of a random string; only for login timing.
+const DUMMY_BCRYPT_HASH =
+  '$2b$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy';
 
 @Injectable()
 export class AuthService {
@@ -18,7 +19,7 @@ export class AuthService {
   private generateToken(user: { id: string; email: string; role: string; isApproved: boolean }) {
     return jwt.sign(
       { sub: user.id, email: user.email, role: user.role, isApproved: user.isApproved },
-      JWT_SECRET,
+      jwtSecret(),
       { algorithm: 'HS256', expiresIn: '7d' }
     );
   }
@@ -66,6 +67,9 @@ export class AuthService {
     });
 
     if (!user) {
+      // Dummy compare so unknown-email and wrong-password take similar
+      // time (user-enumeration timing side channel).
+      await bcrypt.compare(dto.password, DUMMY_BCRYPT_HASH);
       throw new UnauthorizedException('Invalid email or password.');
     }
 
@@ -95,10 +99,21 @@ export class AuthService {
 
 
   // ৪.৩ ইউজার ডিলিট করা
-  async deleteUser(userId: string) {
+  async deleteUser(userId: string, actorId?: string) {
+    if (actorId && actorId === userId) {
+      throw new BadRequestException('You cannot delete your own account.');
+    }
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
     if (!user) throw new NotFoundException('User not found.');
-    
+    if (user.role === 'SUPER_ADMIN') {
+      const supers = await this.prisma.user.count({
+        where: { role: 'SUPER_ADMIN' },
+      });
+      if (supers <= 1) {
+        throw new BadRequestException('Cannot delete the last SUPER_ADMIN.');
+      }
+    }
+
     await this.prisma.user.delete({ where: { id: userId } });
     return { message: 'User deleted successfully.' };
   }

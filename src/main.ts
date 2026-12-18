@@ -35,6 +35,12 @@ async function bootstrap() {
       );
     }
   }
+  if (
+    process.env.NODE_ENV === 'production' &&
+    (process.env.JWT_SECRET || '').length < 32
+  ) {
+    throw new Error('FATAL: JWT_SECRET must be at least 32 characters in production');
+  }
   if (process.env.NODE_ENV === 'production' && !process.env.STRIPE_WEBHOOK_SECRET) {
     console.warn('⚠️ STRIPE_WEBHOOK_SECRET not set — Stripe webhooks will fail');
   }
@@ -52,8 +58,10 @@ async function bootstrap() {
       .split(',').map((o) => o.trim().replace(/\/$/, '')).filter(Boolean),
     ...(process.env.ALLOWED_ORIGINS || '')
       .split(',').map((o) => o.trim().replace(/\/$/, '')).filter(Boolean),
-    'http://localhost:3000',
-    'http://127.0.0.1:3000',
+    // Localhost origins are dev-only; never trusted in production.
+    ...(process.env.NODE_ENV === 'production'
+      ? []
+      : ['http://localhost:3000', 'http://127.0.0.1:3000']),
   ];
 
   app.enableCors({
@@ -61,7 +69,9 @@ async function bootstrap() {
       if (
         !origin ||
         allowedOrigins.indexOf(origin) !== -1 ||
-        /^https:\/\/.*\.vercel\.app$/.test(origin) ||
+        // NOTE: no *.vercel.app wildcard — any stranger's Vercel app
+        // would otherwise be a credentialed CORS origin. Preview URLs
+        // must be listed explicitly in ALLOWED_ORIGINS.
         process.env.NODE_ENV !== 'production'
       ) {
         callback(null, true);

@@ -14,10 +14,16 @@ import * as jwt from 'jsonwebtoken';
 export const ALLOW_UNAPPROVED_KEY = 'allowUnapproved';
 export const AllowUnapproved = () => SetMetadata(ALLOW_UNAPPROVED_KEY, true);
 
-// Fail-fast: crash on boot if JWT_SECRET missing
-const JWT_SECRET: string = process.env.JWT_SECRET || '';
-if (!JWT_SECRET) {
-  throw new Error('FATAL: JWT_SECRET environment variable is required. Server cannot start without it.');
+// Read lazily: import-time capture ran before main.ts could set the
+// local-dev default (dead code) and would ignore secret rotation.
+// Fail closed in production; dev-only fallback otherwise.
+export function jwtSecret(): string {
+  const secret = (process.env.JWT_SECRET || '').trim();
+  if (secret) return secret;
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('FATAL: JWT_SECRET environment variable is required.');
+  }
+  return 'dev-only-insecure-jwt-secret-change-me';
 }
 
 @Injectable()
@@ -35,7 +41,7 @@ export class JwtAuthGuard implements CanActivate {
     const token = authHeader.split(' ')[1];
 
     try {
-      const decoded = jwt.verify(token, JWT_SECRET, {
+      const decoded = jwt.verify(token, jwtSecret(), {
         algorithms: ['HS256'], // Prevent algorithm confusion attacks
       }) as any;
 
@@ -71,7 +77,7 @@ export class OptionalAdminGuard implements CanActivate {
     const authHeader = request.headers?.authorization;
     if (authHeader?.startsWith('Bearer ')) {
       try {
-        const decoded = jwt.verify(authHeader.split(' ')[1], JWT_SECRET, {
+        const decoded = jwt.verify(authHeader.split(' ')[1], jwtSecret(), {
           algorithms: ['HS256'],
         }) as any;
         if (
