@@ -12,7 +12,7 @@ import {
 import { PrismaService } from '../../shared/prisma/prisma.service';
 import { PrintGateway } from '../print-gateway/print.gateway';
 import { CustomerService } from '../customer/customer.service';
-import { generateUniqueToken } from '../../common/utils/token.util';
+import { generateUniqueToken, normalizeServiceToken } from '../../common/utils/token.util';
 import { normalizeBdPhoneNumber } from '../../common/utils/phone.util';
 import {
   toStorageRelativePath,
@@ -38,7 +38,7 @@ import {
   assertServiceEnabled,
   assertShopOrderAllowed,
   isSuitRequested,
-  loadAppConfig,
+  loadAppConfigStrict,
 } from '../config/app-config';
 import { selectPrinterForRole } from '../config/shop-config';
 
@@ -335,7 +335,7 @@ export class PhotoStudioService {
 
   private async findByTokenRaw(token: string) {
     const job = await this.prisma.photoJob.findUnique({
-      where: { token: token.trim().toUpperCase() },
+      where: { token: normalizeServiceToken(token) },
       include: {
         customer: {
           select: { id: true, phone: true, name: true, totalJobs: true },
@@ -444,7 +444,7 @@ export class PhotoStudioService {
     }
     return { success: true, jobId, kind, path: key, status: updated.status,
       needsReview: updated.status === 'NEEDS_REVIEW',
-      downloadUrl: this.storage?.getSignedUrl(key, 3600) || null };
+      downloadUrl: this.storage?.getSignedUrl(key, 3600, job.kioskId) || null };
   }
 
 
@@ -454,12 +454,12 @@ export class PhotoStudioService {
   // rejects (never print). Guard: KioskOrAdminGuard in the controller;
   // `kioskScope` is the authenticated deviceId, undefined for admins.
 
-  private signedPreviewUrl(relPath?: string | null): string | null {
+  private signedPreviewUrl(relPath?: string | null, kioskId?: string | null): string | null {
     if (!relPath || !this.storage) return null;
     const clean = String(relPath).replace(/\\/g, '/')
       .replace(/^.*\/uploads\//, '').replace(/^\.?\/?uploads\//, '');
     try {
-      return this.storage.getSignedUrl(clean, 3600);
+      return this.storage.getSignedUrl(clean, 3600, kioskId);
     } catch {
       return null;
     }
@@ -486,10 +486,10 @@ export class PhotoStudioService {
       // Signed, expiring previews — never public /uploads URLs.
       previewUrl: this.signedPreviewUrl(
         job.sheetImagePath || job.processedImagePath || job.thumbnailPath ||
-        job.originalImagePath),
-      processedUrl: this.signedPreviewUrl(job.processedImagePath),
-      sheetUrl: this.signedPreviewUrl(job.sheetImagePath),
-      originalUrl: this.signedPreviewUrl(job.originalImagePath),
+        job.originalImagePath, job.kioskId),
+      processedUrl: this.signedPreviewUrl(job.processedImagePath, job.kioskId),
+      sheetUrl: this.signedPreviewUrl(job.sheetImagePath, job.kioskId),
+      originalUrl: this.signedPreviewUrl(job.originalImagePath, job.kioskId),
       createdAt: job.createdAt,
       updatedAt: job.updatedAt,
     };
@@ -654,7 +654,7 @@ export class PhotoStudioService {
       orderId: order.id,
       orderNumber: order.orderNumber,
       fileUrl: this.storage && clean
-        ? this.storage.getSignedUrl(clean, 6 * 3600) : null,
+        ? this.storage.getSignedUrl(clean, 6 * 3600, order.kioskId) : null,
       filePath: relPath,
       fileName: order.fileName,
       pageCount: order.pageCount,
@@ -763,7 +763,8 @@ export class PhotoStudioService {
     const copyCount = clampCopies(dto.copyCount || job.copyCount || 1);
     const paperType = dto.paperType || job.paperType;
     const printerName = dto.printerName || job.printerName;
-    const appConfig = await loadAppConfig(this.prisma, kiosk.deviceId);
+    // reprint pricing: fail-closed (503 on DB error, never default prices)
+    const appConfig = await loadAppConfigStrict(this.prisma, kiosk.deviceId);
     const reprintAmount = studioUnitPrice(appConfig.photo4RPrice, job.govtPreset || job.layoutPreset) * copyCount;
 
     // Update PhotoJob reprint metadata
@@ -823,6 +824,17 @@ export class PhotoStudioService {
    */
   async updateSettings(jobId: string, dto: UpdateSettingsDto) {
     const job = await this.findById(jobId);
+    // Terminal jobs must not be resurrected/reprocessed by the public
+    // settings endpoint, and a paid order's settings are locked
+    // (changing preset/paper after payment = pay-cheap-print-expensive).
+    if (['REJECTED', 'COMPLETED', 'FAILED'].includes(job.status)) {
+      throw new ConflictException(
+        `Photo job is ${job.status}; settings cannot be changed`);
+    }
+    if (job.order?.paymentStatus === 'COMPLETED') {
+      throw new ConflictException(
+        'Order already paid; photo settings cannot be changed');
+    }
     if (isSuitRequested(dto.suitType)) {
       await assertServiceEnabled(this.prisma, 'suit', job.kioskId);
     }
@@ -854,16 +866,25 @@ export class PhotoStudioService {
       updatePayload.status = 'PROCESSING';
     }
 
-    // Copy-count changes must reprice job+order (pay-for-1-print-100
-    // hole); a paid order's quantity is locked.
-    if (updatePayload.copyCount !== undefined &&
-        updatePayload.copyCount !== job.copyCount) {
-      if (job.order?.paymentStatus === 'COMPLETED') {
-        throw new ConflictException(
-          'Order already paid; copy count cannot be changed');
-      }
-      updatePayload.totalAmount =
-        Math.round(job.unitPrice * updatePayload.copyCount * 100) / 100;
+    // Copy-count AND preset/layout changes must reprice job+order
+    // (pay-for-cheap-preset-print-expensive hole).
+    const presetChanged =
+      updatePayload.layoutPreset !== undefined ||
+      updatePayload.govtPreset !== undefined;
+    if (presetChanged ||
+        (updatePayload.copyCount !== undefined &&
+          updatePayload.copyCount !== job.copyCount)) {
+      // reprice: fail-closed (503 on DB error, never default prices)
+      const appConfig = await loadAppConfigStrict(this.prisma, job.kioskId);
+      const unitPrice = studioUnitPrice(
+        appConfig.photo4RPrice,
+        settings.preset || settings.govtPreset || settings.layoutPreset ||
+          settings.photoCategory,
+        settings.sheetSize,
+      );
+      updatePayload.unitPrice = unitPrice;
+      updatePayload.totalAmount = Math.round(
+        unitPrice * (updatePayload.copyCount ?? job.copyCount) * 100) / 100;
     }
     const updated = await this.prisma.photoJob.update({
       where: { id: jobId },
@@ -872,8 +893,11 @@ export class PhotoStudioService {
     if (updatePayload.totalAmount !== undefined && job.orderId) {
       await this.prisma.order.update({
         where: { id: job.orderId },
-        data: { copyCount: updatePayload.copyCount,
-          totalAmount: updatePayload.totalAmount },
+        data: {
+          ...(updatePayload.copyCount !== undefined
+            ? { copyCount: updatePayload.copyCount } : {}),
+          totalAmount: updatePayload.totalAmount,
+        },
       }).catch(() => null);
     }
 

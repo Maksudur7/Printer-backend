@@ -103,7 +103,7 @@ describe('cash-pending operator queue', () => {
 
   it('cash intent marker is idempotent (duplicate create swallowed)', async () => {
     const { svc, prisma, gateway } = makeService();
-    prisma.payment.create.mockRejectedValue(new Error('unique constraint'));
+    prisma.payment.create.mockRejectedValue(Object.assign(new Error('unique constraint'), { code: 'P2002' }));
     const res: any = await svc.recordCashIntent('order-1');
     expect(res.success).toBe(true);
     expect(res.requiresOperatorConfirmation).toBe(true);

@@ -80,13 +80,37 @@ export class ReportsService {
       where: kioskId ? { deviceId: kioskId } : {},
       select: { deviceId: true, name: true, commissionRate: true },
     });
-    const payments = await this.db.payment.findMany({
+    const rawPayments = await this.db.payment.findMany({
       where: {
         createdAt: { gte: range.start, lt: range.end },
-        ...(kioskId ? { order: { kioskId } } : {}),
+        // Settled money only: gateway/Stripe init rows and zero-amount
+        // CASH-INTENT markers are created BEFORE payment and must not
+        // inflate day-end revenue/commission for unpaid orders.
+        amount: { gt: 0 },
+        order: {
+          paymentStatus: 'COMPLETED',
+          ...(kioskId ? { kioskId } : {}),
+        },
       },
-      include: { order: { select: { kioskId: true, serviceType: true } } },
+      include: {
+        order: {
+          select: { kioskId: true, serviceType: true, paymentStatus: true },
+        },
+      },
       orderBy: { createdAt: 'asc' },
+    });
+    // One settled row per order: repeated init attempts create several
+    // Payment rows for the same order; counting all of them would
+    // double-count revenue. (No partial-payment flow exists yet; if
+    // one is added this must sum by payment state instead.)
+    const seenOrders = new Set<string>();
+    const payments = (rawPayments || []).filter((p: any) => {
+      if (!(Number(p.amount) > 0)) return false;
+      if (String(p.transactionId || '').startsWith('CASH-INTENT-')) return false;
+      if (p.order?.paymentStatus && p.order.paymentStatus !== 'COMPLETED') return false;
+      if (seenOrders.has(p.orderId)) return false;
+      seenOrders.add(p.orderId);
+      return true;
     });
     const ordersCreated = await this.db.order.findMany({
       where: {

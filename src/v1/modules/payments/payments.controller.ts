@@ -1,31 +1,43 @@
-import { Controller, Get, Post, Body, Param, Res, Query, NotFoundException, UseGuards, Req, BadRequestException } from '@nestjs/common';
+import { Controller, Get, Post, Body, Param, Res, Query, NotFoundException, UseGuards, UseInterceptors, Req, BadRequestException } from '@nestjs/common';
 import type { RawBodyRequest } from '@nestjs/common';
 import { PaymentsService } from './payments.service';
+import { RefundsService } from './refunds.service';
 import { JwtAuthGuard } from '../../shared/guards/jwt-auth.guard';
 import { RolesGuard, Roles } from '../../shared/guards/roles.guard';
 import { KioskOrAdminGuard } from '../../shared/guards/kiosk-auth.guard';
 import type { Request } from 'express';
+import { Throttle } from '@nestjs/throttler';
+import { IdempotencyInterceptor } from '../../common/idempotency.interceptor';
 
 @Controller('v1/payments')
 export class PaymentsController {
-  constructor(private readonly paymentsService: PaymentsService) { }
+  constructor(
+    private readonly paymentsService: PaymentsService,
+    private readonly refundsService: RefundsService,
+  ) { }
 
+  @Throttle({ default: { limit: 20, ttl: 60000 } })
+  @UseInterceptors(IdempotencyInterceptor)
   @Post('initiate')
-  async initiatePayment(@Body() body: { orderId: string; method?: string }) {
+  async initiatePayment(@Body() body: { orderId: string; method?: string; clientRequestId?: string }) {
     if (!body?.orderId) {
       throw new NotFoundException('Order ID is required');
     }
     return this.paymentsService.initPayment(body.orderId, body.method);
   }
 
+  @Throttle({ default: { limit: 20, ttl: 60000 } })
+  @UseInterceptors(IdempotencyInterceptor)
   @Post('init/:orderId')
-  async initPayment(@Param('orderId') orderId: string, @Body() body?: { method?: string }) {
+  async initPayment(@Param('orderId') orderId: string, @Body() body?: { method?: string; clientRequestId?: string }) {
     return this.paymentsService.initPayment(orderId, body?.method);
   }
 
   // Cash payment INTENT only: never marks paid/queued, never dispatches.
+  @Throttle({ default: { limit: 20, ttl: 60000 } })
+  @UseInterceptors(IdempotencyInterceptor)
   @Post('cash-intent')
-  async cashIntent(@Body() body: { orderId: string }) {
+  async cashIntent(@Body() body: { orderId: string; clientRequestId?: string }) {
     if (!body?.orderId) throw new BadRequestException('Order ID is required');
     return this.paymentsService.recordCashIntent(body.orderId);
   }
@@ -33,12 +45,12 @@ export class PaymentsController {
   // Operator (authenticated kiosk or admin) confirms cash was received.
   @UseGuards(KioskOrAdminGuard)
   @Post('cash-confirm')
-  async cashConfirm(@Body() body: { orderId: string; operatorConfirmed?: boolean }) {
+  async cashConfirm(@Body() body: { orderId: string; operatorConfirmed?: boolean }, @Req() req: any) {
     if (!body?.orderId) throw new BadRequestException('Order ID is required');
     if (body.operatorConfirmed !== true) {
       throw new BadRequestException('operatorConfirmed=true is required');
     }
-    return this.paymentsService.confirmCashPayment(body.orderId);
+    return this.paymentsService.confirmCashPayment(body.orderId, req.kiosk?.deviceId);
   }
 
   @Get('success')
@@ -125,6 +137,70 @@ export class PaymentsController {
       includeUnmarked: includeUnmarked === 'true',
       maxAgeDays: maxAgeDays ? parseInt(maxAgeDays, 10) : undefined,
     });
+  }
+
+
+  // ── Admin refunds ────────────────────────────────────────────────
+  // POST /v1/payments/refunds { orderId, amount?, reason? }
+  //   -> REQUESTED (409 if an active refund exists for the order)
+  // POST /v1/payments/refunds/:id/approve
+  //   -> gateway refund when configured+verified, otherwise MANUAL
+  //      with an explanatory note (never fake COMPLETED)
+  // POST /v1/payments/refunds/:id/manual-confirm { confirmed:true, note?, reference? }
+  //   -> COMPLETED + order REFUNDED (only after money returned)
+  // POST /v1/payments/refunds/:id/fail { note? } -> FAILED
+  // GET  /v1/payments/refunds[?status=MANUAL] / GET .../refunds/:id
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('ADMIN', 'SUPER_ADMIN')
+  @Post('refunds')
+  async createRefund(
+    @Body() body: { orderId: string; amount?: number; reason?: string },
+    @Req() req: any,
+  ) {
+    return this.refundsService.create(body, req.user?.id || req.user?.email);
+  }
+
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('ADMIN', 'SUPER_ADMIN')
+  @Get('refunds')
+  async listRefunds(@Query('status') status?: string) {
+    return this.refundsService.list(status);
+  }
+
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('ADMIN', 'SUPER_ADMIN')
+  @Get('refunds/:id')
+  async getRefund(@Param('id') id: string) {
+    return this.refundsService.get(id);
+  }
+
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('ADMIN', 'SUPER_ADMIN')
+  @Post('refunds/:id/approve')
+  async approveRefund(@Param('id') id: string, @Req() req: any) {
+    return this.refundsService.approve(id, req.user?.id || req.user?.email);
+  }
+
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('ADMIN', 'SUPER_ADMIN')
+  @Post('refunds/:id/manual-confirm')
+  async manualConfirmRefund(
+    @Param('id') id: string,
+    @Body() body: { confirmed?: boolean; note?: string; reference?: string },
+    @Req() req: any,
+  ) {
+    return this.refundsService.manualConfirm(
+      id,
+      body || {},
+      req.user?.id || req.user?.email,
+    );
+  }
+
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('ADMIN', 'SUPER_ADMIN')
+  @Post('refunds/:id/fail')
+  async failRefund(@Param('id') id: string, @Body() body?: { note?: string }) {
+    return this.refundsService.fail(id, body?.note);
   }
 
   @UseGuards(JwtAuthGuard, RolesGuard)

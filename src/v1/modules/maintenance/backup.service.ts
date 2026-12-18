@@ -86,6 +86,11 @@ export class BackupService {
     deletedFiles['documents/output'] = await this._deleteOldFiles('documents/output', retentionDays('documents'), now);
     deletedFiles['documents/preview'] = await this._deleteOldFiles('documents/preview', retentionDays('documents'), now);
     deletedFiles['photos/thumbnails'] = await this._deleteOldFiles('photos/thumbnails', retentionDays('processed'), now);
+    // General-print uploads are stored directly under uploads/ root
+    // (order/upload) — previously never deleted, so customer files
+    // outlived the 7d originals policy forever.
+    deletedFiles['uploads-root'] = await this._deleteOldRootFiles(
+      retentionDays('originals'), now);
 
     // 4. DB-তে path null করে দেওয়া (records অক্ষত থাকে analytics-এর জন্য, শুধু file paths null হয়)
     const updatedRecords = await this._nullifyExpiredPaths(now);
@@ -147,34 +152,34 @@ export class BackupService {
         stderrOutput += chunk.toString();
       });
 
-      pgDumpProcess.on('error', (err) => {
-        if (fs.existsSync(outputPath)) {
-          try { fs.unlinkSync(outputPath); } catch (_) {}
-        }
+      // Resolve only when BOTH the file is flushed AND pg_dump exited
+      // 0. Previously 'finish' could resolve first, reporting a
+      // successful backup for a failed/partial dump (which the close
+      // handler then deleted).
+      let settled = false;
+      let fileFinished = false;
+      let exitCode: number | null = null;
+      const fail = (err: Error) => {
+        if (settled) return;
+        settled = true;
+        try { fs.unlinkSync(outputPath); } catch (_) {}
         reject(err);
-      });
-
-      pgDumpProcess.stdout.pipe(gzipStream).pipe(fileWriteStream);
-
-      fileWriteStream.on('finish', () => {
+      };
+      const maybeResolve = () => {
+        if (settled || !fileFinished || exitCode === null) return;
+        if (exitCode !== 0) {
+          fail(new Error(
+            `pg_dump exited with code ${exitCode}: ${stderrOutput.slice(0, 2000)}`));
+          return;
+        }
+        settled = true;
         resolve();
-      });
-
-      fileWriteStream.on('error', (err) => {
-        if (fs.existsSync(outputPath)) {
-          try { fs.unlinkSync(outputPath); } catch (_) {}
-        }
-        reject(err);
-      });
-
-      pgDumpProcess.on('close', (code) => {
-        if (code !== 0) {
-          if (fs.existsSync(outputPath)) {
-            try { fs.unlinkSync(outputPath); } catch (_) {}
-          }
-          reject(new Error(`pg_dump exited with code ${code}: ${stderrOutput}`));
-        }
-      });
+      };
+      pgDumpProcess.on('error', fail);
+      pgDumpProcess.stdout.pipe(gzipStream).pipe(fileWriteStream);
+      fileWriteStream.on('finish', () => { fileFinished = true; maybeResolve(); });
+      fileWriteStream.on('error', fail);
+      pgDumpProcess.on('close', (code) => { exitCode = code ?? 1; maybeResolve(); });
     });
   }
 
@@ -191,6 +196,9 @@ export class BackupService {
       designJobs,
       documentJobs,
       reprintLogs,
+      templateJobs,
+      templates,
+      printJobs,
     ] = await Promise.all([
       this.prisma.config.findMany(),
       this.prisma.kiosk.findMany(),
@@ -203,6 +211,9 @@ export class BackupService {
       this.prisma.designJob.findMany(),
       this.prisma.documentJob.findMany(),
       this.prisma.reprintLog.findMany(),
+      (this.prisma as any).templateJob?.findMany().catch(() => []) ?? [],
+      (this.prisma as any).template?.findMany().catch(() => []) ?? [],
+      (this.prisma as any).printJob?.findMany().catch(() => []) ?? [],
     ]);
 
     const snapshot = {
@@ -221,6 +232,9 @@ export class BackupService {
           designJobs: designJobs.length,
           documentJobs: documentJobs.length,
           reprintLogs: reprintLogs.length,
+          templateJobs: templateJobs.length,
+          templates: templates.length,
+          printJobs: printJobs.length,
         },
       },
       data: {
@@ -235,6 +249,9 @@ export class BackupService {
         designJobs,
         documentJobs,
         reprintLogs,
+        templateJobs,
+        templates,
+        printJobs,
       },
     };
 
@@ -304,7 +321,7 @@ export class BackupService {
       const readStream = fs.createReadStream(backupPath);
       const gunzipStream = zlib.createGunzip();
 
-      const psqlProcess = spawn('psql', [dbUrl], {
+      const psqlProcess = spawn('psql', ['-v', 'ON_ERROR_STOP=1', dbUrl], {
         stdio: ['pipe', 'pipe', 'pipe'],
         shell: false,
       });
@@ -386,10 +403,26 @@ export class BackupService {
       }
     });
 
-    this.logger.log(`✅ Snapshot database restore completed successfully from: ${filename}`);
+    // Honest partial restore: only config/kiosks/customers/users are
+    // upserted above. Orders/payments/jobs in the snapshot are NOT
+    // restored (FK-ordered restore not implemented) — never claim a
+    // full restore. Use the pg_dump (.sql.gz) path for full recovery.
+    const notRestored = [
+      'printers', 'orders', 'payments', 'photoJobs', 'designJobs',
+      'documentJobs', 'reprintLogs', 'templateJobs', 'templates',
+      'printJobs',
+    ].filter((k) => Array.isArray(data[k]) && data[k].length);
+    this.logger.warn(
+      `Snapshot restore PARTIAL from ${filename}; not restored: ${notRestored.join(', ') || 'none'}`);
     return {
-      success: true,
-      message: `Database snapshot restored successfully from ${filename}`,
+      success: notRestored.length === 0,
+      partial: notRestored.length > 0,
+      restored: ['configs', 'kiosks', 'customers', 'users'],
+      notRestored,
+      message: notRestored.length
+        ? `PARTIAL restore from ${filename}: config/kiosks/customers/users only; ` +
+          `${notRestored.join(', ')} were NOT restored. Use a pg_dump backup for full recovery.`
+        : `Database snapshot restored from ${filename}`,
     };
   }
 
@@ -459,6 +492,23 @@ export class BackupService {
     return deleted;
   }
 
+  /** Delete expired files directly under uploads/ (non-recursive). */
+  private async _deleteOldRootFiles(days: number, now: Date): Promise<number> {
+    if (!fs.existsSync(this.UPLOAD_DIR)) return 0;
+    const cutoff = new Date(now.getTime() - days * 24 * 60 * 60 * 1000);
+    let deleted = 0;
+    for (const entry of fs.readdirSync(this.UPLOAD_DIR, { withFileTypes: true })) {
+      if (!entry.isFile()) continue;
+      const full = path.join(this.UPLOAD_DIR, entry.name);
+      try {
+        if (fs.statSync(full).mtime < cutoff) { fs.unlinkSync(full); deleted++; }
+      } catch (err: any) {
+        this.logger.warn(`Could not delete file ${full}: ${err.message}`);
+      }
+    }
+    return deleted;
+  }
+
   private async _nullifyExpiredPaths(now: Date): Promise<{ photos: number; designs: number; documents: number }> {
     // Same windows as the file deleter (common/retention.ts). Paths
     // whose files were deleted are nullified too — a dangling
@@ -512,6 +562,27 @@ export class BackupService {
         previewImagePath: null,
       },
     });
+
+    // General-print order file paths expire with the originals window.
+    await this.prisma.order.updateMany({
+      where: {
+        serviceType: 'GENERAL_PRINT',
+        createdAt: { lt: retentionCutoff('originals', now) },
+        filePath: { not: null },
+      },
+      data: { filePath: null },
+    }).catch(() => null);
+    // Template-job output/preview paths expire with the documents window.
+    await (this.prisma as any).templateJob?.updateMany({
+      where: {
+        createdAt: { lt: documentCutoff },
+        OR: [
+          { outputFilePath: { not: null } },
+          { previewImagePath: { not: null } },
+        ],
+      },
+      data: { outputFilePath: null, previewImagePath: null },
+    }).catch(() => null);
 
     return {
       photos: photoResult.count,
