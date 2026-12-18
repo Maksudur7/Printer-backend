@@ -54,8 +54,8 @@ export class AuthController {
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('SUPER_ADMIN')
   @Post('delete-user/:id')
-  deleteUser(@Param('id') id: string) {
-    return this.authService.deleteUser(id);
+  deleteUser(@Param('id') id: string, @Req() req: any) {
+    return this.authService.deleteUser(id, req.user?.sub);
   }
 
   // PATCH /v1/auth/user/:id → Update a user (SUPER_ADMIN only, whitelisted fields)

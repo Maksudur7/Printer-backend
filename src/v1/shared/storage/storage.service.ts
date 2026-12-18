@@ -70,30 +70,48 @@ export class StorageService {
     return full;
   }
 
-  getSignedUrl(relativeKey: string, ttlSeconds = 3600): string {
+  /**
+   * Signed expiring download URL. `scopeKioskId` binds the signature
+   * to one shop: the scope is inside the HMAC, so it cannot be
+   * swapped for another shop, and FilesController additionally
+   * checks the file actually belongs to that shop (and that a
+   * presented x-device-id matches). URLs minted without a scope
+   * (legacy / template assets) keep verifying as before.
+   */
+  getSignedUrl(relativeKey: string, ttlSeconds = 3600, scopeKioskId?: string | null): string {
     const key = this.cleanKey(relativeKey);
     if (this.s3Configured()) return this.presign('GET', key, ttlSeconds);
     const exp = Math.floor(Date.now() / 1000) + ttlSeconds;
-    const sig = this.localSig(key, exp);
+    const scope = String(scopeKioskId || '').trim();
+    const sig = this.localSig(key, exp, scope || undefined);
     const base = (process.env.BACKEND_URL || process.env.APP_URL || 'http://localhost:5000').trim().replace(/\/$/, '');
-    return `${base}/v1/files/download?key=${encodeURIComponent(key)}&exp=${exp}&sig=${sig}`;
+    const scopeParam = scope ? `&scope=${encodeURIComponent(scope)}` : '';
+    return `${base}/v1/files/download?key=${encodeURIComponent(key)}&exp=${exp}${scopeParam}&sig=${sig}`;
   }
 
   getFileUrl(relativeKey: string): string {
     return this.getSignedUrl(relativeKey);
   }
 
-  private localSig(key: string, exp: number): string {
-    const secret = process.env.FILE_SIGNING_SECRET || process.env.JWT_SECRET || 'dev-only-change-me';
-    return crypto.createHmac('sha256', secret).update(`${key}.${exp}`).digest('hex');
+  private localSig(key: string, exp: number, scope?: string): string {
+    const secret = process.env.FILE_SIGNING_SECRET || process.env.JWT_SECRET;
+    const payload = scope ? `${key}.${exp}.${scope}` : `${key}.${exp}`;
+    if (!secret) {
+      if (process.env.NODE_ENV === 'production') {
+        throw new Error('FILE_SIGNING_SECRET or JWT_SECRET is required in production');
+      }
+      return crypto.createHmac('sha256', 'dev-only-change-me')
+        .update(payload).digest('hex');
+    }
+    return crypto.createHmac('sha256', secret).update(payload).digest('hex');
   }
 
-  verifyLocalSig(key: string, exp: number, sig: string): boolean {
+  verifyLocalSig(key: string, exp: number, sig: string, scope?: string | null): boolean {
     if (!Number.isFinite(exp) || exp < Math.floor(Date.now() / 1000)) return false;
     let clean: string;
     try { clean = this.cleanKey(key); } catch { return false; }
     if (!clean) return false;
-    const expected = this.localSig(clean, exp);
+    const expected = this.localSig(clean, exp, String(scope || '').trim() || undefined);
     const a = Buffer.from(expected); const b = Buffer.from(String(sig || ''));
     return a.length === b.length && crypto.timingSafeEqual(a, b);
   }

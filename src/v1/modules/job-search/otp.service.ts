@@ -16,7 +16,14 @@ export class OtpService {
   private readonly logger = new Logger(OtpService.name);
   private store = new Map<string, { hash: string; exp: number; attempts: number; lastReq: number }>();
 
-  private secret() { return process.env.OTP_SECRET || process.env.JWT_SECRET || 'dev-only-change-me'; }
+  private secret() {
+    const secret = process.env.OTP_SECRET || process.env.JWT_SECRET;
+    if (secret) return secret;
+    if (process.env.NODE_ENV === 'production') {
+      throw new Error('OTP_SECRET or JWT_SECRET is required in production');
+    }
+    return 'dev-only-change-me';
+  }
   private hash(phone: string, code: string) {
     return crypto.createHmac('sha256', this.secret()).update(`${phone}.${code}`).digest('hex');
   }

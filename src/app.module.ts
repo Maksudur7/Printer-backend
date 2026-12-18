@@ -1,7 +1,9 @@
 import { Module } from '@nestjs/common';
 import { ScheduleModule } from '@nestjs/schedule';
 import { ThrottlerModule, ThrottlerGuard } from '@nestjs/throttler';
-import { APP_GUARD } from '@nestjs/core';
+import { APP_FILTER, APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
+import { MonitoringInterceptor } from './v1/common/monitoring.interceptor';
+import { PrismaExceptionFilter } from './v1/common/prisma-exception.filter';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { KioskModule } from './v1/modules/kiosk/kiosk.module';
@@ -53,6 +55,15 @@ import { StorageModule } from './v1/shared/storage/storage.module';
     {
       provide: APP_GUARD,
       useClass: ThrottlerGuard,
+    },
+    {
+      provide: APP_FILTER,
+      useClass: PrismaExceptionFilter,
+    },
+    {
+      // Privacy-safe funnel/error webhooks (no-op when env unset).
+      provide: APP_INTERCEPTOR,
+      useClass: MonitoringInterceptor,
     },
   ],
 })

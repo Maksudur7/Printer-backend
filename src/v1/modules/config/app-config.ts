@@ -9,14 +9,24 @@ import {
   applyPriceOverrides,
   assertFeatureNotLocked,
   assertShopNotLocked,
+  configUnavailable,
   loadShopSettings,
+  loadShopSettingsStrict,
 } from './shop-config';
 
 /**
  * One admin-config contract for the whole product: every price, the
  * service on/off switches and the home banner live in the single DB
  * Config row (edited from the admin page). Env vars only seed the
- * initial defaults when that row is first created / unreachable.
+ * initial defaults when that row is first created.
+ *
+ * Display paths (pricing table, banner, template/type lists) may fall
+ * back to env-seeded defaults when the DB is unreachable. Order
+ * creation / payment paths are FAIL-CLOSED: a DB error while reading
+ * prices, service switches or shop locks throws 503
+ * CONFIG_UNAVAILABLE (retryable) — a transient failure must never
+ * sell at default prices, re-enable a switched-off service, or
+ * unlock an admin-locked shop.
  */
 
 export type ServiceName =
@@ -171,21 +181,34 @@ interface PrismaLike {
   kiosk?: { findUnique(args: any): Promise<any> };
 }
 
-/** Read the Config row; null when the DB is unreachable (callers then
- *  use env-seeded defaults — suit still defaults OFF). */
+/** Read the Config row; null when the DB is unreachable (DISPLAY
+ *  callers then use env-seeded defaults — suit still defaults OFF). */
 export async function loadConfigRow(prisma: PrismaLike): Promise<ConfigRow> {
   try {
-    return await prisma.config.findFirst();
+    return await prisma.config.findFirst({ orderBy: { id: 'asc' } });
   } catch {
     return null;
   }
 }
 
+/** Order/payment path: DB error = 503 retryable, never default
+ *  prices / service-ON. A missing row (never configured) is not an
+ *  error: the seed defaults are the intended initial state. */
+export async function loadConfigRowStrict(
+  prisma: PrismaLike,
+): Promise<ConfigRow> {
+  try {
+    return await prisma.config.findFirst({ orderBy: { id: 'asc' } });
+  } catch {
+    throw configUnavailable();
+  }
+}
+
 /**
- * Global config, with one shop's price overrides applied when
+ * DISPLAY config, with one shop's price overrides applied when
  * `kioskDeviceId` is given (deviceId or kiosk uuid). Unknown shop /
- * unreachable DB falls back to global prices — ordering never breaks
- * because of shop settings.
+ * unreachable DB falls back to global prices. Never use this to
+ * price a new order — use loadAppConfigStrict / assertServiceEnabled.
  */
 export async function loadAppConfig(
   prisma: PrismaLike,
@@ -194,6 +217,22 @@ export async function loadAppConfig(
   const [row, shop] = await Promise.all([
     loadConfigRow(prisma),
     loadShopSettings(prisma, kioskDeviceId),
+  ]);
+  return applyPriceOverrides(resolveAppConfig(row), shop?.priceOverrides);
+}
+
+/**
+ * Order-pricing config (reprint / reprice paths): same resolution as
+ * loadAppConfig but FAIL-CLOSED — DB error on the Config row or the
+ * shop row throws 503 CONFIG_UNAVAILABLE instead of default prices.
+ */
+export async function loadAppConfigStrict(
+  prisma: PrismaLike,
+  kioskDeviceId?: string | null,
+): Promise<ResolvedAppConfig> {
+  const [row, shop] = await Promise.all([
+    loadConfigRowStrict(prisma),
+    loadShopSettingsStrict(prisma, kioskDeviceId),
   ]);
   return applyPriceOverrides(resolveAppConfig(row), shop?.priceOverrides);
 }
@@ -211,15 +250,17 @@ const SERVICE_LABELS: Record<ServiceName, string> = {
  * Lock gate for paths that don't go through assertServiceEnabled
  * (reprint order creation, payment init): 403 SHOP_LOCKED when the
  * admin locked the whole shop, 403 FEATURE_LOCKED when this feature
- * is locked for the shop. Unknown shop / unreachable DB = no lock
- * found, so the caller's own kiosk validation decides.
+ * is locked for the shop. FAIL-CLOSED: a DB error reading the shop
+ * row throws 503 CONFIG_UNAVAILABLE (a locked shop must not sell
+ * during a transient outage). Unknown shop = no lock found, so the
+ * caller's own kiosk validation decides.
  */
 export async function assertShopOrderAllowed(
   prisma: PrismaLike,
   kioskDeviceId?: string | null,
   feature?: string,
 ): Promise<void> {
-  const shop = await loadShopSettings(prisma, kioskDeviceId);
+  const shop = await loadShopSettingsStrict(prisma, kioskDeviceId);
   if (!shop) return;
   if (feature) assertFeatureNotLocked(shop.locks, feature);
   else assertShopNotLocked(shop.locks);
@@ -237,9 +278,11 @@ export async function assertServiceEnabled(
   service: ServiceName,
   kioskDeviceId?: string | null,
 ): Promise<ResolvedAppConfig> {
+  // FAIL-CLOSED: DB error on prices/switches/locks = 503 retryable,
+  // never default-price / service-ON / unlocked.
   const [row, shop] = await Promise.all([
-    loadConfigRow(prisma),
-    loadShopSettings(prisma, kioskDeviceId),
+    loadConfigRowStrict(prisma),
+    loadShopSettingsStrict(prisma, kioskDeviceId),
   ]);
   if (shop) assertFeatureNotLocked(shop.locks, service);
   const config = applyPriceOverrides(
