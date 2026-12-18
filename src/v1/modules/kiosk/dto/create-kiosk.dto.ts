@@ -19,4 +19,9 @@ export class CreateKioskDto {
     @Max(100)
     @IsOptional()
     commissionRate?: number;
+
+    // Agent software version reported at provisioning (optional).
+    @IsString()
+    @IsOptional()
+    softwareVersion?: string;
 }

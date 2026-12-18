@@ -36,8 +36,11 @@ import {
 import { Optional } from '@nestjs/common';
 import {
   assertServiceEnabled,
+  assertShopOrderAllowed,
   isSuitRequested,
+  loadAppConfig,
 } from '../config/app-config';
+import { selectPrinterForRole } from '../config/shop-config';
 
 @Injectable()
 export class PhotoStudioService {
@@ -86,10 +89,11 @@ export class PhotoStudioService {
     }
     // Admin switches: photo off rejects the order; suit off (default)
     // rejects suit requests while plain photo orders still work.
+    let appConfig;
     try {
-      const appConfig = await assertServiceEnabled(this.prisma, 'photo');
+      appConfig = await assertServiceEnabled(this.prisma, 'photo', dto.kioskId);
       if (isSuitRequested(dto.suitType) && !appConfig.services.suit) {
-        await assertServiceEnabled(this.prisma, 'suit');
+        await assertServiceEnabled(this.prisma, 'suit', dto.kioskId);
       }
     } catch (err) {
       if (file.path) fs.promises.unlink(file.path).catch(() => null);
@@ -207,8 +211,8 @@ export class PhotoStudioService {
     // the existing PhotoJob/Order columns + agent dispatch settings.
     const settings = resolvePhotoOrderSettings(dto);
     // Server-side pricing only — dto.unitPrice from client is ignored.
-    const config = await this.prisma.config.findFirst().catch(() => null);
-    const base4R = config?.photo4RPrice && config.photo4RPrice > 0 ? config.photo4RPrice : 20.0;
+    // appConfig already carries this shop's photo4RPrice override.
+    const base4R = appConfig.photo4RPrice;
     const unitPrice = studioUnitPrice(
       base4R,
       settings.preset || settings.govtPreset || settings.layoutPreset || settings.photoCategory,
@@ -643,8 +647,7 @@ export class PhotoStudioService {
     }).catch(() => null);
     const printer = job.printerName
       ? { windowsName: job.printerName }
-      : kiosk?.printers?.find((p: any) => p.supportsColor) ||
-        kiosk?.printers?.[0] || null;
+      : selectPrinterForRole(kiosk?.printers, 'photo', true);
     const clean = String(relPath || '').replace(/\\/g, '/')
       .replace(/^.*\/uploads\//, '').replace(/^\.?\/?uploads\//, '');
     const dispatched = this.printGateway.sendPrintJob(order.kioskId, {
@@ -740,6 +743,7 @@ export class PhotoStudioService {
         `Photo job is ${job.status}; it cannot be reprinted`);
     }
     const kiosk = await this.resolveKiosk(dto.kioskId || job.kioskId);
+    await assertShopOrderAllowed(this.prisma, kiosk.deviceId, 'reprint');
 
     // Identify printable file path (sheet image > processed image > original)
     const relativePrintPath =
@@ -759,9 +763,8 @@ export class PhotoStudioService {
     const copyCount = clampCopies(dto.copyCount || job.copyCount || 1);
     const paperType = dto.paperType || job.paperType;
     const printerName = dto.printerName || job.printerName;
-    const config = await this.prisma.config.findFirst().catch(() => null);
-    const base4R = config?.photo4RPrice && config.photo4RPrice > 0 ? config.photo4RPrice : 20.0;
-    const reprintAmount = studioUnitPrice(base4R, job.govtPreset || job.layoutPreset) * copyCount;
+    const appConfig = await loadAppConfig(this.prisma, kiosk.deviceId);
+    const reprintAmount = studioUnitPrice(appConfig.photo4RPrice, job.govtPreset || job.layoutPreset) * copyCount;
 
     // Update PhotoJob reprint metadata
     const updatedJob = await this.prisma.photoJob.update({
@@ -819,10 +822,10 @@ export class PhotoStudioService {
    * ৬. Settings Update (AI প্রসেসিং প্যারামিটার পরিবর্তন)
    */
   async updateSettings(jobId: string, dto: UpdateSettingsDto) {
-    if (isSuitRequested(dto.suitType)) {
-      await assertServiceEnabled(this.prisma, 'suit');
-    }
     const job = await this.findById(jobId);
+    if (isSuitRequested(dto.suitType)) {
+      await assertServiceEnabled(this.prisma, 'suit', job.kioskId);
+    }
 
     const settings = resolvePhotoOrderSettings({
       ...dto,

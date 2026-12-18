@@ -1,5 +1,13 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { buildPricingTable } from './pricing';
+import {
+  DEFAULT_PAYMENT_METHODS,
+  loadShopSettings,
+} from './shop-config';
 import {
   DESIGN_PRICE_COLUMNS,
   DOCUMENT_PRICE_COLUMNS,
@@ -52,14 +60,68 @@ export class ConfigService {
     return this.present(config);
   }
 
-  /** Server price table for display (GET /v1/pricing). Same numbers the
-   *  order flows charge; includes services + banner for the home page. */
-  async pricing() {
-    const config = await Promise.race([
-      this.prisma.config.findFirst().catch(() => null),
-      new Promise<null>((resolve) => setTimeout(() => resolve(null), 2500)),
+  /**
+   * Server price table for display (GET /v1/pricing[?kiosk=<deviceId>]).
+   * Same numbers the order flows charge; includes services + banner
+   * for the home page. With ?kiosk= the table carries that shop's
+   * price overrides, its enabled paymentMethods and its name; without
+   * it, global prices + all payment methods. Unknown shop = 404 so
+   * the frontend can fall back to the global table explicitly.
+   */
+  async pricing(kioskDeviceId?: string) {
+    const wanted = String(kioskDeviceId ?? '').trim();
+    const timeout = () =>
+      new Promise<null>((resolve) => {
+        const timer = setTimeout(() => resolve(null), 2500);
+        timer.unref?.();
+      });
+    const [config, shop] = await Promise.all([
+      Promise.race([
+        this.prisma.config.findFirst().catch(() => null),
+        timeout(),
+      ]),
+      wanted
+        ? Promise.race([
+            loadShopSettings(this.prisma as any, wanted),
+            timeout(),
+          ])
+        : Promise.resolve(null),
     ]);
-    return buildPricingTable(config);
+    if (wanted && !shop) {
+      throw new NotFoundException({
+        code: 'KIOSK_NOT_FOUND',
+        message: `Kiosk "${wanted}" not found`,
+      });
+    }
+    return {
+      ...buildPricingTable(config, shop?.priceOverrides),
+      paymentMethods: shop
+        ? shop.paymentMethods
+        : [...DEFAULT_PAYMENT_METHODS],
+      priceOverrides: shop ? shop.priceOverrides : null,
+      locks: shop ? shop.locks : null,
+      // Flat lock names (frontend/agent contract) + printer routing.
+      shopLocked: shop ? shop.locks.shopLocked : false,
+      lockedFeatures: shop ? shop.locks.lockedFeatures : [],
+      priceLocked: shop ? shop.locks.priceEditLocked : false,
+      paymentLocked: shop ? shop.locks.paymentEditLocked : false,
+      printerRoles: shop ? shop.printerRoles : {},
+      kiosk: shop ? { deviceId: shop.deviceId, name: shop.name } : null,
+      // Canonical frontend shop object.
+      shop: shop
+        ? {
+            deviceId: shop.deviceId,
+            name: shop.name,
+            locked: shop.locks.shopLocked,
+            lockedFeatures: shop.locks.lockedFeatures,
+            featureLocks: shop.locks.featureLocks,
+            priceLocked: shop.locks.priceEditLocked,
+            paymentLocked: shop.locks.paymentEditLocked,
+            paymentMethods: shop.paymentMethods,
+            printerRoles: shop.printerRoles,
+          }
+        : null,
+    };
   }
 
   /** Public home banner/offer (GET /v1/config/banner). */

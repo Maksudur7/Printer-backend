@@ -14,6 +14,8 @@ import { timingSafeEqualStr } from '../../shared/guards/kiosk-auth.guard';
 import { StorageService } from '../../shared/storage/storage.service';
 import { designSheets } from '../design-studio/design-pricing';
 import { normalizeBdPhoneNumber } from '../../common/utils/phone.util';
+import { sanitizeSoftwareVersion } from '../config/shop-config';
+import { syncPrinters } from '../kiosk/printer-sync';
 
 @Injectable()
 @WebSocketGateway({
@@ -181,10 +183,11 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
   // ─── Kiosk Register & Sync ────────────────────────────────────────────────
   @SubscribeMessage('kiosk:register')
   async handleRegister(
-    @MessageBody() data: { deviceId: string; name?: string; printers: any[] },
+    @MessageBody() data: { deviceId: string; name?: string; printers: any[]; softwareVersion?: string },
     @ConnectedSocket() client: Socket,
   ) {
     const { deviceId, name, printers } = data;
+    const softwareVersion = sanitizeSoftwareVersion(data?.softwareVersion);
     if (!client.data.deviceId || client.data.deviceId !== deviceId) {
       client.emit('kiosk:registered', { success: false, error: 'deviceId does not match authenticated kiosk' });
       client.disconnect(true);
@@ -208,8 +211,9 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
         update: {
           lastHeartbeat: new Date(),
           status: 'ONLINE',
-          qrCodeUrl // Update QR code if changed
-        },
+          qrCodeUrl, // Update QR code if changed
+          ...(softwareVersion ? { softwareVersion } : {}),
+        } as any,
         create: {
           deviceId,
           name: name || `Kiosk ${deviceId}`,
@@ -217,53 +221,15 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
           qrCodeUrl,
           paperLevel: 100,
           inkLevel: 100,
-        },
+          ...(softwareVersion ? { softwareVersion } : {}),
+        } as any,
       });
 
-      // ২. Printers Sync
-      const printerList = (Array.isArray(printers) ? printers : [])
-        .filter((p: any) => p && typeof p.windowsName === 'string' && p.windowsName.trim())
-        .slice(0, 50);
-      if (printerList.length > 0) {
-        // Printers the agent no longer reports are gone: deactivate so
-        // routing never targets a removed printer.
-        await this.prisma.printer.updateMany({
-          where: { kioskId: kiosk.id,
-            windowsName: { notIn: printerList.map((p: any) => p.windowsName) } },
-          data: { isActive: false },
-        }).catch(() => null);
-        for (const p of printerList) {
-          await this.prisma.printer.upsert({
-            where: {
-              kioskId_windowsName: {
-                kioskId: kiosk.id,
-                windowsName: p.windowsName,
-              },
-            },
-            update: {
-              supportsColor: !!p.supportsColor,
-              supportsBW: !!p.supportsBW,
-              isActive: true,
-              driverName: p.driverName || null,
-              portName: p.portName || null,
-              isNetwork: !!p.isNetwork,
-            },
-            create: {
-              windowsName: p.windowsName,
-              displayName: p.displayName || p.windowsName,
-              supportsColor: !!p.supportsColor,
-              supportsBW: !!p.supportsBW,
-              isActive: true,
-              driverName: p.driverName || null,
-              portName: p.portName || null,
-              isNetwork: !!p.isNetwork,
-              kiosk: { connect: { id: kiosk.id } },
-            },
-          });
-        }
-      }
+      // ২. Printers Sync (capabilities + status/paper/queue/default;
+      // admin role/isDefault are never overwritten by the agent)
+      const printerCount = await syncPrinters(this.prisma, kiosk.id, printers);
 
-      this.logger.log(`Kiosk Sync: ${deviceId} | ${printerList.length} Printers`);
+      this.logger.log(`Kiosk Sync: ${deviceId} | ${printerCount} Printers`);
 
       client.emit('kiosk:registered', {
         success: true,
@@ -291,6 +257,53 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
     } catch (error) {
       this.logger.error(`Registration failed: ${error.message}`);
       client.emit('kiosk:registered', { success: false, error: error.message });
+    }
+  }
+
+  // ─── Printer Sync ─────────────────────────────────────────────────────────
+  // Agent contract: socket `kiosk:printers`
+  //   { deviceId, printers: [{ windowsName, displayName, status,
+  //       isColor, paperSizes, isDefault, queueCount, driverName,
+  //       portName, role, capabilities }], softwareVersion? }
+  // Same payload as PATCH /v1/kiosks/:deviceId/printers. Replies via
+  // ack callback (return value) and a `kiosk:printers:synced` event.
+  @SubscribeMessage('kiosk:printers')
+  async handlePrinters(
+    @MessageBody()
+    data: { deviceId: string; printers: any[]; softwareVersion?: string },
+    @ConnectedSocket() client: Socket,
+  ) {
+    const deviceId = data?.deviceId || client.data.deviceId;
+    if (!client.data.deviceId || client.data.deviceId !== deviceId) {
+      const failure = {
+        success: false,
+        error: 'deviceId does not match authenticated kiosk',
+      };
+      client.emit('kiosk:printers:synced', failure);
+      return failure;
+    }
+    try {
+      const kiosk = await this.prisma.kiosk.findUnique({
+        where: { deviceId },
+        select: { id: true },
+      });
+      if (!kiosk) throw new Error('Unknown kiosk');
+      const synced = await syncPrinters(this.prisma, kiosk.id, data?.printers);
+      const softwareVersion = sanitizeSoftwareVersion(data?.softwareVersion);
+      await this.prisma.kiosk.update({
+        where: { deviceId },
+        data: {
+          lastHeartbeat: new Date(),
+          ...(softwareVersion ? { softwareVersion } : {}),
+        } as any,
+      });
+      const result = { success: true, deviceId, synced };
+      client.emit('kiosk:printers:synced', result);
+      return result;
+    } catch (error) {
+      const failure = { success: false, error: error.message };
+      client.emit('kiosk:printers:synced', failure);
+      return failure;
     }
   }
 
