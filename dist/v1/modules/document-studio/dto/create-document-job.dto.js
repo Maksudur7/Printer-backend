@@ -8,11 +8,11 @@ var __decorate = (this && this.__decorate) || function (decorators, target, key,
 var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
-var _a;
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.CreateDocumentJobDto = void 0;
 const class_validator_1 = require("class-validator");
 const class_transformer_1 = require("class-transformer");
+const phone_util_1 = require("../../../common/utils/phone.util");
 const client_1 = require("@prisma/client");
 class CreateDocumentJobDto {
     kioskId;
@@ -25,6 +25,7 @@ class CreateDocumentJobDto {
     isColor = false;
     paperSize = 'A4';
     unitPrice = 5.0;
+    clientRequestId;
 }
 exports.CreateDocumentJobDto = CreateDocumentJobDto;
 __decorate([
@@ -35,8 +36,8 @@ __decorate([
 ], CreateDocumentJobDto.prototype, "kioskId", void 0);
 __decorate([
     (0, class_validator_1.IsOptional)(),
-    (0, class_validator_1.IsString)(),
-    (0, class_validator_1.MaxLength)(20),
+    (0, class_transformer_1.Transform)(phone_util_1.transformBdPhone),
+    (0, class_validator_1.Matches)(phone_util_1.BD_PHONE_PATTERN, { message: 'সঠিক ১১ ডিজিটের মোবাইল নম্বর দিন' }),
     __metadata("design:type", String)
 ], CreateDocumentJobDto.prototype, "phone", void 0);
 __decorate([
@@ -48,7 +49,7 @@ __decorate([
 __decorate([
     (0, class_validator_1.IsNotEmpty)({ message: 'ডকুমেন্ট টাইপ আবশ্যক' }),
     (0, class_validator_1.IsEnum)(client_1.DocumentType, { message: 'সঠিক ডকুমেন্ট টাইপ দিন' }),
-    __metadata("design:type", typeof (_a = typeof client_1.DocumentType !== "undefined" && client_1.DocumentType) === "function" ? _a : Object)
+    __metadata("design:type", String)
 ], CreateDocumentJobDto.prototype, "docType", void 0);
 __decorate([
     (0, class_validator_1.IsObject)({ message: 'সঠিক ডাটা দিন' }),
@@ -87,4 +88,10 @@ __decorate([
     (0, class_validator_1.IsNumber)(),
     __metadata("design:type", Number)
 ], CreateDocumentJobDto.prototype, "unitPrice", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.MaxLength)(128),
+    __metadata("design:type", String)
+], CreateDocumentJobDto.prototype, "clientRequestId", void 0);
 //# sourceMappingURL=create-document-job.dto.js.map

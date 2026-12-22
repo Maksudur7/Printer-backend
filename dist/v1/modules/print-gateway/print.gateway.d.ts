@@ -13,18 +13,37 @@ export declare class PrintGateway implements OnGatewayConnection, OnGatewayDisco
     handleConnection(client: Socket): Promise<void>;
     private safeRelPath;
     private ownedJob;
+    private isDuplicate;
     dispatchIfPaid(job: any, relPath: string, serviceType: string): Promise<void>;
+    dispatchTemplateRender(jobId: string): Promise<boolean>;
+    dispatchTemplateRenderByOrder(orderId: string): Promise<boolean>;
     handleDisconnect(client: Socket): void;
     handleRegister(data: {
         deviceId: string;
         name?: string;
         printers: any[];
+        softwareVersion?: string;
     }, client: Socket): Promise<void>;
+    handlePrinters(data: {
+        deviceId: string;
+        printers: any[];
+        softwareVersion?: string;
+    }, client: Socket): Promise<{
+        success: boolean;
+        deviceId: any;
+        synced: number;
+    } | {
+        success: boolean;
+        error: any;
+    }>;
     handlePrintStatus(data: {
         orderId: string;
         status: string;
         deviceId: string;
-    }, client: Socket): Promise<void>;
+    }, client: Socket): Promise<{
+        success: boolean;
+        duplicate: boolean;
+    } | undefined>;
     handlePhotoJobProcessed(data: {
         jobId: string;
         token?: string;
@@ -62,13 +81,46 @@ export declare class PrintGateway implements OnGatewayConnection, OnGatewayDisco
         token?: string;
         error?: string;
     }, client: Socket): Promise<void>;
+    handleTemplateRendered(data: {
+        jobId: string;
+        token?: string;
+        slug?: string;
+        printFilePath?: string;
+        outputFilePath?: string;
+        format?: string;
+        paper?: string;
+        orientation?: string;
+    }, client: Socket): Promise<void>;
+    handleTemplateRenderFailed(data: {
+        jobId: string;
+        token?: string;
+        error?: string;
+    }, client: Socket): Promise<void>;
     handlePrintCompleted(data: {
         jobId?: string;
         orderId?: string;
         token?: string;
         serviceType?: string;
         status?: string;
-    }, client: Socket): Promise<void>;
+    }, client: Socket): Promise<{
+        success: boolean;
+        duplicate: boolean;
+    } | undefined>;
+    handlePrintFailed(data: {
+        jobId?: string;
+        orderId?: string;
+        token?: string;
+        serviceType?: string;
+        status?: string;
+        error?: string;
+        needsCheck?: boolean;
+    }, client: Socket): Promise<{
+        success: boolean;
+        duplicate: boolean;
+    } | {
+        success: boolean;
+        duplicate?: undefined;
+    } | undefined>;
     handleSyncJob(data: {
         id: string;
         token: string;
@@ -86,6 +138,10 @@ export declare class PrintGateway implements OnGatewayConnection, OnGatewayDisco
         orderId: string;
     }, client: Socket): Promise<{
         success: boolean;
+        duplicate: boolean;
+    } | {
+        success: boolean;
+        duplicate?: undefined;
     }>;
     sendPrintJob(deviceId: string, orderData: any): boolean;
     isKioskOnline(deviceId: string): boolean;

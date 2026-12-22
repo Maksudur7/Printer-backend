@@ -348,7 +348,13 @@ export class BackupService {
     });
   }
 
-  private async _restorePrismaSnapshot(backupPath: string, filename: string): Promise<{ success: boolean; message: string }> {
+  private async _restorePrismaSnapshot(backupPath: string, filename: string): Promise<{
+    success: boolean;
+    partial: boolean;
+    restored: string[];
+    notRestored: string[];
+    message: string;
+  }> {
     const buffer = fs.readFileSync(backupPath);
     const uncompressed = zlib.gunzipSync(buffer).toString('utf-8');
     const snapshot = JSON.parse(uncompressed);

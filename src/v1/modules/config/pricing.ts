@@ -27,9 +27,9 @@ import {
  * prices stay ignored everywhere.
  */
 export interface PricingConfigLike {
-  bwPrice?: number | null;
-  colorPrice?: number | null;
-  photo4RPrice?: number | null;
+  bwPrice?: number | { toNumber(): number } | null;
+  colorPrice?: number | { toNumber(): number } | null;
+  photo4RPrice?: number | { toNumber(): number } | null;
   updatedAt?: Date | string | null;
   [key: string]: unknown;
 }

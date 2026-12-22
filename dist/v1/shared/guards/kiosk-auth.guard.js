@@ -44,6 +44,7 @@ var __metadata = (this && this.__metadata) || function (k, v) {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.KioskRegistrationGuard = exports.KioskOrAdminGuard = exports.KioskAuthGuard = void 0;
 exports.timingSafeEqualStr = timingSafeEqualStr;
+exports.resolveDeviceId = resolveDeviceId;
 const common_1 = require("@nestjs/common");
 const crypto = __importStar(require("crypto"));
 const jwt = __importStar(require("jsonwebtoken"));
@@ -67,18 +68,12 @@ function extractSecret(req) {
     return '';
 }
 async function resolveDeviceId(prisma, req) {
-    const direct = req.params?.deviceId ||
-        req.params?.kioskId ||
-        req.body?.kioskId ||
-        req.body?.deviceId ||
-        req.query?.kioskId ||
-        req.query?.deviceId ||
-        req.headers?.['x-device-id'];
-    if (direct)
-        return String(direct);
+    const paramDevice = req.params?.deviceId || req.params?.kioskId;
+    if (paramDevice)
+        return String(paramDevice);
     const jobId = req.params?.jobId;
     if (jobId) {
-        for (const model of ['photoJob', 'designJob', 'documentJob']) {
+        for (const model of ['photoJob', 'designJob', 'documentJob', 'templateJob']) {
             const job = await prisma[model]?.findUnique({
                 where: { id: String(jobId) }, select: { kioskId: true },
             }).catch(() => null);
@@ -95,7 +90,12 @@ async function resolveDeviceId(prisma, req) {
         if (order)
             return order.kioskId;
     }
-    return '';
+    const supplied = req.body?.kioskId ||
+        req.body?.deviceId ||
+        req.query?.kioskId ||
+        req.query?.deviceId ||
+        req.headers?.['x-device-id'];
+    return supplied ? String(supplied) : '';
 }
 let KioskAuthGuard = class KioskAuthGuard {
     prisma;

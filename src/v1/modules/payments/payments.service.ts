@@ -509,8 +509,8 @@ export class PaymentsService {
         await this.markStripeSettled(orderId, session_id, paidAmount);
         const updatedOrder = await this.prisma.order.findUnique({ where: { id: orderId } });
 
-        const jobSent = await this.dispatchPrint(updatedOrder);
-        if (!jobSent) console.warn(`Kiosk ${updatedOrder.kioskId} OFFLINE. Order ${orderId} queued.`);
+        const jobSent = updatedOrder ? await this.dispatchPrint(updatedOrder) : false;
+        if (!jobSent) console.warn(`Kiosk ${updatedOrder?.kioskId ?? 'unknown'} OFFLINE. Order ${orderId} queued.`);
         emitAnalyticsEvent('payment_completed', {
           orderId, method: 'STRIPE', amount: paidAmount, status: 'COMPLETED',
         });

@@ -5,6 +5,7 @@ exports.studioUnitPrice = studioUnitPrice;
 exports.clampCopies = clampCopies;
 exports.storageFileUrl = storageFileUrl;
 exports.resolvePhotoOrderSettings = resolvePhotoOrderSettings;
+const money_1 = require("../../common/money");
 exports.STUDIO_PRICE_MULTIPLIERS = {
     stamp: 0.6, '4_stamp': 0.6, passport: 1, '4_passport': 1, '8_passport': 1.6,
     nid: 1, job: 1, visa: 1.2, us_visa: 1.2, '4r': 1, '4r_full': 1, family_4r: 1,
@@ -14,7 +15,7 @@ exports.STUDIO_PRICE_MULTIPLIERS = {
 function studioUnitPrice(base4R, preset, sheetSize) {
     const key = String(preset || sheetSize || 'passport').trim().toLowerCase();
     const mult = exports.STUDIO_PRICE_MULTIPLIERS[key] ?? exports.STUDIO_PRICE_MULTIPLIERS[String(sheetSize || '').toLowerCase()] ?? 1;
-    return Math.round(base4R * mult * 100) / 100;
+    return (0, money_1.mulRate)(base4R, mult);
 }
 function clampCopies(n) {
     const v = Math.floor(Number(n) || 1);

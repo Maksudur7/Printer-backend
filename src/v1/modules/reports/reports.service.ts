@@ -167,9 +167,9 @@ export class ReportsService {
       date,
       timezone: 'Asia/Dhaka',
       currency: 'BDT',
-      kioskId: kioskId ?? null,
       ordersCreated: ordersCreated.length,
       ...totals,
+      kioskId: kioskId ?? null,
       perKiosk,
     };
   }

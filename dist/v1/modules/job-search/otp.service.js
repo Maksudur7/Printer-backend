@@ -46,7 +46,15 @@ const crypto = __importStar(require("crypto"));
 let OtpService = OtpService_1 = class OtpService {
     logger = new common_1.Logger(OtpService_1.name);
     store = new Map();
-    secret() { return process.env.OTP_SECRET || process.env.JWT_SECRET || 'dev-only-change-me'; }
+    secret() {
+        const secret = process.env.OTP_SECRET || process.env.JWT_SECRET;
+        if (secret)
+            return secret;
+        if (process.env.NODE_ENV === 'production') {
+            throw new Error('OTP_SECRET or JWT_SECRET is required in production');
+        }
+        return 'dev-only-change-me';
+    }
     hash(phone, code) {
         return crypto.createHmac('sha256', this.secret()).update(`${phone}.${code}`).digest('hex');
     }

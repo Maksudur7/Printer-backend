@@ -1,9 +1,9 @@
 import { TemplatesService } from './templates.service';
-import { CreateTemplateDto, ImportTemplatesDto, UpdateTemplateDto } from './dto/template.dto';
+import { CreateTemplateDto, FeaturedTemplateDto, ImportTemplatesDto, UpdateTemplateDto } from './dto/template.dto';
 export declare class TemplatesController {
     private readonly templatesService;
     constructor(templatesService: TemplatesService);
-    list(category?: string, subcategory?: string, language?: string, q?: string, page?: string, limit?: string): Promise<{
+    list(req: any, category?: string, subcategory?: string, language?: string, q?: string, page?: string, limit?: string, includeInactive?: string, active?: string): Promise<{
         counts: {
             total: number;
             byCategory: Record<string, number>;
@@ -14,13 +14,9 @@ export declare class TemplatesController {
         totalPages: number;
         hasNext: boolean;
         hasPrev: boolean;
-        data: (Record<string, any> & {
-            id: string;
-            slug: string;
-            version: number;
-        })[];
+        data: any[];
     }>;
-    categories(): Promise<{
+    categories(req: any, includeInactive?: string): Promise<{
         total: number;
         categories: Record<string, {
             total: number;
@@ -30,6 +26,8 @@ export declare class TemplatesController {
             }>;
         }>;
     }>;
+    private assertAdminView;
+    getById(id: string): Promise<any>;
     exportAll(): Promise<{
         exportedAt: string;
         count: number;
@@ -37,16 +35,14 @@ export declare class TemplatesController {
             [x: string]: unknown;
         }[];
     }>;
-    getBySlug(slug: string): Promise<Record<string, any> & {
-        id: string;
-        slug: string;
-        version: number;
+    getBySlug(slug: string): Promise<any>;
+    create(dto: CreateTemplateDto): Promise<import("./templates.service").TemplateRow>;
+    uploadPhoto(file: Express.Multer.File): Promise<{
+        key: string;
+        width: number;
+        height: number;
     }>;
-    create(dto: CreateTemplateDto): Promise<Record<string, any> & {
-        id: string;
-        slug: string;
-        version: number;
-    }>;
+    uploadAsset(file: Express.Multer.File, body: Record<string, unknown>): Promise<any>;
     importMany(dto: ImportTemplatesDto): Promise<{
         imported: number;
         created: number;
@@ -57,19 +53,12 @@ export declare class TemplatesController {
             errors: string[];
         }[];
     }>;
-    update(id: string, dto: UpdateTemplateDto): Promise<Record<string, any> & {
-        id: string;
-        slug: string;
-        version: number;
-    }>;
+    update(id: string, dto: UpdateTemplateDto): Promise<import("./templates.service").TemplateRow>;
     remove(id: string): Promise<{
         deleted: boolean;
         id: string;
         slug: string;
     }>;
-    duplicate(id: string): Promise<Record<string, any> & {
-        id: string;
-        slug: string;
-        version: number;
-    }>;
+    setFeatured(id: string, dto: FeaturedTemplateDto): Promise<any>;
+    duplicate(id: string): Promise<import("./templates.service").TemplateRow>;
 }

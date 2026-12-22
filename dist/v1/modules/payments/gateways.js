@@ -6,6 +6,7 @@ exports.amountCoversOrder = amountCoversOrder;
 exports.sslcommerzInitPayload = sslcommerzInitPayload;
 exports.bkashCreatePayload = bkashCreatePayload;
 exports.parseGatewayCallback = parseGatewayCallback;
+const money_1 = require("../../common/money");
 const env = (k) => (process.env[k] || '').trim();
 const truthy = (k) => ['true', '1', 'yes'].includes(env(k).toLowerCase());
 function gatewayConfig(method) {
@@ -34,13 +35,13 @@ function notConfigured(method) {
         message: `${method} is not configured (missing: ${c.missing.join(', ')}); order remains unpaid` };
 }
 function amountCoversOrder(paid, orderTotal) {
-    return Number.isFinite(paid) && paid + 0.01 >= orderTotal && orderTotal > 0;
+    return Number.isFinite(Number(paid)) && (0, money_1.moneyCovers)(paid, orderTotal);
 }
 function sslcommerzInitPayload(order, tranId, appUrl, frontendUrl) {
     return new URLSearchParams({
         store_id: env('SSLCOMMERZ_STORE_ID'),
         store_passwd: env('SSLCOMMERZ_STORE_PASSWORD'),
-        total_amount: String(order.totalAmount || 0),
+        total_amount: (0, money_1.moneyString)(order.totalAmount || 0),
         currency: 'BDT',
         tran_id: tranId,
         success_url: `${appUrl}/v1/payments/sslcommerz/success`,
@@ -60,7 +61,7 @@ function bkashCreatePayload(order, appUrl) {
         mode: '0011',
         payerReference: order.userPhone || order.id.slice(0, 11),
         callbackURL: `${appUrl}/v1/payments/bkash/callback?orderId=${order.id}`,
-        amount: String(order.totalAmount || 0),
+        amount: (0, money_1.moneyString)(order.totalAmount || 0),
         currency: 'BDT',
         intent: 'sale',
         merchantInvoiceNumber: order.id,
@@ -69,17 +70,17 @@ function bkashCreatePayload(order, appUrl) {
 function parseGatewayCallback(method, body) {
     if (method === 'SSLCOMMERZ') {
         return { orderId: body?.value_a || null, transactionId: body?.tran_id || null,
-            valId: body?.val_id || null, amount: parseFloat(body?.amount),
+            valId: body?.val_id || null, amount: (0, money_1.money)(body?.amount),
             status: String(body?.status || '').toUpperCase() };
     }
     if (method === 'BKASH') {
         return { orderId: body?.orderId || null, transactionId: body?.paymentID || body?.trxID || null,
-            valId: body?.paymentID || null, amount: parseFloat(body?.amount),
+            valId: body?.paymentID || null, amount: (0, money_1.money)(body?.amount),
             status: String(body?.status || '').toLowerCase() };
     }
     return { orderId: body?.order_id || body?.orderId || null,
         transactionId: body?.payment_ref_id || body?.issuer_payment_ref || null,
-        valId: body?.payment_ref_id || null, amount: parseFloat(body?.amount),
+        valId: body?.payment_ref_id || null, amount: (0, money_1.money)(body?.amount),
         status: String(body?.status || '').toUpperCase() };
 }
 //# sourceMappingURL=gateways.js.map

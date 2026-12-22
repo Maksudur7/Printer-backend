@@ -4,4 +4,5 @@ export declare class ReprintPhotoJobDto {
     copyCount?: number;
     paperType?: PaperType;
     printerName?: string;
+    clientRequestId?: string;
 }

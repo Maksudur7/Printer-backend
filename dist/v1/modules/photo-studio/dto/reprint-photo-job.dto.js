@@ -8,7 +8,6 @@ var __decorate = (this && this.__decorate) || function (decorators, target, key,
 var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
-var _a;
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.ReprintPhotoJobDto = void 0;
 const class_validator_1 = require("class-validator");
@@ -19,6 +18,7 @@ class ReprintPhotoJobDto {
     copyCount = 1;
     paperType;
     printerName;
+    clientRequestId;
 }
 exports.ReprintPhotoJobDto = ReprintPhotoJobDto;
 __decorate([
@@ -37,11 +37,17 @@ __decorate([
 __decorate([
     (0, class_validator_1.IsOptional)(),
     (0, class_validator_1.IsEnum)(client_1.PaperType),
-    __metadata("design:type", typeof (_a = typeof client_1.PaperType !== "undefined" && client_1.PaperType) === "function" ? _a : Object)
+    __metadata("design:type", String)
 ], ReprintPhotoJobDto.prototype, "paperType", void 0);
 __decorate([
     (0, class_validator_1.IsOptional)(),
     (0, class_validator_1.IsString)(),
     __metadata("design:type", String)
 ], ReprintPhotoJobDto.prototype, "printerName", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.MaxLength)(128),
+    __metadata("design:type", String)
+], ReprintPhotoJobDto.prototype, "clientRequestId", void 0);
 //# sourceMappingURL=reprint-photo-job.dto.js.map

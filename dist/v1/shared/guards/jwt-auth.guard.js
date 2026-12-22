@@ -45,51 +45,130 @@ var __param = (this && this.__param) || function (paramIndex, decorator) {
     return function (target, key) { decorator(target, key, paramIndex); }
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.JwtAuthGuard = exports.AllowUnapproved = exports.ALLOW_UNAPPROVED_KEY = void 0;
+exports.OptionalAdminGuard = exports.JwtAuthGuard = exports.AllowUnapproved = exports.ALLOW_UNAPPROVED_KEY = void 0;
+exports.jwtSecret = jwtSecret;
+exports.verifyTokenIdentity = verifyTokenIdentity;
 const common_1 = require("@nestjs/common");
 const core_1 = require("@nestjs/core");
 const jwt = __importStar(require("jsonwebtoken"));
+const prisma_service_1 = require("../prisma/prisma.service");
 exports.ALLOW_UNAPPROVED_KEY = 'allowUnapproved';
 const AllowUnapproved = () => (0, common_1.SetMetadata)(exports.ALLOW_UNAPPROVED_KEY, true);
 exports.AllowUnapproved = AllowUnapproved;
-const JWT_SECRET = process.env.JWT_SECRET || '';
-if (!JWT_SECRET) {
-    throw new Error('FATAL: JWT_SECRET environment variable is required. Server cannot start without it.');
+function jwtSecret() {
+    const secret = (process.env.JWT_SECRET || '').trim();
+    if (secret)
+        return secret;
+    if (process.env.NODE_ENV === 'production') {
+        throw new Error('FATAL: JWT_SECRET environment variable is required.');
+    }
+    return 'dev-only-insecure-jwt-secret-change-me';
+}
+async function verifyTokenIdentity(prisma, decoded) {
+    if (!prisma?.user?.findUnique)
+        return decoded;
+    const user = await prisma.user.findUnique({
+        where: { id: decoded.sub },
+        select: {
+            id: true,
+            email: true,
+            role: true,
+            isApproved: true,
+            tokenVersion: true,
+        },
+    });
+    if (!user)
+        return null;
+    if ((decoded.tv ?? 0) !== (user.tokenVersion ?? 0))
+        return null;
+    return {
+        ...decoded,
+        sub: user.id,
+        email: user.email,
+        role: user.role,
+        isApproved: user.isApproved,
+        tv: user.tokenVersion ?? 0,
+    };
 }
 let JwtAuthGuard = class JwtAuthGuard {
     reflector;
-    constructor(reflector) {
+    prisma;
+    constructor(reflector, prisma) {
         this.reflector = reflector;
+        this.prisma = prisma;
     }
-    canActivate(context) {
+    async canActivate(context) {
         const request = context.switchToHttp().getRequest();
         const authHeader = request.headers.authorization;
         if (!authHeader?.startsWith('Bearer ')) {
             throw new common_1.UnauthorizedException('Missing or invalid Authorization header');
         }
         const token = authHeader.split(' ')[1];
+        let decoded;
         try {
-            const decoded = jwt.verify(token, JWT_SECRET, {
+            decoded = jwt.verify(token, jwtSecret(), {
                 algorithms: ['HS256'],
             });
-            const allowUnapproved = this.reflector?.getAllAndOverride(exports.ALLOW_UNAPPROVED_KEY, [context.getHandler(), context.getClass()]);
-            if (!allowUnapproved && !decoded.isApproved && decoded.role !== 'SUPER_ADMIN') {
-                throw new common_1.UnauthorizedException('Account pending administrator approval');
-            }
-            request.user = decoded;
-            return true;
         }
-        catch (err) {
-            if (err instanceof common_1.UnauthorizedException)
-                throw err;
+        catch {
             throw new common_1.UnauthorizedException('Invalid or expired token');
         }
+        let identity;
+        try {
+            identity = await verifyTokenIdentity(this.prisma, decoded);
+        }
+        catch {
+            throw new common_1.ServiceUnavailableException('Session check unavailable; please retry');
+        }
+        if (!identity) {
+            throw new common_1.UnauthorizedException('Session revoked; please log in again');
+        }
+        const allowUnapproved = this.reflector?.getAllAndOverride(exports.ALLOW_UNAPPROVED_KEY, [context.getHandler(), context.getClass()]);
+        if (!allowUnapproved && !identity.isApproved && identity.role !== 'SUPER_ADMIN') {
+            throw new common_1.UnauthorizedException('Account pending administrator approval');
+        }
+        request.user = identity;
+        return true;
     }
 };
 exports.JwtAuthGuard = JwtAuthGuard;
 exports.JwtAuthGuard = JwtAuthGuard = __decorate([
     (0, common_1.Injectable)(),
     __param(0, (0, common_1.Optional)()),
-    __metadata("design:paramtypes", [core_1.Reflector])
+    __param(1, (0, common_1.Optional)()),
+    __metadata("design:paramtypes", [core_1.Reflector,
+        prisma_service_1.PrismaService])
 ], JwtAuthGuard);
+let OptionalAdminGuard = class OptionalAdminGuard {
+    prisma;
+    constructor(prisma) {
+        this.prisma = prisma;
+    }
+    async canActivate(context) {
+        const request = context.switchToHttp().getRequest();
+        const authHeader = request.headers?.authorization;
+        if (authHeader?.startsWith('Bearer ')) {
+            try {
+                const decoded = jwt.verify(authHeader.split(' ')[1], jwtSecret(), {
+                    algorithms: ['HS256'],
+                });
+                const identity = await verifyTokenIdentity(this.prisma, decoded);
+                if (identity &&
+                    ['ADMIN', 'SUPER_ADMIN'].includes(identity.role) &&
+                    (identity.isApproved || identity.role === 'SUPER_ADMIN')) {
+                    request.user = identity;
+                }
+            }
+            catch {
+            }
+        }
+        return true;
+    }
+};
+exports.OptionalAdminGuard = OptionalAdminGuard;
+exports.OptionalAdminGuard = OptionalAdminGuard = __decorate([
+    (0, common_1.Injectable)(),
+    __param(0, (0, common_1.Optional)()),
+    __metadata("design:paramtypes", [prisma_service_1.PrismaService])
+], OptionalAdminGuard);
 //# sourceMappingURL=jwt-auth.guard.js.map

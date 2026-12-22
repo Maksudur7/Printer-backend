@@ -14,18 +14,41 @@ export declare class ConfigController {
         documentsDays: number;
         backupsDays: number;
     };
-    updateConfig(data: {
-        bwPrice?: number;
-        colorPrice?: number;
-        photo4RPrice?: number;
-        visitingCard100?: number;
-        paperThreshold?: number;
-    }): Promise<any>;
+    getBanner(): Promise<{
+        title: string;
+        text: string;
+        active: boolean;
+    }>;
+    updateConfig(data: Record<string, unknown>): Promise<any>;
+    patchConfig(data: Record<string, unknown>): Promise<any>;
 }
 export declare class PricingController {
     private readonly configService;
     constructor(configService: ConfigService);
-    getPricing(): Promise<{
+    getPricing(kiosk?: string): Promise<{
+        paymentMethods: ("CASH" | "BKASH" | "NAGAD" | "CARD")[];
+        priceOverrides: import("./shop-config").ShopPriceOverrides | null;
+        locks: import("./shop-config").ShopLocks | null;
+        shopLocked: boolean;
+        lockedFeatures: ("photo" | "upload" | "design" | "document" | "templates" | "suit" | "reprint")[];
+        priceLocked: boolean;
+        paymentLocked: boolean;
+        printerRoles: Record<string, string>;
+        kiosk: {
+            deviceId: string;
+            name: string | null;
+        } | null;
+        shop: {
+            deviceId: string;
+            name: string | null;
+            locked: boolean;
+            lockedFeatures: ("photo" | "upload" | "design" | "document" | "templates" | "suit" | "reprint")[];
+            featureLocks: Record<string, boolean>;
+            priceLocked: boolean;
+            paymentLocked: boolean;
+            paymentMethods: ("CASH" | "BKASH" | "NAGAD" | "CARD")[];
+            printerRoles: Record<string, string>;
+        } | null;
         currency: string;
         updatedAt: string | Date | null;
         print: {
@@ -55,5 +78,19 @@ export declare class PricingController {
             unitPricePerPage: number;
             colorUnitPricePerPage: number;
         }>;
+        basePrices: {
+            bwPrice: number;
+            colorPrice: number;
+            photo4RPrice: number;
+            visitingCard100: number;
+            design: Record<string, number>;
+            document: Record<string, number>;
+        };
+        services: Record<import("./app-config").ServiceName, boolean>;
+        banner: {
+            title: string;
+            text: string;
+            active: boolean;
+        };
     }>;
 }

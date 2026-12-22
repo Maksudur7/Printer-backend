@@ -22,6 +22,10 @@ const kiosk_auth_guard_1 = require("../../shared/guards/kiosk-auth.guard");
 const storage_service_1 = require("../../shared/storage/storage.service");
 const design_pricing_1 = require("../design-studio/design-pricing");
 const phone_util_1 = require("../../common/utils/phone.util");
+const shop_config_1 = require("../config/shop-config");
+const printer_sync_1 = require("../kiosk/printer-sync");
+const socket_dedupe_1 = require("../../common/socket-dedupe");
+const money_1 = require("../../common/money");
 let PrintGateway = PrintGateway_1 = class PrintGateway {
     prisma;
     storage;
@@ -71,6 +75,12 @@ let PrintGateway = PrintGateway_1 = class PrintGateway {
             ?.findUnique({ where: { id: jobId } }).catch(() => null);
         return job && job.kioskId === client.data.deviceId ? job : null;
     }
+    async isDuplicate(event, data, client) {
+        const dup = await (0, socket_dedupe_1.isDuplicateSocketEvent)(this.prisma, client?.data?.deviceId, event, data).catch(() => false);
+        if (dup)
+            this.logger.log(`Duplicate socket event skipped: ${event}`);
+        return dup;
+    }
     async dispatchIfPaid(job, relPath, serviceType) {
         if (!job?.orderId)
             return;
@@ -81,19 +91,77 @@ let PrintGateway = PrintGateway_1 = class PrintGateway {
             return;
         if (['PRINTING', 'COMPLETED'].includes(order.printStatus))
             return;
+        const existingPrintJob = await this.prisma.printJob
+            ?.findFirst({
+            where: { orderId: order.id, status: { in: ['ACKED', 'PRINTED'] } },
+            select: { id: true },
+        })
+            .catch(() => null);
+        if (existingPrintJob)
+            return;
         await this.prisma.order.update({ where: { id: order.id },
             data: { filePath: relPath, printStatus: 'QUEUED' } }).catch(() => null);
         const clean = relPath.replace(/^uploads\//, '');
         this.sendPrintJob(order.kioskId, {
             orderId: order.id, orderNumber: order.orderNumber,
-            fileUrl: this.storage ? this.storage.getSignedUrl(clean, 6 * 3600) : null,
+            fileUrl: this.storage ? this.storage.getSignedUrl(clean, 6 * 3600, order.kioskId) : null,
             filePath: relPath, fileName: order.fileName,
             pageCount: job.pageCount ?? order.pageCount,
             copyCount: serviceType === 'DESIGN_STUDIO'
                 ? (0, design_pricing_1.designSheets)(job.serviceType, order.copyCount) : order.copyCount,
             isColor: order.isColor, paperSize: job.paperSize || order.paperSize || 'A4',
-            serviceType, token: job.token, totalAmount: order.totalAmount,
+            serviceType, token: job.token, totalAmount: (0, money_1.money)(order.totalAmount),
         });
+    }
+    async dispatchTemplateRender(jobId) {
+        const job = await this.prisma.templateJob
+            ?.findUnique({ where: { id: jobId }, include: { customer: true } })
+            .catch(() => null);
+        if (!job?.orderId)
+            return false;
+        const order = await this.prisma.order.findUnique({
+            where: { id: job.orderId },
+        }).catch(() => null);
+        if (!order || order.paymentStatus !== 'COMPLETED')
+            return false;
+        if (job.status === 'READY' && job.outputFilePath) {
+            await this.dispatchIfPaid(job, job.outputFilePath, 'TEMPLATE_STUDIO');
+            return true;
+        }
+        const claimed = await this.prisma.templateJob.updateMany({
+            where: { id: job.id, status: 'PENDING' },
+            data: { status: 'RENDERING', error: null },
+        }).catch(() => ({ count: 0 }));
+        if (!claimed?.count)
+            return false;
+        const online = this.emitToKiosk(job.kioskId, 'render_template_job', {
+            jobId: job.id,
+            token: job.token,
+            orderId: job.orderId,
+            slug: job.templateSlug,
+            template: job.templateSnapshot,
+            values: job.values,
+            customerPhone: job.customer?.phone || undefined,
+            copyCount: job.copyCount,
+            isColor: job.isColor,
+            paperSize: job.paperSize,
+            orientation: job.orientation,
+        });
+        if (!online) {
+            await this.prisma.templateJob.updateMany({
+                where: { id: job.id, status: 'RENDERING' },
+                data: { status: 'PENDING' },
+            }).catch(() => null);
+            this.logger.warn(`Template render not dispatched (kiosk offline): ${job.token}`);
+            return false;
+        }
+        return true;
+    }
+    async dispatchTemplateRenderByOrder(orderId) {
+        const job = await this.prisma.templateJob
+            ?.findUnique({ where: { orderId }, select: { id: true } })
+            .catch(() => null);
+        return job ? this.dispatchTemplateRender(job.id) : false;
     }
     handleDisconnect(client) {
         for (const [deviceId, socketId] of this.kioskSockets.entries()) {
@@ -106,6 +174,7 @@ let PrintGateway = PrintGateway_1 = class PrintGateway {
     }
     async handleRegister(data, client) {
         const { deviceId, name, printers } = data;
+        const softwareVersion = (0, shop_config_1.sanitizeSoftwareVersion)(data?.softwareVersion);
         if (!client.data.deviceId || client.data.deviceId !== deviceId) {
             client.emit('kiosk:registered', { success: false, error: 'deviceId does not match authenticated kiosk' });
             client.disconnect(true);
@@ -123,7 +192,8 @@ let PrintGateway = PrintGateway_1 = class PrintGateway {
                 update: {
                     lastHeartbeat: new Date(),
                     status: 'ONLINE',
-                    qrCodeUrl
+                    qrCodeUrl,
+                    ...(softwareVersion ? { softwareVersion } : {}),
                 },
                 create: {
                     deviceId,
@@ -132,63 +202,80 @@ let PrintGateway = PrintGateway_1 = class PrintGateway {
                     qrCodeUrl,
                     paperLevel: 100,
                     inkLevel: 100,
+                    ...(softwareVersion ? { softwareVersion } : {}),
                 },
             });
-            const printerList = (Array.isArray(printers) ? printers : [])
-                .filter((p) => p && typeof p.windowsName === 'string' && p.windowsName.trim())
-                .slice(0, 50);
-            if (printerList.length > 0) {
-                await this.prisma.printer.updateMany({
-                    where: { kioskId: kiosk.id,
-                        windowsName: { notIn: printerList.map((p) => p.windowsName) } },
-                    data: { isActive: false },
-                }).catch(() => null);
-                for (const p of printerList) {
-                    await this.prisma.printer.upsert({
-                        where: {
-                            kioskId_windowsName: {
-                                kioskId: kiosk.id,
-                                windowsName: p.windowsName,
-                            },
-                        },
-                        update: {
-                            supportsColor: !!p.supportsColor,
-                            supportsBW: !!p.supportsBW,
-                            isActive: true,
-                            driverName: p.driverName || null,
-                            portName: p.portName || null,
-                            isNetwork: !!p.isNetwork,
-                        },
-                        create: {
-                            windowsName: p.windowsName,
-                            displayName: p.displayName || p.windowsName,
-                            supportsColor: !!p.supportsColor,
-                            supportsBW: !!p.supportsBW,
-                            isActive: true,
-                            driverName: p.driverName || null,
-                            portName: p.portName || null,
-                            isNetwork: !!p.isNetwork,
-                            kiosk: { connect: { id: kiosk.id } },
-                        },
-                    });
-                }
-            }
-            this.logger.log(`Kiosk Sync: ${deviceId} | ${printerList.length} Printers`);
+            const printerCount = await (0, printer_sync_1.syncPrinters)(this.prisma, kiosk.id, printers);
+            this.logger.log(`Kiosk Sync: ${deviceId} | ${printerCount} Printers`);
             client.emit('kiosk:registered', {
                 success: true,
                 kioskId: kiosk.id,
                 message: 'Kiosk and printers synchronized successfully',
             });
+            const pendingTemplateJobs = await this.prisma.templateJob
+                ?.findMany({
+                where: {
+                    kioskId: deviceId,
+                    status: 'PENDING',
+                    order: { paymentStatus: 'COMPLETED' },
+                },
+                select: { id: true },
+                orderBy: { createdAt: 'asc' },
+                take: 50,
+            })
+                .catch(() => []);
+            for (const pending of pendingTemplateJobs || []) {
+                await this.dispatchTemplateRender(pending.id).catch(() => false);
+            }
         }
         catch (error) {
             this.logger.error(`Registration failed: ${error.message}`);
             client.emit('kiosk:registered', { success: false, error: error.message });
         }
     }
+    async handlePrinters(data, client) {
+        const deviceId = data?.deviceId || client.data.deviceId;
+        if (!client.data.deviceId || client.data.deviceId !== deviceId) {
+            const failure = {
+                success: false,
+                error: 'deviceId does not match authenticated kiosk',
+            };
+            client.emit('kiosk:printers:synced', failure);
+            return failure;
+        }
+        try {
+            const kiosk = await this.prisma.kiosk.findUnique({
+                where: { deviceId },
+                select: { id: true },
+            });
+            if (!kiosk)
+                throw new Error('Unknown kiosk');
+            const synced = await (0, printer_sync_1.syncPrinters)(this.prisma, kiosk.id, data?.printers);
+            const softwareVersion = (0, shop_config_1.sanitizeSoftwareVersion)(data?.softwareVersion);
+            await this.prisma.kiosk.update({
+                where: { deviceId },
+                data: {
+                    lastHeartbeat: new Date(),
+                    ...(softwareVersion ? { softwareVersion } : {}),
+                },
+            });
+            const result = { success: true, deviceId, synced };
+            client.emit('kiosk:printers:synced', result);
+            return result;
+        }
+        catch (error) {
+            const failure = { success: false, error: error.message };
+            client.emit('kiosk:printers:synced', failure);
+            return failure;
+        }
+    }
     async handlePrintStatus(data, client) {
         const allowed = ['QUEUED', 'PRINTING', 'COMPLETED', 'FAILED'];
         if (!allowed.includes(String(data?.status)))
             return;
+        if (await this.isDuplicate('print:status', data, client)) {
+            return { success: true, duplicate: true };
+        }
         const order = await this.prisma.order.findUnique({
             where: { id: data.orderId }, select: { kioskId: true, paymentStatus: true, printStatus: true }
         }).catch(() => null);
@@ -212,6 +299,15 @@ let PrintGateway = PrintGateway_1 = class PrintGateway {
                     data: { status: 'PRINTED', printedAt: new Date() },
                 }).catch(() => null);
             }
+            if (['PRINTING', 'COMPLETED', 'FAILED'].includes(String(data.status))) {
+                await this.prisma.templateJob?.updateMany({
+                    where: {
+                        orderId: data.orderId,
+                        status: { in: ['READY', 'PRINTING'] },
+                    },
+                    data: { status: data.status },
+                }).catch(() => null);
+            }
             this.server.to(client.data.deviceId)
                 .emit(`order:${data.orderId}:status`, { status: data.status });
         }
@@ -225,6 +321,8 @@ let PrintGateway = PrintGateway_1 = class PrintGateway {
             this.logger.warn(`photo_job_processed rejected: ${data?.jobId}`);
             return;
         }
+        if (await this.isDuplicate('photo_job_processed', data, client))
+            return;
         if (['REJECTED', 'COMPLETED'].includes(existing.status))
             return;
         const needsReview = data.needsReview === true || data.status === 'NEEDS_REVIEW';
@@ -250,7 +348,7 @@ let PrintGateway = PrintGateway_1 = class PrintGateway {
                 where: { id: data.jobId },
                 data: updateData,
             });
-            const payload = { status, needsReview, reviewReasons, job };
+            const payload = { status, needsReview, reviewReasons, job: (0, money_1.decimalsToNumbers)(job) };
             this.server.to(client.data.deviceId).emit(`photo_job:${data.jobId}:status`, payload);
             if (data.token) {
                 this.server.to(client.data.deviceId).emit(`photo_job:token:${data.token}:status`, payload);
@@ -266,15 +364,17 @@ let PrintGateway = PrintGateway_1 = class PrintGateway {
             this.logger.warn(`photo_job_failed rejected: ${data?.jobId}`);
             return;
         }
+        if (await this.isDuplicate('photo_job_failed', data, client))
+            return;
         this.logger.error(`Photo job failed: ${data.jobId} - ${data.error}`);
         try {
             const job = await this.prisma.photoJob.update({
                 where: { id: data.jobId },
                 data: { status: 'FAILED' },
             });
-            this.server.to(client.data.deviceId).emit(`photo_job:${data.jobId}:status`, { status: 'FAILED', error: data.error, job });
+            this.server.to(client.data.deviceId).emit(`photo_job:${data.jobId}:status`, { status: 'FAILED', error: data.error, job: (0, money_1.decimalsToNumbers)(job) });
             if (data.token) {
-                this.server.to(client.data.deviceId).emit(`photo_job:token:${data.token}:status`, { status: 'FAILED', error: data.error, job });
+                this.server.to(client.data.deviceId).emit(`photo_job:token:${data.token}:status`, { status: 'FAILED', error: data.error, job: (0, money_1.decimalsToNumbers)(job) });
             }
         }
         catch (error) {
@@ -287,6 +387,8 @@ let PrintGateway = PrintGateway_1 = class PrintGateway {
             this.logger.warn(`design_rendered rejected: ${data?.jobId}`);
             return;
         }
+        if (await this.isDuplicate('design_rendered', data, client))
+            return;
         try {
             const updateData = { status: 'READY' };
             const printPath = this.safeRelPath(data.printFilePath, ['.pdf']);
@@ -302,9 +404,9 @@ let PrintGateway = PrintGateway_1 = class PrintGateway {
             if (updateData.printFilePath) {
                 await this.dispatchIfPaid(job, updateData.printFilePath, 'DESIGN_STUDIO');
             }
-            this.server.to(client.data.deviceId).emit(`design_job:${data.jobId}:status`, { status: 'READY', job });
+            this.server.to(client.data.deviceId).emit(`design_job:${data.jobId}:status`, { status: 'READY', job: (0, money_1.decimalsToNumbers)(job) });
             if (data.token) {
-                this.server.to(client.data.deviceId).emit(`design_job:token:${data.token}:status`, { status: 'READY', job });
+                this.server.to(client.data.deviceId).emit(`design_job:token:${data.token}:status`, { status: 'READY', job: (0, money_1.decimalsToNumbers)(job) });
             }
         }
         catch (error) {
@@ -315,15 +417,17 @@ let PrintGateway = PrintGateway_1 = class PrintGateway {
         const existingFailed = await this.ownedJob('designJob', data?.jobId, client);
         if (!existingFailed || existingFailed.status === 'COMPLETED')
             return;
+        if (await this.isDuplicate('design_render_failed', data, client))
+            return;
         this.logger.error(`Design render failed: ${data.jobId} - ${data.error}`);
         try {
             const job = await this.prisma.designJob.update({
                 where: { id: data.jobId },
                 data: { status: 'FAILED' },
             });
-            this.server.to(client.data.deviceId).emit(`design_job:${data.jobId}:status`, { status: 'FAILED', error: data.error, job });
+            this.server.to(client.data.deviceId).emit(`design_job:${data.jobId}:status`, { status: 'FAILED', error: data.error, job: (0, money_1.decimalsToNumbers)(job) });
             if (data.token) {
-                this.server.to(client.data.deviceId).emit(`design_job:token:${data.token}:status`, { status: 'FAILED', error: data.error, job });
+                this.server.to(client.data.deviceId).emit(`design_job:token:${data.token}:status`, { status: 'FAILED', error: data.error, job: (0, money_1.decimalsToNumbers)(job) });
             }
         }
         catch (error) {
@@ -336,6 +440,8 @@ let PrintGateway = PrintGateway_1 = class PrintGateway {
             this.logger.warn(`document_rendered rejected: ${data?.jobId}`);
             return;
         }
+        if (await this.isDuplicate('document_rendered', data, client))
+            return;
         try {
             const updateData = { status: 'READY' };
             const outPath = this.safeRelPath(data.outputFilePath, ['.pdf']);
@@ -352,9 +458,9 @@ let PrintGateway = PrintGateway_1 = class PrintGateway {
             if (updateData.outputFilePath) {
                 await this.dispatchIfPaid(job, updateData.outputFilePath, 'DOCUMENT_SERVICE');
             }
-            this.server.to(client.data.deviceId).emit(`document_job:${data.jobId}:status`, { status: 'READY', job });
+            this.server.to(client.data.deviceId).emit(`document_job:${data.jobId}:status`, { status: 'READY', job: (0, money_1.decimalsToNumbers)(job) });
             if (data.token) {
-                this.server.to(client.data.deviceId).emit(`document_job:token:${data.token}:status`, { status: 'READY', job });
+                this.server.to(client.data.deviceId).emit(`document_job:token:${data.token}:status`, { status: 'READY', job: (0, money_1.decimalsToNumbers)(job) });
             }
         }
         catch (error) {
@@ -365,32 +471,126 @@ let PrintGateway = PrintGateway_1 = class PrintGateway {
         const existingFailed = await this.ownedJob('documentJob', data?.jobId, client);
         if (!existingFailed || existingFailed.status === 'COMPLETED')
             return;
+        if (await this.isDuplicate('document_render_failed', data, client))
+            return;
         this.logger.error(`Document render failed: ${data.jobId} - ${data.error}`);
         try {
             const job = await this.prisma.documentJob.update({
                 where: { id: data.jobId },
                 data: { status: 'FAILED' },
             });
-            this.server.to(client.data.deviceId).emit(`document_job:${data.jobId}:status`, { status: 'FAILED', error: data.error, job });
+            this.server.to(client.data.deviceId).emit(`document_job:${data.jobId}:status`, { status: 'FAILED', error: data.error, job: (0, money_1.decimalsToNumbers)(job) });
             if (data.token) {
-                this.server.to(client.data.deviceId).emit(`document_job:token:${data.token}:status`, { status: 'FAILED', error: data.error, job });
+                this.server.to(client.data.deviceId).emit(`document_job:token:${data.token}:status`, { status: 'FAILED', error: data.error, job: (0, money_1.decimalsToNumbers)(job) });
             }
         }
         catch (error) {
             this.logger.error(`Error updating document_render_failed: ${error.message}`);
         }
     }
+    async handleTemplateRendered(data, client) {
+        const existing = await this.ownedJob('templateJob', data?.jobId, client);
+        if (!existing || existing.status === 'COMPLETED') {
+            this.logger.warn(`template_rendered rejected: ${data?.jobId}`);
+            return;
+        }
+        if (await this.isDuplicate('template_rendered', data, client))
+            return;
+        try {
+            const rawPath = data.printFilePath || data.outputFilePath;
+            const pdfPath = this.safeRelPath(rawPath, ['.pdf']);
+            const isHtml = String(data.format || '').toLowerCase() === 'html' ||
+                /\.html?$/i.test(String(rawPath || ''));
+            if (isHtml || !pdfPath) {
+                if (existing.status !== 'READY') {
+                    await this.prisma.templateJob.update({
+                        where: { id: data.jobId },
+                        data: {
+                            status: 'FAILED',
+                            error: 'Agent rendered HTML fallback, not a printable PDF',
+                        },
+                    });
+                    if (existing.orderId) {
+                        await this.prisma.order.updateMany({
+                            where: {
+                                id: existing.orderId,
+                                paymentStatus: 'COMPLETED',
+                                printStatus: { in: ['QUEUED', 'WAITING_FOR_PAYMENT'] },
+                            },
+                            data: { printStatus: 'FAILED' },
+                        }).catch(() => null);
+                    }
+                }
+                this.server.to(client.data.deviceId)
+                    .emit(`template_job:${data.jobId}:status`, { status: 'FAILED' });
+                return;
+            }
+            const job = await this.prisma.templateJob.update({
+                where: { id: data.jobId },
+                data: { status: 'READY', outputFilePath: pdfPath, error: null },
+            });
+            await this.dispatchIfPaid(job, pdfPath, 'TEMPLATE_STUDIO');
+            this.server.to(client.data.deviceId)
+                .emit(`template_job:${data.jobId}:status`, { status: 'READY', job: (0, money_1.decimalsToNumbers)(job) });
+            if (data.token) {
+                this.server.to(client.data.deviceId)
+                    .emit(`template_job:token:${data.token}:status`, { status: 'READY', job: (0, money_1.decimalsToNumbers)(job) });
+            }
+        }
+        catch (error) {
+            this.logger.error(`Error updating template_rendered: ${error.message}`);
+        }
+    }
+    async handleTemplateRenderFailed(data, client) {
+        const existing = await this.ownedJob('templateJob', data?.jobId, client);
+        if (!existing || ['READY', 'PRINTING', 'COMPLETED'].includes(existing.status))
+            return;
+        if (await this.isDuplicate('template_render_failed', data, client))
+            return;
+        this.logger.error(`Template render failed: ${data.jobId} - ${data.error}`);
+        try {
+            const job = await this.prisma.templateJob.update({
+                where: { id: data.jobId },
+                data: {
+                    status: 'FAILED',
+                    error: String(data.error || 'Render failed').slice(0, 1000),
+                },
+            });
+            if (existing.orderId) {
+                await this.prisma.order.updateMany({
+                    where: {
+                        id: existing.orderId,
+                        paymentStatus: 'COMPLETED',
+                        printStatus: { in: ['QUEUED', 'WAITING_FOR_PAYMENT'] },
+                    },
+                    data: { printStatus: 'FAILED' },
+                }).catch(() => null);
+            }
+            this.server.to(client.data.deviceId)
+                .emit(`template_job:${data.jobId}:status`, { status: 'FAILED', error: data.error, job: (0, money_1.decimalsToNumbers)(job) });
+            if (data.token) {
+                this.server.to(client.data.deviceId)
+                    .emit(`template_job:token:${data.token}:status`, { status: 'FAILED', error: data.error, job: (0, money_1.decimalsToNumbers)(job) });
+            }
+        }
+        catch (error) {
+            this.logger.error(`Error updating template_render_failed: ${error.message}`);
+        }
+    }
     async handlePrintCompleted(data, client) {
         const deviceId = client?.data?.deviceId;
         if (!deviceId || !data)
             return;
+        if (await this.isDuplicate('print_completed', data, client)) {
+            return { success: true, duplicate: true };
+        }
         try {
             const modelByPrefix = {
-                PH: 'photoJob', DS: 'designJob', DC: 'documentJob',
+                PH: 'photoJob', DS: 'designJob', DC: 'documentJob', TP: 'templateJob',
             };
             const modelByService = {
                 PHOTO_STUDIO: 'photoJob', DESIGN_STUDIO: 'designJob',
-                DOCUMENT_SERVICE: 'documentJob',
+                DOCUMENT_SERVICE: 'documentJob', TEMPLATE_STUDIO: 'templateJob',
             };
             const completeJob = async (model, where) => {
                 const job = await this.prisma[model]
@@ -435,8 +635,51 @@ let PrintGateway = PrintGateway_1 = class PrintGateway {
             this.logger.error(`Error handling print_completed: ${error.message}`);
         }
     }
+    async handlePrintFailed(data, client) {
+        const deviceId = client?.data?.deviceId;
+        if (!deviceId || !data?.orderId)
+            return;
+        if (await this.isDuplicate('print_failed', data, client)) {
+            return { success: true, duplicate: true };
+        }
+        const order = await this.prisma.order.findUnique({
+            where: { id: data.orderId },
+            select: { kioskId: true, paymentStatus: true, printStatus: true },
+        }).catch(() => null);
+        if (!order || order.kioskId !== deviceId) {
+            this.logger.warn(`print_failed rejected for order ${data.orderId}`);
+            return;
+        }
+        if (order.printStatus === 'COMPLETED')
+            return;
+        await this.prisma.order.updateMany({
+            where: {
+                id: data.orderId,
+                printStatus: { in: ['QUEUED', 'PRINTING', 'WAITING_FOR_PAYMENT'] },
+            },
+            data: { printStatus: 'FAILED' },
+        }).catch(() => null);
+        await this.prisma.printJob?.updateMany({
+            where: {
+                orderId: data.orderId,
+                status: { in: ['QUEUED', 'SENT', 'ACKED'] },
+            },
+            data: {
+                status: 'FAILED',
+                lastError: String(data.error || 'Print failed').slice(0, 1000),
+            },
+        }).catch(() => null);
+        this.server.to(deviceId)
+            .emit(`order:${data.orderId}:status`, { status: 'FAILED' });
+        return { success: true };
+    }
     async handleSyncJob(data, client) {
         this.logger.log(`📥 Received sync_job from kiosk: [${data?.token}] (${data?.type})`);
+        if (await this.isDuplicate('sync_job', data, client)) {
+            client.emit('sync_job_ack', { token: data?.token, id: data?.id,
+                success: true, duplicate: true });
+            return;
+        }
         try {
             const knownType = ['photo', 'design', 'document'].includes(String(data?.type)) ||
                 /^(PH|DS|DC)-/.test(String(data?.token || ''));
@@ -635,6 +878,9 @@ let PrintGateway = PrintGateway_1 = class PrintGateway {
         return online;
     }
     async handlePrintAck(data, client) {
+        if (await this.isDuplicate('print:ack', data, client)) {
+            return { success: true, duplicate: true };
+        }
         const pending = this.pendingAcks.get(data?.orderId);
         if (pending && pending.deviceId === client.data.deviceId) {
             if (pending.timer)
@@ -658,7 +904,9 @@ let PrintGateway = PrintGateway_1 = class PrintGateway {
             this.logger.warn(`Kiosk NOT connected: ${deviceId} (order stays QUEUED for pending poll)`);
             return false;
         }
-        const payload = { ...orderData, jobId: orderData.orderId, ackRequired: true, attempt: 1 };
+        const payload = { ...orderData, jobId: orderData.orderId, ackRequired: true, attempt: 1,
+            ...(orderData.totalAmount !== undefined
+                ? { totalAmount: (0, money_1.money)(orderData.totalAmount) } : {}) };
         this.prisma.printJob?.updateMany({
             where: { orderId: orderData.orderId, status: 'QUEUED' },
             data: { status: 'SENT', attempts: { increment: 1 },
@@ -713,6 +961,14 @@ __decorate([
     __metadata("design:paramtypes", [Object, socket_io_1.Socket]),
     __metadata("design:returntype", Promise)
 ], PrintGateway.prototype, "handleRegister", null);
+__decorate([
+    (0, websockets_1.SubscribeMessage)('kiosk:printers'),
+    __param(0, (0, websockets_1.MessageBody)()),
+    __param(1, (0, websockets_1.ConnectedSocket)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, socket_io_1.Socket]),
+    __metadata("design:returntype", Promise)
+], PrintGateway.prototype, "handlePrinters", null);
 __decorate([
     (0, websockets_1.SubscribeMessage)('print:status'),
     __param(0, (0, websockets_1.MessageBody)()),
@@ -770,6 +1026,22 @@ __decorate([
     __metadata("design:returntype", Promise)
 ], PrintGateway.prototype, "handleDocumentRenderFailed", null);
 __decorate([
+    (0, websockets_1.SubscribeMessage)('template_rendered'),
+    __param(0, (0, websockets_1.MessageBody)()),
+    __param(1, (0, websockets_1.ConnectedSocket)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, socket_io_1.Socket]),
+    __metadata("design:returntype", Promise)
+], PrintGateway.prototype, "handleTemplateRendered", null);
+__decorate([
+    (0, websockets_1.SubscribeMessage)('template_render_failed'),
+    __param(0, (0, websockets_1.MessageBody)()),
+    __param(1, (0, websockets_1.ConnectedSocket)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, socket_io_1.Socket]),
+    __metadata("design:returntype", Promise)
+], PrintGateway.prototype, "handleTemplateRenderFailed", null);
+__decorate([
     (0, websockets_1.SubscribeMessage)('print_completed'),
     __param(0, (0, websockets_1.MessageBody)()),
     __param(1, (0, websockets_1.ConnectedSocket)()),
@@ -777,6 +1049,14 @@ __decorate([
     __metadata("design:paramtypes", [Object, socket_io_1.Socket]),
     __metadata("design:returntype", Promise)
 ], PrintGateway.prototype, "handlePrintCompleted", null);
+__decorate([
+    (0, websockets_1.SubscribeMessage)('print_failed'),
+    __param(0, (0, websockets_1.MessageBody)()),
+    __param(1, (0, websockets_1.ConnectedSocket)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, socket_io_1.Socket]),
+    __metadata("design:returntype", Promise)
+], PrintGateway.prototype, "handlePrintFailed", null);
 __decorate([
     (0, websockets_1.SubscribeMessage)('sync_job'),
     __param(0, (0, websockets_1.MessageBody)()),

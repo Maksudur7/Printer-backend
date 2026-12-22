@@ -4,4 +4,5 @@ export declare class ReprintUnifiedDto {
     copyCount?: number;
     paperType?: string;
     printerName?: string;
+    clientRequestId?: string;
 }

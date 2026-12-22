@@ -58,6 +58,7 @@ const reprint_photo_job_dto_1 = require("./dto/reprint-photo-job.dto");
 const update_settings_dto_1 = require("./dto/update-settings.dto");
 const kiosk_auth_guard_1 = require("../../shared/guards/kiosk-auth.guard");
 const image_upload_util_1 = require("../../common/utils/image-upload.util");
+const idempotency_interceptor_1 = require("../../common/idempotency.interceptor");
 const photoFileFilter = (req, file, cb) => {
     if (!(0, image_upload_util_1.isAcceptedPhotoUpload)(file)) {
         return cb(new common_1.BadRequestException('শুধুমাত্র JPG, JPEG, PNG, WEBP, BMP, HEIC/HEIF ফাইল গ্রহণযোগ্য'), false);
@@ -163,7 +164,7 @@ __decorate([
         limits: {
             fileSize: 20 * 1024 * 1024,
         },
-    })),
+    }), idempotency_interceptor_1.IdempotencyInterceptor),
     __param(0, (0, common_1.UploadedFile)()),
     __param(1, (0, common_1.Body)()),
     __metadata("design:type", Function),
@@ -239,6 +240,7 @@ __decorate([
 ], PhotoStudioController.prototype, "getJobByToken", null);
 __decorate([
     (0, throttler_1.Throttle)({ default: { limit: 10, ttl: 60000 } }),
+    (0, common_1.UseInterceptors)(idempotency_interceptor_1.IdempotencyInterceptor),
     (0, common_1.Post)('reprint/:token'),
     (0, common_1.HttpCode)(common_1.HttpStatus.OK),
     __param(0, (0, common_1.Param)('token')),

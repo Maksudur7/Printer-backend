@@ -41,26 +41,62 @@ var __importStar = (this && this.__importStar) || (function () {
 var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
+var KioskService_1;
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.KioskService = void 0;
 exports.publicKiosk = publicKiosk;
+exports.publicPrinter = publicPrinter;
 const common_1 = require("@nestjs/common");
 const prisma_service_1 = require("../../shared/prisma/prisma.service");
 const QRCode = __importStar(require("qrcode"));
 const crypto = __importStar(require("crypto"));
+const money_1 = require("../../common/money");
+const shop_config_1 = require("../config/shop-config");
+const printer_sync_1 = require("./printer-sync");
 function publicKiosk(kiosk) {
     if (!kiosk)
         return kiosk;
     const { apiSecret, wifiPassword, ...rest } = kiosk;
-    return rest;
+    const overrides = (0, shop_config_1.parsePriceOverrides)(rest.priceOverrides);
+    const locks = (0, shop_config_1.parseShopLocks)(rest);
+    return {
+        ...rest,
+        priceOverrides: Object.keys(overrides).length ? overrides : null,
+        paymentMethods: (0, shop_config_1.parsePaymentMethods)(rest.paymentMethods),
+        softwareVersion: rest.softwareVersion ?? null,
+        shopLocked: locks.shopLocked,
+        lockedFeatures: locks.lockedFeatures,
+        featureLocks: locks.featureLocks,
+        priceEditLocked: locks.priceEditLocked,
+        paymentEditLocked: locks.paymentEditLocked,
+        locks,
+    };
 }
-let KioskService = class KioskService {
+function publicPrinter(printer) {
+    if (!printer)
+        return printer;
+    return {
+        ...printer,
+        role: printer.role ? String(printer.role).toUpperCase() : null,
+        isDefault: printer.isDefault === true,
+        agentDefault: printer.agentDefault === true,
+        status: printer.status ?? null,
+        paperSizes: Array.isArray(printer.paperSizes) ? printer.paperSizes : null,
+        queueCount: typeof printer.queueCount === 'number' ? printer.queueCount : null,
+        capabilities: printer.capabilities ?? null,
+        lastSeenAt: printer.lastSeenAt ?? null,
+    };
+}
+let KioskService = KioskService_1 = class KioskService {
     prisma;
     constructor(prisma) {
         this.prisma = prisma;
     }
     async create(createKioskDto) {
         const { name, deviceId, location } = createKioskDto;
+        const commissionRate = createKioskDto.commissionRate !== undefined
+            ? KioskService_1.parseCommissionRate(createKioskDto.commissionRate)
+            : undefined;
         const frontendUrl = (process.env.FRONTEND_URL || 'http://localhost:3000').trim().replace(/\/$/, '');
         const targetUrl = `${frontendUrl}/upload?deviceId=${encodeURIComponent(deviceId)}`;
         const qrCodeImage = await QRCode.toDataURL(targetUrl);
@@ -69,16 +105,27 @@ let KioskService = class KioskService {
             throw new common_1.BadRequestException(`Kiosk ${deviceId} is already registered`);
         }
         const apiSecret = crypto.randomBytes(32).toString('hex');
+        const softwareVersion = (0, shop_config_1.sanitizeSoftwareVersion)(createKioskDto.softwareVersion);
         const kiosk = await this.prisma.kiosk.create({
-            data: { name, deviceId, location, qrCodeUrl: qrCodeImage, status: 'ONLINE', apiSecret },
+            data: { name, deviceId, location, qrCodeUrl: qrCodeImage, status: 'ONLINE', apiSecret, ...(commissionRate !== undefined ? { commissionRate } : {}), ...(softwareVersion ? { softwareVersion } : {}) },
         });
         return { ...publicKiosk(kiosk), apiSecret };
     }
-    async updateHeartbeat(deviceId) {
+    async updateHeartbeat(deviceId, body) {
         const kiosk = await this.prisma.kiosk.findUnique({ where: { deviceId } });
         if (!kiosk)
             throw new common_1.NotFoundException('Kiosk not found');
+        const softwareVersion = (0, shop_config_1.sanitizeSoftwareVersion)(body?.softwareVersion);
+        if (Array.isArray(body?.printers)) {
+            await (0, printer_sync_1.syncPrinters)(this.prisma, kiosk.id, body.printers).catch(() => null);
+        }
         if (kiosk.status === 'MAINTENANCE' || kiosk.status === 'OFFLINE') {
+            if (softwareVersion && softwareVersion !== kiosk.softwareVersion) {
+                return publicKiosk(await this.prisma.kiosk.update({
+                    where: { deviceId },
+                    data: { softwareVersion },
+                }));
+            }
             return publicKiosk(kiosk);
         }
         const updated = await this.prisma.kiosk.update({
@@ -86,6 +133,7 @@ let KioskService = class KioskService {
             data: {
                 lastHeartbeat: new Date(),
                 status: 'ONLINE',
+                ...(softwareVersion ? { softwareVersion } : {}),
             },
         });
         return publicKiosk(updated);
@@ -102,7 +150,7 @@ let KioskService = class KioskService {
                 connectionType: ['WIFI', 'ETHERNET'].includes(String(networkDto?.connectionType || 'WIFI').toUpperCase())
                     ? String(networkDto.connectionType).toUpperCase() : 'WIFI',
                 wifiSsid: str(networkDto?.wifiSsid, 64),
-                wifiPassword: str(networkDto?.wifiPassword, 128),
+                wifiPassword: null,
                 wifiSecurity: ['WPA', 'WEP', 'NONE'].includes(String(networkDto?.wifiSecurity || 'WPA').toUpperCase())
                     ? String(networkDto.wifiSecurity).toUpperCase() : 'WPA',
                 localIp: str(networkDto?.localIp, 45),
@@ -146,7 +194,7 @@ let KioskService = class KioskService {
         const kiosks = await this.prisma.kiosk.findMany();
         const online = kiosks.filter(k => k.status === 'ONLINE').length;
         const errors = kiosks.filter(k => ['OUT_OF_PAPER', 'OUT_OF_INK', 'SYSTEM_ERROR'].includes(k.status)).length;
-        const totalRev = kiosks.reduce((acc, k) => acc + (k.totalRevenue || 0), 0);
+        const totalRev = (0, money_1.addMoney)(...kiosks.map((k) => k.totalRevenue ?? 0));
         return {
             totalDevices: kiosks.length,
             onlineCount: online,
@@ -157,13 +205,17 @@ let KioskService = class KioskService {
     }
     async findAll() {
         const kiosks = await this.prisma.kiosk.findMany({ orderBy: { createdAt: 'desc' } });
-        return kiosks.map(publicKiosk);
+        return kiosks.map((k) => KioskService_1.stripNetwork(publicKiosk(k)));
+    }
+    static stripNetwork(kiosk) {
+        const { wifiSsid, wifiSecurity, localIp, localPort, totalRevenue, ...rest } = kiosk;
+        return rest;
     }
     async findOne(deviceId) {
         const kiosk = await this.prisma.kiosk.findUnique({ where: { deviceId } });
         if (!kiosk)
             throw new common_1.NotFoundException('Kiosk not found');
-        return publicKiosk(kiosk);
+        return KioskService_1.stripNetwork(publicKiosk(kiosk));
     }
     async remove(deviceId) {
         const kiosk = await this.prisma.kiosk.findUnique({ where: { deviceId } });
@@ -186,11 +238,245 @@ let KioskService = class KioskService {
             return { message: 'Kiosk and all related data deleted successfully' };
         });
     }
+    static parseCommissionRate(v) {
+        const n = Number(v);
+        if (!Number.isFinite(n) || n < 0 || n > 100) {
+            throw new common_1.BadRequestException('commissionRate must be a number between 0 and 100 (percent)');
+        }
+        return (0, money_1.money)(n);
+    }
+    async setCommissionRate(deviceId, commissionRate) {
+        const rate = KioskService_1.parseCommissionRate(commissionRate);
+        const kiosk = await this.prisma.kiosk.findUnique({ where: { deviceId } });
+        if (!kiosk)
+            throw new common_1.NotFoundException('Kiosk not found');
+        return publicKiosk(await this.prisma.kiosk.update({
+            where: { deviceId },
+            data: { commissionRate: rate },
+        }));
+    }
+    async updateShopSettings(deviceId, body, actor = { isAdmin: false }) {
+        if (!body || typeof body !== 'object' || Array.isArray(body)) {
+            throw new common_1.BadRequestException('Shop settings body must be an object');
+        }
+        const data = {};
+        if (body.priceOverrides !== undefined) {
+            data.priceOverrides = (0, shop_config_1.validatePriceOverrides)(body.priceOverrides);
+        }
+        if (body.paymentMethods !== undefined) {
+            data.paymentMethods = (0, shop_config_1.validatePaymentMethods)(body.paymentMethods);
+        }
+        if (!Object.keys(data).length) {
+            throw new common_1.BadRequestException('Nothing to update: send priceOverrides and/or paymentMethods');
+        }
+        const kiosk = await this.prisma.kiosk.findUnique({ where: { deviceId } });
+        if (!kiosk)
+            throw new common_1.NotFoundException('Kiosk not found');
+        if (!actor.isAdmin) {
+            const locks = (0, shop_config_1.parseShopLocks)(kiosk);
+            if (data.priceOverrides !== undefined && locks.priceEditLocked) {
+                throw new common_1.ForbiddenException({
+                    code: 'PRICE_EDIT_LOCKED',
+                    message: 'Price editing is locked for this shop by the admin.',
+                });
+            }
+            if (data.paymentMethods !== undefined && locks.paymentEditLocked) {
+                throw new common_1.ForbiddenException({
+                    code: 'PAYMENT_EDIT_LOCKED',
+                    message: 'Payment-method editing is locked for this shop by the admin.',
+                });
+            }
+        }
+        return publicKiosk(await this.prisma.kiosk.update({
+            where: { deviceId },
+            data: data,
+        }));
+    }
+    async updateLocks(deviceId, body) {
+        if (!body || typeof body !== 'object' || Array.isArray(body)) {
+            throw new common_1.BadRequestException('Locks body must be an object');
+        }
+        const data = {};
+        const bool = (key) => {
+            if (body[key] === undefined)
+                return;
+            if (typeof body[key] !== 'boolean') {
+                throw new common_1.BadRequestException(`${key} must be true or false`);
+            }
+            data[key] = body[key];
+        };
+        bool('shopLocked');
+        bool('priceEditLocked');
+        bool('paymentEditLocked');
+        const lockedFeatures = (0, shop_config_1.lockedFeaturesFromBody)(body);
+        if (lockedFeatures !== undefined) {
+            data.lockedFeatures = lockedFeatures;
+        }
+        if (!Object.keys(data).length) {
+            throw new common_1.BadRequestException('Nothing to update: send shopLocked, featureLocks, priceEditLocked and/or paymentEditLocked');
+        }
+        const kiosk = await this.prisma.kiosk.findUnique({ where: { deviceId } });
+        if (!kiosk)
+            throw new common_1.NotFoundException('Kiosk not found');
+        return publicKiosk(await this.prisma.kiosk.update({
+            where: { deviceId },
+            data: data,
+        }));
+    }
+    async kioskOr404(deviceId) {
+        const kiosk = await this.prisma.kiosk.findUnique({ where: { deviceId } });
+        if (!kiosk)
+            throw new common_1.NotFoundException('Kiosk not found');
+        return kiosk;
+    }
+    async syncPrintersFromAgent(deviceId, body) {
+        if (!body || typeof body !== 'object' || !Array.isArray(body.printers)) {
+            throw new common_1.BadRequestException('Body must be { printers: [...], softwareVersion? }');
+        }
+        const kiosk = await this.kioskOr404(deviceId);
+        const synced = await (0, printer_sync_1.syncPrinters)(this.prisma, kiosk.id, body.printers);
+        const softwareVersion = (0, shop_config_1.sanitizeSoftwareVersion)(body.softwareVersion);
+        await this.prisma.kiosk.update({
+            where: { deviceId },
+            data: {
+                lastHeartbeat: new Date(),
+                ...(softwareVersion ? { softwareVersion } : {}),
+            },
+        });
+        const { printers } = await this.listPrinters(deviceId);
+        return {
+            deviceId,
+            synced,
+            softwareVersion: softwareVersion ?? kiosk.softwareVersion ?? null,
+            printerRoles: (0, printer_sync_1.printerRolesMap)(printers),
+            printers,
+        };
+    }
+    async listPrinters(deviceId) {
+        const kiosk = await this.kioskOr404(deviceId);
+        const printers = await this.prisma.printer.findMany({
+            where: { kioskId: kiosk.id },
+            orderBy: [{ isDefault: 'desc' }, { windowsName: 'asc' }],
+        });
+        return {
+            deviceId,
+            kioskName: kiosk.name ?? null,
+            printers: printers.map(publicPrinter),
+        };
+    }
+    async updatePrinter(deviceId, printerId, body) {
+        if (!body || typeof body !== 'object' || Array.isArray(body)) {
+            throw new common_1.BadRequestException('Printer update body must be an object');
+        }
+        const data = {};
+        if (body.isDefault !== undefined) {
+            if (typeof body.isDefault !== 'boolean') {
+                throw new common_1.BadRequestException('isDefault must be true or false');
+            }
+            data.isDefault = body.isDefault;
+        }
+        if (body.isActive !== undefined) {
+            if (typeof body.isActive !== 'boolean') {
+                throw new common_1.BadRequestException('isActive must be true or false');
+            }
+            data.isActive = body.isActive;
+        }
+        if (body.role !== undefined)
+            data.role = (0, shop_config_1.validatePrinterRole)(body.role);
+        if (body.displayName !== undefined) {
+            if (typeof body.displayName !== 'string' || !body.displayName.trim()) {
+                throw new common_1.BadRequestException('displayName must be a non-empty string');
+            }
+            data.displayName = body.displayName.trim().slice(0, 200);
+        }
+        if (!Object.keys(data).length) {
+            throw new common_1.BadRequestException('Nothing to update: send isDefault, role, displayName and/or isActive');
+        }
+        const kiosk = await this.kioskOr404(deviceId);
+        const db = this.prisma;
+        const printer = (await db.printer.findFirst({
+            where: { id: printerId, kioskId: kiosk.id },
+        }).catch(() => null)) ||
+            (await db.printer.findFirst({
+                where: { windowsName: printerId, kioskId: kiosk.id },
+            }));
+        if (!printer)
+            throw new common_1.NotFoundException('Printer not found for this kiosk');
+        if (data.isDefault === true) {
+            await db.printer.updateMany({
+                where: { kioskId: kiosk.id, id: { not: printer.id } },
+                data: { isDefault: false },
+            });
+        }
+        if (typeof data.role === 'string') {
+            await db.printer.updateMany({
+                where: { kioskId: kiosk.id, id: { not: printer.id }, role: data.role },
+                data: { role: null },
+            });
+        }
+        const updated = await db.printer.update({
+            where: { id: printer.id },
+            data,
+        });
+        return publicPrinter(updated);
+    }
+    async shopActivity(deviceId, limitRaw) {
+        const kiosk = await this.kioskOr404(deviceId);
+        const limit = Math.min(100, Math.max(1, Math.floor(Number(limitRaw)) || 50));
+        const orders = await this.prisma.order.findMany({
+            where: { kioskId: deviceId },
+            orderBy: { createdAt: 'desc' },
+            take: limit,
+            include: {
+                photoJob: { select: { token: true, status: true } },
+                designJob: { select: { token: true, status: true } },
+                documentJob: { select: { token: true, status: true, docType: true } },
+                templateJob: { select: { token: true, status: true } },
+                reprintLog: { select: { token: true, serviceType: true } },
+                customer: { select: { name: true, phone: true } },
+            },
+        });
+        return {
+            deviceId,
+            kioskName: kiosk.name ?? null,
+            count: orders.length,
+            activity: orders.map((o) => {
+                const job = o.photoJob || o.designJob || o.documentJob || o.templateJob;
+                return {
+                    orderId: o.id,
+                    orderNumber: o.orderNumber,
+                    token: job?.token ?? o.reprintLog?.token ?? null,
+                    serviceType: o.serviceType,
+                    docType: o.documentJob?.docType ?? null,
+                    jobStatus: job?.status ?? null,
+                    paymentStatus: o.paymentStatus,
+                    printStatus: o.printStatus,
+                    totalAmount: o.totalAmount ?? null,
+                    paidAmount: o.paidAmount ?? 0,
+                    copyCount: o.copyCount,
+                    paperSize: o.paperSize,
+                    isColor: o.isColor,
+                    customerName: o.customer?.name ?? null,
+                    phoneLast4: o.customer?.phone
+                        ? String(o.customer.phone).slice(-4)
+                        : o.userPhone
+                            ? String(o.userPhone).slice(-4)
+                            : null,
+                    createdAt: o.createdAt,
+                    updatedAt: o.updatedAt,
+                };
+            }),
+        };
+    }
     async updateInfo(deviceId, data) {
         const kiosk = await this.prisma.kiosk.findUnique({ where: { deviceId } });
         if (!kiosk)
             throw new common_1.NotFoundException('Kiosk not found');
         const safe = {};
+        if (data?.commissionRate !== undefined) {
+            safe.commissionRate =
+                KioskService_1.parseCommissionRate(data.commissionRate);
+        }
         if (typeof data?.name === 'string' && data.name.trim()) {
             safe.name = data.name.trim().slice(0, 200);
         }
@@ -209,7 +495,7 @@ let KioskService = class KioskService {
     }
 };
 exports.KioskService = KioskService;
-exports.KioskService = KioskService = __decorate([
+exports.KioskService = KioskService = KioskService_1 = __decorate([
     (0, common_1.Injectable)(),
     __metadata("design:paramtypes", [prisma_service_1.PrismaService])
 ], KioskService);

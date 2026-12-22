@@ -270,3 +270,69 @@ describe('templates.util admin list + values', () => {
     expect(bad.errors.join(' ')).toMatch(/phone/);
   });
 });
+
+describe('design studio field types', () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const util = require('./templates.util');
+  const fields = [
+    { key: 'name', label: 'Name', type: 'text', required: true, placeholder: 'A' },
+    { key: 'name__color', label: 'Colour', type: 'style', required: false, placeholder: '#000000' },
+    { key: 'photo', label: 'Photo', type: 'image', required: false, placeholder: '' },
+  ];
+
+  it('accepts image and style fields in a schema', () => {
+    expect(util.validateFields(fields, '<p>{{name}}{{name__color}}{{photo}}</p>')).toEqual([]);
+  });
+
+  it('accepts a valid photo key and safe style values', () => {
+    const r = util.validateTemplateValues(fields, {
+      name: 'Rahim', name__color: '#12ab34',
+      photo: 'templates/photos/123e4567-e89b-12d3-a456-426614174000.jpg',
+    });
+    expect(r.errors).toEqual([]);
+  });
+
+  it('rejects arbitrary paths as photos and markup in style values', () => {
+    const r = util.validateTemplateValues(fields, {
+      name: 'Rahim', name__color: '"><script>', photo: '../../etc/passwd',
+    });
+    expect(r.errors.join(' ')).toMatch(/photo/);
+    expect(r.errors.join(' ')).toMatch(/style/);
+  });
+
+  it('filters by several categories at once', () => {
+    const where = util.buildTemplateWhere({ category: 'cv,letter' }, {});
+    expect(where.category).toEqual({ in: ['cv', 'letter'] });
+    const w2 = util.buildTemplateWhere({ subcategory: 'banner-eid,shop-signboard' }, {});
+    expect(w2.subcategory).toEqual({ in: ['banner-eid', 'shop-signboard'] });
+  });
+});
+
+describe('imported canvas designs', () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { sanitizeTemplateMarkup } = require('./template-asset.util');
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const util = require('./templates.util');
+  const body =
+    '<div class="dsn"><svg viewBox="0 0 1050 600" data-design-root="" onload="alert(1)">' +
+    '<g data-field="name" data-kind="text" transform="translate({{name__x}} {{name__y}})">' +
+    '<text x="70" y="190" fill="{{name__color}}" font-size="{{name__size}}" font-family="{{name__font}}">{{name}}</text></g>' +
+    '<image href="data:image/png;base64,AAAA" width="10" height="10"/>' +
+    '<image href="{{photo}}" data-field="photo" data-kind="image" preserveAspectRatio="xMidYMid slice"/>' +
+    '<script>alert(1)</script></svg></div>';
+  const fields = [
+    { key: 'name', label: 'Name', type: 'text', placeholder: 'Rahim' },
+    ...['x', 'y', 'size', 'color', 'font'].map((s) => ({ key: `name__${s}`, label: s, type: 'style', placeholder: '0' })),
+    { key: 'photo', label: 'Photo', type: 'image', placeholder: '' },
+  ];
+
+  it('keeps placeholders, layer hooks and embedded images; strips scripts', () => {
+    const clean = sanitizeTemplateMarkup(body);
+    expect(clean).toContain('transform="translate({{name__x}} {{name__y}})"');
+    expect(clean).toContain('data-field="photo"');
+    expect(clean).toContain('href="{{photo}}"');
+    expect(clean).toContain('data:image/png;base64,AAAA');
+    expect(clean).not.toMatch(/<script|onload=/i);
+    expect(util.validateFields(fields, clean)).toEqual([]);
+  });
+});

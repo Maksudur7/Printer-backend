@@ -565,7 +565,9 @@ export class PhotoStudioService {
       : null;
     // Paid-before-processed orders may already be printing/printed;
     // approving the flag must not produce a second copy.
-    const alreadyPrinted = ['PRINTING', 'COMPLETED'].includes(order?.printStatus);
+    const alreadyPrinted = Boolean(
+      order?.printStatus && ['PRINTING', 'COMPLETED'].includes(order.printStatus),
+    );
     if (order?.paymentStatus === 'COMPLETED' && !alreadyPrinted) {
       ({ dispatched, queued } = await this.dispatchApprovedPrint(job, order));
     }

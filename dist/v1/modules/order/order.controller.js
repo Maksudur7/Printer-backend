@@ -60,15 +60,20 @@ const roles_guard_1 = require("../../shared/guards/roles.guard");
 const kiosk_auth_guard_1 = require("../../shared/guards/kiosk-auth.guard");
 const throttler_1 = require("@nestjs/throttler");
 const image_upload_util_1 = require("../../common/utils/image-upload.util");
+const idempotency_interceptor_1 = require("../../common/idempotency.interceptor");
 let OrderController = OrderController_1 = class OrderController {
     orderService;
     logger = new common_1.Logger(OrderController_1.name);
     constructor(orderService) {
         this.orderService = orderService;
     }
-    async downloadFile(filename, res) {
+    async downloadFile(filename, req, res) {
         try {
             const safeFilename = path.basename(filename);
+            await this.orderService.assertDownloadAllowed(safeFilename, {
+                kioskDeviceId: req.kiosk?.deviceId,
+                isAdmin: !!req.user,
+            });
             const uploadsDir = path.resolve(process.cwd(), 'uploads');
             const resolvedPath = path.resolve(uploadsDir, safeFilename);
             if (!resolvedPath.startsWith(uploadsDir + path.sep) && resolvedPath !== uploadsDir) {
@@ -88,6 +93,9 @@ let OrderController = OrderController_1 = class OrderController {
             });
         }
         catch (error) {
+            if (error instanceof common_1.HttpException) {
+                return res.status(error.getStatus()).json(error.getResponse());
+            }
             this.logger.error(`Controller error in downloadFile: ${error}`);
             return res.status(500).json({ message: 'Internal server error' });
         }
@@ -118,9 +126,10 @@ __decorate([
     (0, common_1.UseGuards)(kiosk_auth_guard_1.KioskOrAdminGuard),
     (0, common_1.Get)('download/:filename'),
     __param(0, (0, common_1.Param)('filename')),
-    __param(1, (0, common_1.Res)()),
+    __param(1, (0, common_1.Req)()),
+    __param(2, (0, common_1.Res)()),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [String, Object]),
+    __metadata("design:paramtypes", [String, Object, Object]),
     __metadata("design:returntype", Promise)
 ], OrderController.prototype, "downloadFile", null);
 __decorate([
@@ -144,7 +153,7 @@ __decorate([
             }
             cb(null, true);
         },
-    })),
+    }), idempotency_interceptor_1.IdempotencyInterceptor),
     __param(0, (0, common_1.UploadedFile)()),
     __param(1, (0, common_1.Body)()),
     __metadata("design:type", Function),

@@ -1,6 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.TEMPLATE_FIELD_TYPES = exports.TEMPLATE_SOURCES = exports.TEMPLATE_ORIENTATIONS = exports.TEMPLATE_PAPERS = exports.TEMPLATE_LANGUAGES = exports.TEMPLATE_CATEGORIES = void 0;
+exports.TEMPLATE_STYLE_VALUE_RE = exports.TEMPLATE_PHOTO_KEY_RE = exports.TEMPLATE_FIELD_TYPES = exports.TEMPLATE_BODY_MAX = exports.TEMPLATE_SOURCES = exports.TEMPLATE_ORIENTATIONS = exports.TEMPLATE_PAPERS = exports.TEMPLATE_LANGUAGES = exports.TEMPLATE_CATEGORIES = void 0;
 exports.normalizeSlug = normalizeSlug;
 exports.extractPlaceholders = extractPlaceholders;
 exports.validateFields = validateFields;
@@ -8,9 +8,22 @@ exports.validateMargins = validateMargins;
 exports.validateTemplateInput = validateTemplateInput;
 exports.parsePagination = parsePagination;
 exports.paginationMeta = paginationMeta;
+exports.parseBooleanQuery = parseBooleanQuery;
 exports.buildTemplateWhere = buildTemplateWhere;
 exports.duplicateSlug = duplicateSlug;
 exports.toExportTemplate = toExportTemplate;
+exports.validateTemplateValues = validateTemplateValues;
+function tryNormalizeBdPhoneNumber(raw) {
+    const bn = '০১২৩৪৫৬৭৮৯';
+    let digits = raw.replace(/[০-৯]/g, (d) => String(bn.indexOf(d))).replace(/\D/g, '');
+    if (digits.startsWith('00880'))
+        digits = digits.slice(4);
+    else if (digits.startsWith('88'))
+        digits = digits.slice(2);
+    if (digits.length === 10 && digits.startsWith('1'))
+        digits = '0' + digits;
+    return /^01[3-9]\d{8}$/.test(digits) ? digits : null;
+}
 exports.TEMPLATE_CATEGORIES = [
     'cv',
     'application',
@@ -20,9 +33,18 @@ exports.TEMPLATE_CATEGORIES = [
     'design',
 ];
 exports.TEMPLATE_LANGUAGES = ['bn', 'en'];
-exports.TEMPLATE_PAPERS = ['A4', 'Legal', 'A5', 'Letter', 'Card', 'Banner', 'Poster'];
+exports.TEMPLATE_PAPERS = [
+    'A4',
+    'Legal',
+    'A5',
+    'Letter',
+    'Card',
+    'Banner',
+    'Poster',
+];
 exports.TEMPLATE_ORIENTATIONS = ['portrait', 'landscape'];
 exports.TEMPLATE_SOURCES = ['builtin', 'admin'];
+exports.TEMPLATE_BODY_MAX = 1_500_000;
 exports.TEMPLATE_FIELD_TYPES = [
     'text',
     'textarea',
@@ -32,7 +54,11 @@ exports.TEMPLATE_FIELD_TYPES = [
     'email',
     'select',
     'checkbox',
+    'image',
+    'style',
 ];
+exports.TEMPLATE_PHOTO_KEY_RE = /^templates\/photos\/[a-f0-9-]{36}\.jpg$/;
+exports.TEMPLATE_STYLE_VALUE_RE = /^[#\w\s.,%()'-]{0,80}$/u;
 const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const FIELD_KEY_RE = /^[a-z][a-z0-9_]*$/;
 const PLACEHOLDER_RE = /\{\{\s*([a-zA-Z][a-zA-Z0-9_]*)\s*\}\}/g;
@@ -118,7 +144,8 @@ function validateMargins(margins) {
     const errors = [];
     for (const side of ['top', 'right', 'bottom', 'left']) {
         const v = margins[side];
-        if (v !== undefined && (typeof v !== 'number' || !Number.isFinite(v) || v < 0 || v > 60)) {
+        if (v !== undefined &&
+            (typeof v !== 'number' || !Number.isFinite(v) || v < 0 || v > 60)) {
             errors.push(`margins.${side} must be a number between 0 and 60 (mm)`);
         }
     }
@@ -133,50 +160,82 @@ function validateTemplateInput(input, opts = {}) {
         }
         return input[name] === undefined;
     };
-    if (!required('slug') && (typeof input.slug !== 'string' || !SLUG_RE.test(input.slug) || input.slug.length > 160)) {
+    if (!required('slug') &&
+        (typeof input.slug !== 'string' ||
+            !SLUG_RE.test(input.slug) ||
+            input.slug.length > 160)) {
         errors.push('slug must be lowercase kebab-case, max 160 chars');
     }
-    if (!required('category') && !exports.TEMPLATE_CATEGORIES.includes(String(input.category))) {
+    if (!required('category') &&
+        !exports.TEMPLATE_CATEGORIES.includes(String(input.category))) {
         errors.push(`category must be one of ${exports.TEMPLATE_CATEGORIES.join(', ')}`);
     }
-    if (!required('subcategory') && (typeof input.subcategory !== 'string' || !SLUG_RE.test(input.subcategory))) {
+    if (!required('subcategory') &&
+        (typeof input.subcategory !== 'string' || !SLUG_RE.test(input.subcategory))) {
         errors.push('subcategory must be lowercase kebab-case');
     }
-    if (input.language !== undefined && !exports.TEMPLATE_LANGUAGES.includes(input.language)) {
+    if (input.language !== undefined &&
+        !exports.TEMPLATE_LANGUAGES.includes(input.language)) {
         errors.push('language must be "bn" or "en"');
     }
-    if (!required('title') && (typeof input.title !== 'string' || input.title.trim().length < 3 || input.title.length > 200)) {
+    if (!required('title') &&
+        (typeof input.title !== 'string' ||
+            input.title.trim().length < 3 ||
+            input.title.length > 200)) {
         errors.push('title must be 3-200 characters');
     }
-    if (input.description !== undefined && (typeof input.description !== 'string' || input.description.length > 1000)) {
+    if (input.description !== undefined &&
+        (typeof input.description !== 'string' || input.description.length > 1000)) {
         errors.push('description must be a string of at most 1000 characters');
     }
-    if (!required('body') && (typeof input.body !== 'string' || input.body.trim().length < 20 || input.body.length > 200_000)) {
-        errors.push('body must be HTML of 20-200000 characters');
+    if (!required('body') &&
+        (typeof input.body !== 'string' ||
+            input.body.trim().length < 20 ||
+            input.body.length > exports.TEMPLATE_BODY_MAX)) {
+        errors.push(`body must be HTML of 20-${exports.TEMPLATE_BODY_MAX} characters`);
     }
-    if (input.style !== undefined && (typeof input.style !== 'string' || input.style.length > 20_000)) {
+    if (input.style !== undefined &&
+        (typeof input.style !== 'string' || input.style.length > 20_000)) {
         errors.push('style must be a CSS string of at most 20000 characters');
     }
-    if (input.paper !== undefined && !exports.TEMPLATE_PAPERS.includes(input.paper)) {
+    if (input.paper !== undefined &&
+        !exports.TEMPLATE_PAPERS.includes(input.paper)) {
         errors.push(`paper must be one of ${exports.TEMPLATE_PAPERS.join(', ')}`);
     }
-    if (input.orientation !== undefined && !exports.TEMPLATE_ORIENTATIONS.includes(input.orientation)) {
+    if (input.orientation !== undefined &&
+        !exports.TEMPLATE_ORIENTATIONS.includes(input.orientation)) {
         errors.push('orientation must be "portrait" or "landscape"');
     }
-    if (input.font !== undefined && (typeof input.font !== 'string' || !input.font.trim() || input.font.length > 80)) {
+    if (input.font !== undefined &&
+        (typeof input.font !== 'string' ||
+            !input.font.trim() ||
+            input.font.length > 80)) {
         errors.push('font must be a non-empty string, max 80 characters');
     }
     if (input.active !== undefined && typeof input.active !== 'boolean') {
         errors.push('active must be a boolean');
     }
-    if (input.version !== undefined && (!Number.isInteger(input.version) || input.version < 1)) {
+    if (input.featured !== undefined && typeof input.featured !== 'boolean') {
+        errors.push('featured must be a boolean');
+    }
+    if (input.assetKind !== undefined && input.assetKind !== null &&
+        !['png', 'jpg', 'pdf', 'svg', 'html', 'json'].includes(input.assetKind)) {
+        errors.push('assetKind must be png, jpg, pdf, svg, html or json');
+    }
+    if (input.version !== undefined &&
+        (!Number.isInteger(input.version) || input.version < 1)) {
         errors.push('version must be an integer >= 1');
     }
-    if (input.source !== undefined && !exports.TEMPLATE_SOURCES.includes(input.source)) {
+    if (input.source !== undefined &&
+        !exports.TEMPLATE_SOURCES.includes(input.source)) {
         errors.push('source must be "builtin" or "admin"');
     }
     if (!opts.partial || input.fields !== undefined) {
-        errors.push(...validateFields(input.fields, typeof input.body === 'string' ? input.body : undefined));
+        const emptyAssetFields = Array.isArray(input.fields) && input.fields.length === 0 &&
+            Boolean(input.assetPath);
+        if (!emptyAssetFields) {
+            errors.push(...validateFields(input.fields, typeof input.body === 'string' ? input.body : undefined));
+        }
     }
     errors.push(...validateMargins(input.margins));
     return errors;
@@ -198,16 +257,32 @@ function paginationMeta(total, page, limit) {
         hasPrev: page > 1,
     };
 }
+function parseBooleanQuery(raw) {
+    if (typeof raw === 'boolean')
+        return raw;
+    const v = String(raw ?? '').trim().toLowerCase();
+    if (['true', '1', 'yes'].includes(v))
+        return true;
+    if (['false', '0', 'no'].includes(v))
+        return false;
+    return undefined;
+}
 function buildTemplateWhere(query, opts = {}) {
     const where = {};
-    if (opts.publicOnly !== false)
+    if (query.active !== undefined)
+        where.active = query.active;
+    else if (opts.publicOnly !== false && !query.includeInactive)
         where.active = true;
     const category = query.category?.trim().toLowerCase();
-    if (category && !opts.ignoreCategory)
-        where.category = category;
+    if (category && !opts.ignoreCategory) {
+        const list = category.split(',').map((c) => c.trim()).filter(Boolean);
+        where.category = list.length > 1 ? { in: list } : list[0];
+    }
     const subcategory = query.subcategory?.trim().toLowerCase();
-    if (subcategory)
-        where.subcategory = subcategory;
+    if (subcategory) {
+        const subs = subcategory.split(',').map((c) => c.trim()).filter(Boolean);
+        where.subcategory = subs.length > 1 ? { in: subs } : subs[0];
+    }
     const language = query.language?.trim().toLowerCase();
     if (language)
         where.language = language;
@@ -239,5 +314,72 @@ function toExportTemplate(row) {
     void createdAt;
     void updatedAt;
     return rest;
+}
+function validateTemplateValues(fields, values) {
+    const errors = [];
+    const clean = {};
+    if (!values || typeof values !== 'object' || Array.isArray(values)) {
+        return { values: clean, errors: ['values must be an object'] };
+    }
+    if (JSON.stringify(values).length > 65536) {
+        return { values: clean, errors: ['values is too large (max 64KB)'] };
+    }
+    const schema = (Array.isArray(fields) ? fields : []);
+    const raw = values;
+    for (const field of schema) {
+        const v = raw[field.key];
+        let text = '';
+        if (typeof v === 'boolean')
+            text = v ? 'হ্যাঁ' : '';
+        else if (typeof v === 'number' && Number.isFinite(v))
+            text = String(v);
+        else if (typeof v === 'string')
+            text = v.trim();
+        else if (v !== undefined && v !== null) {
+            errors.push(`${field.key} must be a string`);
+            continue;
+        }
+        if (text.length > 5000) {
+            errors.push(`${field.key} is too long (max 5000 characters)`);
+            continue;
+        }
+        if (field.required && !text) {
+            errors.push(`${field.key} (${field.label}) is required`);
+        }
+        else if (text && field.type === 'select' &&
+            Array.isArray(field.options) && field.options.length &&
+            !field.options.includes(text)) {
+            errors.push(`${field.key} must be one of the template options`);
+        }
+        else if (text && field.type === 'email' &&
+            !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(text)) {
+            errors.push(`${field.key} must be a valid email`);
+        }
+        else if (text && field.type === 'tel') {
+            const normalized = tryNormalizeBdPhoneNumber(text);
+            if (!normalized) {
+                errors.push(`${field.key} must be an 11-digit BD mobile number`);
+            }
+            else {
+                text = normalized;
+            }
+        }
+        else if (text && field.type === 'image' && !exports.TEMPLATE_PHOTO_KEY_RE.test(text)) {
+            errors.push(`${field.key} must be an uploaded photo`);
+        }
+        else if (text && field.type === 'style' && !exports.TEMPLATE_STYLE_VALUE_RE.test(text)) {
+            errors.push(`${field.key} has an invalid style value`);
+        }
+        else if (text && field.type === 'number' &&
+            !Number.isFinite(Number(text))) {
+            errors.push(`${field.key} must be a number`);
+        }
+        else if (text && field.type === 'date' &&
+            Number.isNaN(Date.parse(text))) {
+            errors.push(`${field.key} must be a valid date`);
+        }
+        clean[field.key] = text;
+    }
+    return { values: clean, errors };
 }
 //# sourceMappingURL=templates.util.js.map

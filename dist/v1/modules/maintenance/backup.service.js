@@ -107,6 +107,7 @@ let BackupService = BackupService_1 = class BackupService {
         deletedFiles['documents/output'] = await this._deleteOldFiles('documents/output', (0, retention_1.retentionDays)('documents'), now);
         deletedFiles['documents/preview'] = await this._deleteOldFiles('documents/preview', (0, retention_1.retentionDays)('documents'), now);
         deletedFiles['photos/thumbnails'] = await this._deleteOldFiles('photos/thumbnails', (0, retention_1.retentionDays)('processed'), now);
+        deletedFiles['uploads-root'] = await this._deleteOldRootFiles((0, retention_1.retentionDays)('originals'), now);
         const updatedRecords = await this._nullifyExpiredPaths(now);
         const totalDeletedFiles = Object.values(deletedFiles).reduce((sum, n) => sum + n, 0);
         this.logger.log(`✅ File retention cleanup completed: ${totalDeletedFiles} files deleted across directories. ` +
@@ -151,43 +152,38 @@ let BackupService = BackupService_1 = class BackupService {
             pgDumpProcess.stderr.on('data', (chunk) => {
                 stderrOutput += chunk.toString();
             });
-            pgDumpProcess.on('error', (err) => {
-                if (fs.existsSync(outputPath)) {
-                    try {
-                        fs.unlinkSync(outputPath);
-                    }
-                    catch (_) { }
+            let settled = false;
+            let fileFinished = false;
+            let exitCode = null;
+            const fail = (err) => {
+                if (settled)
+                    return;
+                settled = true;
+                try {
+                    fs.unlinkSync(outputPath);
                 }
+                catch (_) { }
                 reject(err);
-            });
-            pgDumpProcess.stdout.pipe(gzipStream).pipe(fileWriteStream);
-            fileWriteStream.on('finish', () => {
+            };
+            const maybeResolve = () => {
+                if (settled || !fileFinished || exitCode === null)
+                    return;
+                if (exitCode !== 0) {
+                    fail(new Error(`pg_dump exited with code ${exitCode}: ${stderrOutput.slice(0, 2000)}`));
+                    return;
+                }
+                settled = true;
                 resolve();
-            });
-            fileWriteStream.on('error', (err) => {
-                if (fs.existsSync(outputPath)) {
-                    try {
-                        fs.unlinkSync(outputPath);
-                    }
-                    catch (_) { }
-                }
-                reject(err);
-            });
-            pgDumpProcess.on('close', (code) => {
-                if (code !== 0) {
-                    if (fs.existsSync(outputPath)) {
-                        try {
-                            fs.unlinkSync(outputPath);
-                        }
-                        catch (_) { }
-                    }
-                    reject(new Error(`pg_dump exited with code ${code}: ${stderrOutput}`));
-                }
-            });
+            };
+            pgDumpProcess.on('error', fail);
+            pgDumpProcess.stdout.pipe(gzipStream).pipe(fileWriteStream);
+            fileWriteStream.on('finish', () => { fileFinished = true; maybeResolve(); });
+            fileWriteStream.on('error', fail);
+            pgDumpProcess.on('close', (code) => { exitCode = code ?? 1; maybeResolve(); });
         });
     }
     async _dumpWithPrismaSnapshot(outputPath) {
-        const [configs, kiosks, printers, users, customers, orders, payments, photoJobs, designJobs, documentJobs, reprintLogs,] = await Promise.all([
+        const [configs, kiosks, printers, users, customers, orders, payments, photoJobs, designJobs, documentJobs, reprintLogs, templateJobs, templates, printJobs,] = await Promise.all([
             this.prisma.config.findMany(),
             this.prisma.kiosk.findMany(),
             this.prisma.printer.findMany(),
@@ -199,6 +195,9 @@ let BackupService = BackupService_1 = class BackupService {
             this.prisma.designJob.findMany(),
             this.prisma.documentJob.findMany(),
             this.prisma.reprintLog.findMany(),
+            this.prisma.templateJob?.findMany().catch(() => []) ?? [],
+            this.prisma.template?.findMany().catch(() => []) ?? [],
+            this.prisma.printJob?.findMany().catch(() => []) ?? [],
         ]);
         const snapshot = {
             meta: {
@@ -216,6 +215,9 @@ let BackupService = BackupService_1 = class BackupService {
                     designJobs: designJobs.length,
                     documentJobs: documentJobs.length,
                     reprintLogs: reprintLogs.length,
+                    templateJobs: templateJobs.length,
+                    templates: templates.length,
+                    printJobs: printJobs.length,
                 },
             },
             data: {
@@ -230,6 +232,9 @@ let BackupService = BackupService_1 = class BackupService {
                 designJobs,
                 documentJobs,
                 reprintLogs,
+                templateJobs,
+                templates,
+                printJobs,
             },
         };
         const jsonString = JSON.stringify(snapshot);
@@ -285,7 +290,7 @@ let BackupService = BackupService_1 = class BackupService {
         return new Promise((resolve, reject) => {
             const readStream = fs.createReadStream(backupPath);
             const gunzipStream = zlib.createGunzip();
-            const psqlProcess = (0, child_process_1.spawn)('psql', [dbUrl], {
+            const psqlProcess = (0, child_process_1.spawn)('psql', ['-v', 'ON_ERROR_STOP=1', dbUrl], {
                 stdio: ['pipe', 'pipe', 'pipe'],
                 shell: false,
             });
@@ -356,10 +361,21 @@ let BackupService = BackupService_1 = class BackupService {
                 }
             }
         });
-        this.logger.log(`✅ Snapshot database restore completed successfully from: ${filename}`);
+        const notRestored = [
+            'printers', 'orders', 'payments', 'photoJobs', 'designJobs',
+            'documentJobs', 'reprintLogs', 'templateJobs', 'templates',
+            'printJobs',
+        ].filter((k) => Array.isArray(data[k]) && data[k].length);
+        this.logger.warn(`Snapshot restore PARTIAL from ${filename}; not restored: ${notRestored.join(', ') || 'none'}`);
         return {
-            success: true,
-            message: `Database snapshot restored successfully from ${filename}`,
+            success: notRestored.length === 0,
+            partial: notRestored.length > 0,
+            restored: ['configs', 'kiosks', 'customers', 'users'],
+            notRestored,
+            message: notRestored.length
+                ? `PARTIAL restore from ${filename}: config/kiosks/customers/users only; ` +
+                    `${notRestored.join(', ')} were NOT restored. Use a pg_dump backup for full recovery.`
+                : `Database snapshot restored from ${filename}`,
         };
     }
     getBackupFilePath(filename) {
@@ -419,6 +435,27 @@ let BackupService = BackupService_1 = class BackupService {
         }
         return deleted;
     }
+    async _deleteOldRootFiles(days, now) {
+        if (!fs.existsSync(this.UPLOAD_DIR))
+            return 0;
+        const cutoff = new Date(now.getTime() - days * 24 * 60 * 60 * 1000);
+        let deleted = 0;
+        for (const entry of fs.readdirSync(this.UPLOAD_DIR, { withFileTypes: true })) {
+            if (!entry.isFile())
+                continue;
+            const full = path.join(this.UPLOAD_DIR, entry.name);
+            try {
+                if (fs.statSync(full).mtime < cutoff) {
+                    fs.unlinkSync(full);
+                    deleted++;
+                }
+            }
+            catch (err) {
+                this.logger.warn(`Could not delete file ${full}: ${err.message}`);
+            }
+        }
+        return deleted;
+    }
     async _nullifyExpiredPaths(now) {
         const processedCutoff = (0, retention_1.retentionCutoff)('processed', now);
         const designCutoff = (0, retention_1.retentionCutoff)('designs', now);
@@ -464,6 +501,24 @@ let BackupService = BackupService_1 = class BackupService {
                 previewImagePath: null,
             },
         });
+        await this.prisma.order.updateMany({
+            where: {
+                serviceType: 'GENERAL_PRINT',
+                createdAt: { lt: (0, retention_1.retentionCutoff)('originals', now) },
+                filePath: { not: null },
+            },
+            data: { filePath: null },
+        }).catch(() => null);
+        await this.prisma.templateJob?.updateMany({
+            where: {
+                createdAt: { lt: documentCutoff },
+                OR: [
+                    { outputFilePath: { not: null } },
+                    { previewImagePath: { not: null } },
+                ],
+            },
+            data: { outputFilePath: null, previewImagePath: null },
+        }).catch(() => null);
         return {
             photos: photoResult.count,
             designs: designResult.count,

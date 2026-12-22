@@ -57,6 +57,17 @@ export class StorageService {
     return key;
   }
 
+  /** Read a stored object's bytes (local disk or S3). */
+  async readFile(relativeKey: string): Promise<Buffer> {
+    const key = this.cleanKey(relativeKey);
+    if (this.s3Configured()) {
+      const res = await fetch(this.presign('GET', key, 300));
+      if (!res.ok) throw new Error(`S3 download failed: ${res.status}`);
+      return Buffer.from(await res.arrayBuffer());
+    }
+    return fs.promises.readFile(this.localPath(key));
+  }
+
   fileExists(relativeKey: string): boolean {
     if (this.s3Configured()) return true;
     return fs.existsSync(path.resolve(this.uploadsDir, this.cleanKey(relativeKey)));

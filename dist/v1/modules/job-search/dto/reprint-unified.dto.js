@@ -18,6 +18,7 @@ class ReprintUnifiedDto {
     copyCount = 1;
     paperType;
     printerName;
+    clientRequestId;
 }
 exports.ReprintUnifiedDto = ReprintUnifiedDto;
 __decorate([
@@ -48,4 +49,10 @@ __decorate([
     (0, class_validator_1.IsString)(),
     __metadata("design:type", String)
 ], ReprintUnifiedDto.prototype, "printerName", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.MaxLength)(128),
+    __metadata("design:type", String)
+], ReprintUnifiedDto.prototype, "clientRequestId", void 0);
 //# sourceMappingURL=reprint-unified.dto.js.map

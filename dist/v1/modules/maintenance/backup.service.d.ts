@@ -39,6 +39,7 @@ export declare class BackupService {
     getBackupFilePath(filename: string): string;
     cleanOldBackups(keepCount?: number): Promise<number>;
     private _deleteOldFiles;
+    private _deleteOldRootFiles;
     private _nullifyExpiredPaths;
     private _walkDir;
 }

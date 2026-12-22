@@ -49,6 +49,10 @@ async function bootstrap() {
     rawBody: true, // Required for Stripe webhook signature verification
   });
 
+  // JSON bodies up to 3MB: imported design templates carry their
+  // (downscaled) artwork inline. Express's default is 100kb.
+  app.useBodyParser('json', { limit: '3mb' });
+
   // ── Security Middleware ──────────────────────────────────────────────
   app.use(helmet());
 

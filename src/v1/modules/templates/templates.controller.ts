@@ -16,6 +16,7 @@ import {
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
+import { Throttle } from '@nestjs/throttler';
 import { TemplatesService } from './templates.service';
 import {
   CreateTemplateDto,
@@ -127,6 +128,15 @@ export class TemplatesController {
   // Admin asset upload: multipart file (PNG/JPG/PDF/SVG/HTML/JSON,
   // max 20MB) + title/category/subcategory/paper/fields(JSON string).
   // Creates an inactive template by default; activate via PUT :id.
+  // Public: customers add their own photo to a design template. Small,
+  // re-encoded JPEG only; rate-limited per client.
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
+  @Post('photo')
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 15 * 1024 * 1024 } }))
+  uploadPhoto(@UploadedFile() file: Express.Multer.File) {
+    return this.templatesService.uploadPhoto(file);
+  }
+
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('ADMIN', 'SUPER_ADMIN')
   @Post('upload')

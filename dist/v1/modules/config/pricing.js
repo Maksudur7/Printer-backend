@@ -2,15 +2,14 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.buildPricingTable = buildPricingTable;
 const studio_pricing_1 = require("../photo-studio/studio-pricing");
+const app_config_1 = require("./app-config");
+const shop_config_1 = require("./shop-config");
 const design_pricing_1 = require("../design-studio/design-pricing");
-const positive = (v, fallback) => {
-    const n = Number(v);
-    return Number.isFinite(n) && n > 0 ? n : fallback;
-};
-function buildPricingTable(config) {
-    const bwPerPage = positive(config?.bwPrice, 2);
-    const colorPerPage = positive(config?.colorPrice, 5);
-    const photoBase4R = positive(config?.photo4RPrice, 20);
+function buildPricingTable(config, shopOverrides) {
+    const resolved = (0, shop_config_1.applyPriceOverrides)((0, app_config_1.resolveAppConfig)(config), shopOverrides);
+    const bwPerPage = resolved.bwPrice;
+    const colorPerPage = resolved.colorPrice;
+    const photoBase4R = resolved.photo4RPrice;
     const photoPresets = {};
     for (const preset of studio_pricing_1.PHOTO_PRESETS) {
         const settings = (0, studio_pricing_1.resolvePhotoOrderSettings)({ preset });
@@ -27,19 +26,19 @@ function buildPricingTable(config) {
         const minQuantity = (0, design_pricing_1.designMinQuantity)(serviceType);
         design[serviceType] = {
             serviceType,
-            unitPrice: (0, design_pricing_1.designChargedUnitPrice)(serviceType),
-            doubleSideUnitPrice: (0, design_pricing_1.designChargedUnitPrice)(serviceType, true),
+            unitPrice: (0, design_pricing_1.designChargedUnitPrice)(serviceType, false, resolved.designPrices[serviceType]),
+            doubleSideUnitPrice: (0, design_pricing_1.designChargedUnitPrice)(serviceType, true, resolved.designPrices[serviceType]),
             paperSize: (0, design_pricing_1.normalizeDesignPaper)(serviceType),
             minQuantity,
-            minTotal: (0, design_pricing_1.designChargedTotal)(serviceType, minQuantity).totalAmount,
+            minTotal: (0, design_pricing_1.designChargedTotal)(serviceType, minQuantity, false, resolved.designPrices[serviceType]).totalAmount,
         };
     }
     const document = {};
     for (const docType of design_pricing_1.DOCUMENT_TYPES) {
         document[docType] = {
             docType,
-            unitPricePerPage: (0, design_pricing_1.documentTotal)(docType, 1, 1, false).unitPrice,
-            colorUnitPricePerPage: (0, design_pricing_1.documentTotal)(docType, 1, 1, true).unitPrice,
+            unitPricePerPage: (0, design_pricing_1.documentTotal)(docType, 1, 1, false, resolved.documentPrices[docType]).unitPrice,
+            colorUnitPricePerPage: (0, design_pricing_1.documentTotal)(docType, 1, 1, true, resolved.documentPrices[docType]).unitPrice,
         };
     }
     return {
@@ -49,6 +48,16 @@ function buildPricingTable(config) {
         photo: { base4RPrice: photoBase4R, presets: photoPresets },
         design,
         document,
+        basePrices: {
+            bwPrice: bwPerPage,
+            colorPrice: colorPerPage,
+            photo4RPrice: photoBase4R,
+            visitingCard100: resolved.visitingCard100,
+            design: resolved.designPrices,
+            document: resolved.documentPrices,
+        },
+        services: resolved.services,
+        banner: resolved.banner,
     };
 }
 //# sourceMappingURL=pricing.js.map

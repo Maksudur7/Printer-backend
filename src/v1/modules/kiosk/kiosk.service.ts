@@ -142,7 +142,10 @@ export class KioskService {
           String(networkDto?.connectionType || 'WIFI').toUpperCase())
           ? String(networkDto.connectionType).toUpperCase() : 'WIFI',
         wifiSsid: str(networkDto?.wifiSsid, 64),
-        wifiPassword: str(networkDto?.wifiPassword, 128),
+        // The shop's Wi-Fi password stays on the shop PC (agent config).
+        // The server never needs it, so never store it — and clear any
+        // value saved by older versions.
+        wifiPassword: null,
         wifiSecurity: ['WPA', 'WEP', 'NONE'].includes(
           String(networkDto?.wifiSecurity || 'WPA').toUpperCase())
           ? String(networkDto.wifiSecurity).toUpperCase() : 'WPA',

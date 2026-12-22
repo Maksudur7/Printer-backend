@@ -20,6 +20,7 @@ const kiosk_auth_guard_1 = require("../../shared/guards/kiosk-auth.guard");
 const document_studio_service_1 = require("./document-studio.service");
 const create_document_job_dto_1 = require("./dto/create-document-job.dto");
 const reprint_document_job_dto_1 = require("./dto/reprint-document-job.dto");
+const idempotency_interceptor_1 = require("../../common/idempotency.interceptor");
 let DocumentStudioController = class DocumentStudioController {
     documentStudioService;
     constructor(documentStudioService) {
@@ -50,6 +51,7 @@ let DocumentStudioController = class DocumentStudioController {
 exports.DocumentStudioController = DocumentStudioController;
 __decorate([
     (0, throttler_1.Throttle)({ default: { limit: 20, ttl: 60000 } }),
+    (0, common_1.UseInterceptors)(idempotency_interceptor_1.IdempotencyInterceptor),
     (0, common_1.Post)('jobs'),
     (0, common_1.HttpCode)(common_1.HttpStatus.CREATED),
     __param(0, (0, common_1.Body)()),
@@ -96,6 +98,7 @@ __decorate([
 ], DocumentStudioController.prototype, "getById", null);
 __decorate([
     (0, throttler_1.Throttle)({ default: { limit: 10, ttl: 60000 } }),
+    (0, common_1.UseInterceptors)(idempotency_interceptor_1.IdempotencyInterceptor),
     (0, common_1.Post)('reprint/:token'),
     (0, common_1.HttpCode)(common_1.HttpStatus.OK),
     __param(0, (0, common_1.Param)('token')),

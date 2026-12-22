@@ -66,26 +66,31 @@ async function bootstrap() {
                 'Set it in .env (see .env.example) for real data.');
         }
     }
+    if (process.env.NODE_ENV === 'production' &&
+        (process.env.JWT_SECRET || '').length < 32) {
+        throw new Error('FATAL: JWT_SECRET must be at least 32 characters in production');
+    }
     if (process.env.NODE_ENV === 'production' && !process.env.STRIPE_WEBHOOK_SECRET) {
         console.warn('⚠️ STRIPE_WEBHOOK_SECRET not set — Stripe webhooks will fail');
     }
     const app = await core_1.NestFactory.create(app_module_1.AppModule, {
         rawBody: true,
     });
+    app.useBodyParser('json', { limit: '3mb' });
     app.use((0, helmet_1.default)());
     const allowedOrigins = [
         ...(process.env.FRONTEND_URL || 'http://localhost:3000')
             .split(',').map((o) => o.trim().replace(/\/$/, '')).filter(Boolean),
         ...(process.env.ALLOWED_ORIGINS || '')
             .split(',').map((o) => o.trim().replace(/\/$/, '')).filter(Boolean),
-        'http://localhost:3000',
-        'http://127.0.0.1:3000',
+        ...(process.env.NODE_ENV === 'production'
+            ? []
+            : ['http://localhost:3000', 'http://127.0.0.1:3000']),
     ];
     app.enableCors({
         origin: (origin, callback) => {
             if (!origin ||
                 allowedOrigins.indexOf(origin) !== -1 ||
-                /^https:\/\/.*\.vercel\.app$/.test(origin) ||
                 process.env.NODE_ENV !== 'production') {
                 callback(null, true);
             }

@@ -57,6 +57,7 @@ const fs = __importStar(require("fs"));
 const path = __importStar(require("path"));
 const storage_service_1 = require("../../shared/storage/storage.service");
 const design_pricing_1 = require("../design-studio/design-pricing");
+const app_config_1 = require("../config/app-config");
 let DocumentStudioService = DocumentStudioService_1 = class DocumentStudioService {
     prisma;
     printGateway;
@@ -116,6 +117,7 @@ let DocumentStudioService = DocumentStudioService_1 = class DocumentStudioServic
         }
     }
     async createDocumentJob(dto) {
+        const appConfig = await (0, app_config_1.assertServiceEnabled)(this.prisma, 'document', dto.kioskId);
         this.assertDataSize(dto.docData);
         const d = dto.docData;
         const partyName = (x) => typeof x === 'string' ? x : x?.name;
@@ -152,7 +154,7 @@ let DocumentStudioService = DocumentStudioService_1 = class DocumentStudioServic
             });
             return !!exists;
         });
-        const priced = (0, design_pricing_1.documentTotal)(dto.docType, Number(dto.pageCount) || 1, Number(dto.copyCount) || 1, dto.isColor);
+        const priced = (0, design_pricing_1.documentTotal)(dto.docType, Number(dto.pageCount) || 1, Number(dto.copyCount) || 1, dto.isColor, appConfig.documentPrices[String(dto.docType).toUpperCase()]);
         const pageCount = priced.pageCount;
         const copyCount = priced.copyCount;
         const totalAmount = priced.totalAmount;
@@ -240,7 +242,7 @@ let DocumentStudioService = DocumentStudioService_1 = class DocumentStudioServic
     }
     async findByTokenRaw(token) {
         const job = await this.prisma.documentJob.findUnique({
-            where: { token: token.trim().toUpperCase() },
+            where: { token: (0, token_util_1.normalizeServiceToken)(token) },
             include: {
                 customer: {
                     select: { id: true, phone: true, name: true, totalJobs: true },
@@ -277,6 +279,7 @@ let DocumentStudioService = DocumentStudioService_1 = class DocumentStudioServic
             throw new common_1.BadRequestException(`Job is ${job.status}; it cannot be reprinted`);
         }
         const kiosk = await this.resolveKiosk(dto.kioskId || job.kioskId);
+        await (0, app_config_1.assertShopOrderAllowed)(this.prisma, kiosk.deviceId, 'reprint');
         const relativePrintPath = job.outputFilePath;
         if (!relativePrintPath) {
             throw new common_1.BadRequestException('ডকুমেন্টটি এখনও জেনারেট সম্পন্ন হয়নি বা প্রিন্ট PDF অনুপস্থিত');
@@ -284,7 +287,8 @@ let DocumentStudioService = DocumentStudioService_1 = class DocumentStudioServic
         if (!this.fileAvailable(relativePrintPath)) {
             throw new common_1.BadRequestException('ডকুমেন্ট PDF সার্ভারে খুঁজে পাওয়া যায়নি। পুনরায় জেনারেট করতে হবে।');
         }
-        const priced = (0, design_pricing_1.documentTotal)(job.docType, job.pageCount || 1, Number(dto.copyCount) || job.copyCount || 1, job.isColor);
+        const appConfig = await (0, app_config_1.loadAppConfigStrict)(this.prisma, kiosk.deviceId);
+        const priced = (0, design_pricing_1.documentTotal)(job.docType, job.pageCount || 1, Number(dto.copyCount) || job.copyCount || 1, job.isColor, appConfig.documentPrices[String(job.docType).toUpperCase()]);
         const copyCount = priced.copyCount;
         const reprintAmount = priced.totalAmount;
         const updatedJob = await this.prisma.documentJob.update({
@@ -368,6 +372,7 @@ let DocumentStudioService = DocumentStudioService_1 = class DocumentStudioServic
         return { success: true, jobId, kind, path: key };
     }
     async getTypes() {
+        const appConfig = await (0, app_config_1.loadAppConfig)(this.prisma);
         const types = [
             {
                 type: 'CV_RESUME',
@@ -414,7 +419,7 @@ let DocumentStudioService = DocumentStudioService_1 = class DocumentStudioServic
         ];
         return types.map((t) => ({
             ...t,
-            defaultPricePerPage: (0, design_pricing_1.documentTotal)(t.type, 1, 1, false).unitPrice,
+            defaultPricePerPage: (0, design_pricing_1.documentTotal)(t.type, 1, 1, false, appConfig.documentPrices[String(t.type).toUpperCase()]).unitPrice,
         }));
     }
 };

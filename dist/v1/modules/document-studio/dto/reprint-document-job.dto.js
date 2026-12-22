@@ -15,6 +15,7 @@ const class_transformer_1 = require("class-transformer");
 class ReprintDocumentJobDto {
     kioskId;
     copyCount;
+    clientRequestId;
 }
 exports.ReprintDocumentJobDto = ReprintDocumentJobDto;
 __decorate([
@@ -31,4 +32,10 @@ __decorate([
     (0, class_validator_1.Max)(10000),
     __metadata("design:type", Number)
 ], ReprintDocumentJobDto.prototype, "copyCount", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.MaxLength)(128),
+    __metadata("design:type", String)
+], ReprintDocumentJobDto.prototype, "clientRequestId", void 0);
 //# sourceMappingURL=reprint-document-job.dto.js.map

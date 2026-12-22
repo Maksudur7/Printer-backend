@@ -10,4 +10,5 @@ export declare class CreateOrderDto {
     orientation?: string;
     paperSize?: string;
     fitMode?: string;
+    clientRequestId?: string;
 }

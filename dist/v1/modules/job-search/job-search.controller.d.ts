@@ -5,7 +5,21 @@ export declare class JobSearchController {
     private readonly jobSearchService;
     private readonly otp;
     constructor(jobSearchService: JobSearchService, otp: OtpService);
-    search(query: string, pin?: string, token?: string): Promise<{
+    search(query: string, pin?: string, token?: string, pinHeader?: string): Promise<{
+        type: string;
+        serviceType: string;
+        job: any;
+        token?: undefined;
+        customer?: undefined;
+    } | {
+        type: string;
+        customer: any;
+    }>;
+    searchPost(body: {
+        q?: string;
+        query?: string;
+        pin?: string;
+    }, token?: string, pinHeader?: string): Promise<{
         type: string;
         serviceType: string;
         job: any;
@@ -38,7 +52,7 @@ export declare class JobSearchController {
         success: boolean;
         message: string;
         reprintCount: any;
-        orderId: any;
+        orderId: string;
         requiresPayment: boolean;
         totalAmount: number;
         job: any;

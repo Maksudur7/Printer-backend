@@ -15,13 +15,18 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.PaymentsController = void 0;
 const common_1 = require("@nestjs/common");
 const payments_service_1 = require("./payments.service");
+const refunds_service_1 = require("./refunds.service");
 const jwt_auth_guard_1 = require("../../shared/guards/jwt-auth.guard");
 const roles_guard_1 = require("../../shared/guards/roles.guard");
 const kiosk_auth_guard_1 = require("../../shared/guards/kiosk-auth.guard");
+const throttler_1 = require("@nestjs/throttler");
+const idempotency_interceptor_1 = require("../../common/idempotency.interceptor");
 let PaymentsController = class PaymentsController {
     paymentsService;
-    constructor(paymentsService) {
+    refundsService;
+    constructor(paymentsService, refundsService) {
         this.paymentsService = paymentsService;
+        this.refundsService = refundsService;
     }
     async initiatePayment(body) {
         if (!body?.orderId) {
@@ -37,13 +42,13 @@ let PaymentsController = class PaymentsController {
             throw new common_1.BadRequestException('Order ID is required');
         return this.paymentsService.recordCashIntent(body.orderId);
     }
-    async cashConfirm(body) {
+    async cashConfirm(body, req) {
         if (!body?.orderId)
             throw new common_1.BadRequestException('Order ID is required');
         if (body.operatorConfirmed !== true) {
             throw new common_1.BadRequestException('operatorConfirmed=true is required');
         }
-        return this.paymentsService.confirmCashPayment(body.orderId);
+        return this.paymentsService.confirmCashPayment(body.orderId, req.kiosk?.deviceId);
     }
     async paymentSuccess(session_id, orderId, res) {
         if (!session_id || !orderId) {
@@ -87,6 +92,24 @@ let PaymentsController = class PaymentsController {
             maxAgeDays: maxAgeDays ? parseInt(maxAgeDays, 10) : undefined,
         });
     }
+    async createRefund(body, req) {
+        return this.refundsService.create(body, req.user?.id || req.user?.email);
+    }
+    async listRefunds(status) {
+        return this.refundsService.list(status);
+    }
+    async getRefund(id) {
+        return this.refundsService.get(id);
+    }
+    async approveRefund(id, req) {
+        return this.refundsService.approve(id, req.user?.id || req.user?.email);
+    }
+    async manualConfirmRefund(id, body, req) {
+        return this.refundsService.manualConfirm(id, body || {}, req.user?.id || req.user?.email);
+    }
+    async failRefund(id, body) {
+        return this.refundsService.fail(id, body?.note);
+    }
     findAll(page, limit) {
         const pageNum = page ? parseInt(page, 10) : 1;
         const limitNum = limit ? parseInt(limit, 10) : 50;
@@ -98,6 +121,8 @@ let PaymentsController = class PaymentsController {
 };
 exports.PaymentsController = PaymentsController;
 __decorate([
+    (0, throttler_1.Throttle)({ default: { limit: 20, ttl: 60000 } }),
+    (0, common_1.UseInterceptors)(idempotency_interceptor_1.IdempotencyInterceptor),
     (0, common_1.Post)('initiate'),
     __param(0, (0, common_1.Body)()),
     __metadata("design:type", Function),
@@ -105,6 +130,8 @@ __decorate([
     __metadata("design:returntype", Promise)
 ], PaymentsController.prototype, "initiatePayment", null);
 __decorate([
+    (0, throttler_1.Throttle)({ default: { limit: 20, ttl: 60000 } }),
+    (0, common_1.UseInterceptors)(idempotency_interceptor_1.IdempotencyInterceptor),
     (0, common_1.Post)('init/:orderId'),
     __param(0, (0, common_1.Param)('orderId')),
     __param(1, (0, common_1.Body)()),
@@ -113,6 +140,8 @@ __decorate([
     __metadata("design:returntype", Promise)
 ], PaymentsController.prototype, "initPayment", null);
 __decorate([
+    (0, throttler_1.Throttle)({ default: { limit: 20, ttl: 60000 } }),
+    (0, common_1.UseInterceptors)(idempotency_interceptor_1.IdempotencyInterceptor),
     (0, common_1.Post)('cash-intent'),
     __param(0, (0, common_1.Body)()),
     __metadata("design:type", Function),
@@ -123,8 +152,9 @@ __decorate([
     (0, common_1.UseGuards)(kiosk_auth_guard_1.KioskOrAdminGuard),
     (0, common_1.Post)('cash-confirm'),
     __param(0, (0, common_1.Body)()),
+    __param(1, (0, common_1.Req)()),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [Object]),
+    __metadata("design:paramtypes", [Object, Object]),
     __metadata("design:returntype", Promise)
 ], PaymentsController.prototype, "cashConfirm", null);
 __decorate([
@@ -188,6 +218,65 @@ __decorate([
 __decorate([
     (0, common_1.UseGuards)(jwt_auth_guard_1.JwtAuthGuard, roles_guard_1.RolesGuard),
     (0, roles_guard_1.Roles)('ADMIN', 'SUPER_ADMIN'),
+    (0, common_1.Post)('refunds'),
+    __param(0, (0, common_1.Body)()),
+    __param(1, (0, common_1.Req)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, Object]),
+    __metadata("design:returntype", Promise)
+], PaymentsController.prototype, "createRefund", null);
+__decorate([
+    (0, common_1.UseGuards)(jwt_auth_guard_1.JwtAuthGuard, roles_guard_1.RolesGuard),
+    (0, roles_guard_1.Roles)('ADMIN', 'SUPER_ADMIN'),
+    (0, common_1.Get)('refunds'),
+    __param(0, (0, common_1.Query)('status')),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String]),
+    __metadata("design:returntype", Promise)
+], PaymentsController.prototype, "listRefunds", null);
+__decorate([
+    (0, common_1.UseGuards)(jwt_auth_guard_1.JwtAuthGuard, roles_guard_1.RolesGuard),
+    (0, roles_guard_1.Roles)('ADMIN', 'SUPER_ADMIN'),
+    (0, common_1.Get)('refunds/:id'),
+    __param(0, (0, common_1.Param)('id')),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String]),
+    __metadata("design:returntype", Promise)
+], PaymentsController.prototype, "getRefund", null);
+__decorate([
+    (0, common_1.UseGuards)(jwt_auth_guard_1.JwtAuthGuard, roles_guard_1.RolesGuard),
+    (0, roles_guard_1.Roles)('ADMIN', 'SUPER_ADMIN'),
+    (0, common_1.Post)('refunds/:id/approve'),
+    __param(0, (0, common_1.Param)('id')),
+    __param(1, (0, common_1.Req)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String, Object]),
+    __metadata("design:returntype", Promise)
+], PaymentsController.prototype, "approveRefund", null);
+__decorate([
+    (0, common_1.UseGuards)(jwt_auth_guard_1.JwtAuthGuard, roles_guard_1.RolesGuard),
+    (0, roles_guard_1.Roles)('ADMIN', 'SUPER_ADMIN'),
+    (0, common_1.Post)('refunds/:id/manual-confirm'),
+    __param(0, (0, common_1.Param)('id')),
+    __param(1, (0, common_1.Body)()),
+    __param(2, (0, common_1.Req)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String, Object, Object]),
+    __metadata("design:returntype", Promise)
+], PaymentsController.prototype, "manualConfirmRefund", null);
+__decorate([
+    (0, common_1.UseGuards)(jwt_auth_guard_1.JwtAuthGuard, roles_guard_1.RolesGuard),
+    (0, roles_guard_1.Roles)('ADMIN', 'SUPER_ADMIN'),
+    (0, common_1.Post)('refunds/:id/fail'),
+    __param(0, (0, common_1.Param)('id')),
+    __param(1, (0, common_1.Body)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String, Object]),
+    __metadata("design:returntype", Promise)
+], PaymentsController.prototype, "failRefund", null);
+__decorate([
+    (0, common_1.UseGuards)(jwt_auth_guard_1.JwtAuthGuard, roles_guard_1.RolesGuard),
+    (0, roles_guard_1.Roles)('ADMIN', 'SUPER_ADMIN'),
     (0, common_1.Get)(),
     __param(0, (0, common_1.Query)('page')),
     __param(1, (0, common_1.Query)('limit')),
@@ -206,6 +295,7 @@ __decorate([
 ], PaymentsController.prototype, "findOne", null);
 exports.PaymentsController = PaymentsController = __decorate([
     (0, common_1.Controller)('v1/payments'),
-    __metadata("design:paramtypes", [payments_service_1.PaymentsService])
+    __metadata("design:paramtypes", [payments_service_1.PaymentsService,
+        refunds_service_1.RefundsService])
 ], PaymentsController);
 //# sourceMappingURL=payments.controller.js.map

@@ -12,6 +12,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.CreateOrderDto = void 0;
 const class_validator_1 = require("class-validator");
 const class_transformer_1 = require("class-transformer");
+const phone_util_1 = require("../../../common/utils/phone.util");
 class CreateOrderDto {
     kioskId;
     userId;
@@ -24,6 +25,7 @@ class CreateOrderDto {
     orientation;
     paperSize;
     fitMode;
+    clientRequestId;
 }
 exports.CreateOrderDto = CreateOrderDto;
 __decorate([
@@ -42,7 +44,8 @@ __decorate([
     __metadata("design:type", String)
 ], CreateOrderDto.prototype, "userEmail", void 0);
 __decorate([
-    (0, class_validator_1.IsString)(),
+    (0, class_transformer_1.Transform)(phone_util_1.transformBdPhone),
+    (0, class_validator_1.Matches)(phone_util_1.BD_PHONE_PATTERN, { message: 'সঠিক ১১ ডিজিটের মোবাইল নম্বর দিন' }),
     (0, class_validator_1.IsOptional)(),
     __metadata("design:type", String)
 ], CreateOrderDto.prototype, "userPhone", void 0);
@@ -85,4 +88,10 @@ __decorate([
     (0, class_validator_1.IsOptional)(),
     __metadata("design:type", String)
 ], CreateOrderDto.prototype, "fitMode", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.MaxLength)(128),
+    __metadata("design:type", String)
+], CreateOrderDto.prototype, "clientRequestId", void 0);
 //# sourceMappingURL=create-order.dto.js.map

@@ -1,10 +1,18 @@
+import { ShopPriceOverrides } from './shop-config';
 export interface PricingConfigLike {
-    bwPrice?: number | null;
-    colorPrice?: number | null;
-    photo4RPrice?: number | null;
+    bwPrice?: number | {
+        toNumber(): number;
+    } | null;
+    colorPrice?: number | {
+        toNumber(): number;
+    } | null;
+    photo4RPrice?: number | {
+        toNumber(): number;
+    } | null;
     updatedAt?: Date | string | null;
+    [key: string]: unknown;
 }
-export declare function buildPricingTable(config: PricingConfigLike | null | undefined): {
+export declare function buildPricingTable(config: PricingConfigLike | null | undefined, shopOverrides?: ShopPriceOverrides | null): {
     currency: string;
     updatedAt: string | Date | null;
     print: {
@@ -34,5 +42,19 @@ export declare function buildPricingTable(config: PricingConfigLike | null | und
         unitPricePerPage: number;
         colorUnitPricePerPage: number;
     }>;
+    basePrices: {
+        bwPrice: number;
+        colorPrice: number;
+        photo4RPrice: number;
+        visitingCard100: number;
+        design: Record<string, number>;
+        document: Record<string, number>;
+    };
+    services: Record<import("./app-config").ServiceName, boolean>;
+    banner: {
+        title: string;
+        text: string;
+        active: boolean;
+    };
 };
 export type PricingTable = ReturnType<typeof buildPricingTable>;

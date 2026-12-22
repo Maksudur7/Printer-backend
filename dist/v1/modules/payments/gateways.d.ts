@@ -14,7 +14,7 @@ export declare function notConfigured(method: GatewayMethod): {
     paymentStatus: string;
     message: string;
 };
-export declare function amountCoversOrder(paid: number, orderTotal: number): boolean;
+export declare function amountCoversOrder(paid: any, orderTotal: any): boolean;
 export declare function sslcommerzInitPayload(order: any, tranId: string, appUrl: string, frontendUrl: string): URLSearchParams;
 export declare function bkashCreatePayload(order: any, appUrl: string): {
     mode: string;

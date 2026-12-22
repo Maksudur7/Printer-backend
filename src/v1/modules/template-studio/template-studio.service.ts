@@ -150,6 +150,25 @@ export class TemplateStudioService {
       });
     }
 
+    // Design-studio photo slots: load each uploaded photo now (before any
+    // order exists) so a missing/expired photo fails cleanly. They are
+    // inlined into the frozen snapshot below as data: URLs — the agent
+    // renderer blocks network access, and values stay small.
+    const photoData = new Map<string, string>();
+    for (const f of (Array.isArray(template.fields) ? template.fields : []) as any[]) {
+      if (f?.type !== 'image') continue;
+      const key = values[f.key];
+      if (!key) { photoData.set(f.key, ''); continue; }
+      if (!this.storage) throw new BadRequestException('File storage is not configured');
+      try {
+        const buf = await this.storage.readFile(key);
+        photoData.set(f.key, `data:image/jpeg;base64,${buf.toString('base64')}`);
+      } catch {
+        throw new BadRequestException('আপনার দেওয়া ছবিটি পাওয়া যায়নি। ছবিটি আবার দিন।');
+      }
+      values[f.key] = '';
+    }
+
     let customer: any = null;
     if (dto.phone) {
       try {
@@ -202,7 +221,10 @@ export class TemplateStudioService {
       language: template.language,
       title: template.title,
       fields: template.fields,
-      body: template.body,
+      body: [...photoData].reduce(
+        (body, [key, url]) => body.split(`{{${key}}}`).join(url),
+        String(template.body),
+      ),
       style: template.style ?? '',
       paper: paperSize,
       orientation,

@@ -6,6 +6,7 @@ import {
   Optional,
 } from '@nestjs/common';
 import * as crypto from 'crypto';
+import sharp from 'sharp';
 import { StorageService } from '../../shared/storage/storage.service';
 import {
   ASSET_CONTENT_TYPES,
@@ -16,6 +17,7 @@ import {
 } from './template-asset.util';
 import { PrismaService } from '../../shared/prisma/prisma.service';
 import {
+  TEMPLATE_BODY_MAX,
   TemplateInput,
   TemplateListQuery,
   buildTemplateWhere,
@@ -32,7 +34,7 @@ import {
 // The generated Prisma client in this environment predates the Template
 // model (prisma generate needs network), so access the delegate through a
 // narrow local type. After `prisma generate` this stays correct.
-interface TemplateRow {
+export interface TemplateRow {
   id: string;
   slug: string;
   title: string;
@@ -256,7 +258,40 @@ export class TemplatesService {
     };
   }
 
-  async create(input: TemplateInput) {
+  /** Admin-authored markup is still sanitized (scripts, handlers, js: URLs). */
+  private cleanMarkup(input: TemplateInput): TemplateInput {
+    return typeof input.body === 'string'
+      ? { ...input, body: sanitizeTemplateMarkup(input.body) }
+      : input;
+  }
+
+  /**
+   * Customer photo for an `image` field (design studio). Re-encoded with
+   * sharp (strips EXIF/GPS, fixes rotation, caps size) so the stored
+   * file is always a small, safe JPEG. Returns the storage key the
+   * customer sends back as the field value.
+   */
+  async uploadPhoto(file: any): Promise<{ key: string; width: number; height: number }> {
+    if (!file?.buffer?.length) throw new BadRequestException('ছবি পাওয়া যায়নি');
+    if (!this.storage) throw new BadRequestException('File storage is not configured');
+    let out: { data: Buffer; info: { width: number; height: number } };
+    try {
+      out = await sharp(file.buffer, { failOn: 'error', limitInputPixels: 60_000_000 })
+        .rotate()
+        .resize({ width: 2400, height: 2400, fit: 'inside', withoutEnlargement: true })
+        .flatten({ background: '#ffffff' })
+        .jpeg({ quality: 88, mozjpeg: true })
+        .toBuffer({ resolveWithObject: true });
+    } catch {
+      throw new BadRequestException('ছবিটি পড়া যাচ্ছে না। JPG বা PNG ছবি দিন।');
+    }
+    const key = `templates/photos/${crypto.randomUUID()}.jpg`;
+    await this.storage.saveFile(key, out.data, 'image/jpeg');
+    return { key, width: out.info.width, height: out.info.height };
+  }
+
+  async create(rawInput: TemplateInput) {
+    const input = this.cleanMarkup(rawInput);
     this.assertValid(input);
     const existing = await this.templates.findUnique({
       where: { slug: input.slug },
@@ -270,7 +305,8 @@ export class TemplatesService {
     return this.templates.create({ data: this.withDefaults(input, 'admin') });
   }
 
-  async update(id: string, input: TemplateInput) {
+  async update(id: string, rawInput: TemplateInput) {
+    const input = this.cleanMarkup(rawInput);
     const existing = await this.templates.findUnique({ where: { id } });
     if (!existing) throw new NotFoundException(`Template ${id} not found`);
     // Validate the merged record so body/fields placeholder consistency is
@@ -388,7 +424,7 @@ export class TemplatesService {
     } else if (asset.kind === 'svg') {
       const svg = sanitizeTemplateMarkup(asset.text!);
       storeBuffer = Buffer.from(svg, 'utf8');
-      templateBody = svg.length <= 190_000
+      templateBody = svg.length <= TEMPLATE_BODY_MAX - 100
         ? `<div class="asset-template">${svg}</div>`
         : '<div class="asset-template" data-asset-kind="svg"></div>';
     } else if (asset.kind === 'json' &&
@@ -401,8 +437,8 @@ export class TemplatesService {
       templateBody =
         `<div class="asset-template" data-asset-kind="${asset.kind}"></div>`;
     }
-    if (templateBody.length > 200_000) {
-      throw new BadRequestException('Template body is too large (max 200000 characters)');
+    if (templateBody.length > TEMPLATE_BODY_MAX) {
+      throw new BadRequestException(`Template body is too large (max ${TEMPLATE_BODY_MAX} characters)`);
     }
 
     // Fields: supplied schema wins; otherwise auto-create one text

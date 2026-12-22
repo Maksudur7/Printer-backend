@@ -6,11 +6,12 @@ export declare class StorageService {
     private s3;
     private cleanKey;
     saveFile(relativeKey: string, buffer: Buffer, contentType?: string): Promise<string>;
+    readFile(relativeKey: string): Promise<Buffer>;
     fileExists(relativeKey: string): boolean;
     localPath(relativeKey: string): string;
-    getSignedUrl(relativeKey: string, ttlSeconds?: number): string;
+    getSignedUrl(relativeKey: string, ttlSeconds?: number, scopeKioskId?: string | null): string;
     getFileUrl(relativeKey: string): string;
     private localSig;
-    verifyLocalSig(key: string, exp: number, sig: string): boolean;
+    verifyLocalSig(key: string, exp: number, sig: string, scope?: string | null): boolean;
     private presign;
 }

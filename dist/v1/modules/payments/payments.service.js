@@ -25,6 +25,9 @@ const storage_service_1 = require("../../shared/storage/storage.service");
 const design_pricing_1 = require("../design-studio/design-pricing");
 const retention_1 = require("../../common/retention");
 const gateways_1 = require("./gateways");
+const shop_config_1 = require("../config/shop-config");
+const monitoring_1 = require("../../common/monitoring");
+const money_1 = require("../../common/money");
 let PaymentsService = PaymentsService_1 = class PaymentsService {
     prisma;
     printGateway;
@@ -59,12 +62,17 @@ let PaymentsService = PaymentsService_1 = class PaymentsService {
             const job = await this.prisma.documentJob.findUnique({ where: { orderId: order.id } });
             rel = job?.outputFilePath || null;
         }
+        if (!rel && order.serviceType === 'TEMPLATE_STUDIO') {
+            const job = await this.prisma.templateJob
+                ?.findUnique({ where: { orderId: order.id } }).catch(() => null);
+            rel = job?.outputFilePath || null;
+        }
         if (!rel)
             return null;
         const clean = String(rel).replace(/\\/g, '/')
             .replace(/^.*\/uploads\//, '').replace(/^\.?\/?uploads\//, '');
         if (this.storage)
-            return this.storage.getSignedUrl(clean, 6 * 3600);
+            return this.storage.getSignedUrl(clean, 6 * 3600, order.kioskId);
         const appUrl = (process.env.BACKEND_URL || process.env.APP_URL || 'http://localhost:5000').replace(/\/$/, '');
         return `${appUrl}/uploads/${clean}`;
     }
@@ -80,12 +88,20 @@ let PaymentsService = PaymentsService_1 = class PaymentsService {
             where: { deviceId: order.kioskId },
             include: { printers: { where: { isActive: true } } },
         });
-        let selectedPrinter = null;
-        if (kiosk?.printers?.length > 0) {
-            selectedPrinter = order.isColor
-                ? kiosk.printers.find((p) => p.supportsColor) || kiosk.printers[0]
-                : kiosk.printers.find((p) => p.supportsBW) || kiosk.printers[0];
-        }
+        const printerRole = order.serviceType === 'PHOTO_STUDIO'
+            ? 'photo'
+            : order.serviceType === 'DOCUMENT_SERVICE'
+                ? 'document'
+                : order.serviceType === 'TEMPLATE_STUDIO'
+                    ? 'template'
+                    : order.serviceType === 'DESIGN_STUDIO'
+                        ? 'design'
+                        : order.serviceType === 'GENERAL_PRINT'
+                            ? 'upload'
+                            : order.isColor
+                                ? 'color'
+                                : 'bw';
+        const selectedPrinter = (0, shop_config_1.selectPrinterForRole)(kiosk?.printers, printerRole, order.isColor);
         try {
             await this.prisma.printJob?.create({ data: {
                     orderId: order.id, kioskId: order.kioskId, status: 'QUEUED',
@@ -94,6 +110,9 @@ let PaymentsService = PaymentsService_1 = class PaymentsService {
         }
         catch { }
         const fileUrl = await this.resolveFileUrl(order);
+        if (!fileUrl && order.serviceType === 'TEMPLATE_STUDIO') {
+            return this.printGateway.dispatchTemplateRenderByOrder(order.id);
+        }
         if (!fileUrl && ['DESIGN_STUDIO', 'DOCUMENT_SERVICE', 'PHOTO_STUDIO']
             .includes(order.serviceType)) {
             return false;
@@ -129,8 +148,24 @@ let PaymentsService = PaymentsService_1 = class PaymentsService {
             paperSize: printPaper,
             fitMode: order.fitMode || 'fit',
             targetPrinter: selectedPrinter?.windowsName || null,
-            totalAmount: order.totalAmount,
+            totalAmount: (0, money_1.money)(order.totalAmount),
         });
+    }
+    async assertShopPaymentMethod(order, method) {
+        let kiosk;
+        try {
+            kiosk = await this.prisma.kiosk.findUnique({
+                where: { deviceId: order.kioskId },
+                select: { paymentMethods: true, shopLocked: true, lockedFeatures: true },
+            });
+        }
+        catch {
+            throw (0, shop_config_1.configUnavailable)();
+        }
+        if (!kiosk)
+            throw (0, shop_config_1.configUnavailable)();
+        (0, shop_config_1.assertShopNotLocked)((0, shop_config_1.parseShopLocks)(kiosk));
+        (0, shop_config_1.assertPaymentMethodEnabled)(kiosk.paymentMethods, method);
     }
     async initPayment(orderId, method) {
         const order = await this.prisma.order.findUnique({ where: { id: orderId } });
@@ -140,7 +175,15 @@ let PaymentsService = PaymentsService_1 = class PaymentsService {
         if (order.paymentStatus === 'COMPLETED') {
             throw new common_1.BadRequestException('Order is already paid');
         }
-        const selectedMethod = (method || 'STRIPE').toUpperCase();
+        if (order.paymentStatus === 'REFUNDED') {
+            throw new common_1.BadRequestException('Order was refunded; create a new order');
+        }
+        if (!((0, money_1.toPaisa)(order.totalAmount) > 0)) {
+            throw new common_1.BadRequestException('Order total must be greater than 0');
+        }
+        const requestedMethod = (method || 'STRIPE').toUpperCase();
+        const selectedMethod = requestedMethod === 'CARD' ? 'STRIPE' : requestedMethod;
+        await this.assertShopPaymentMethod(order, selectedMethod);
         if (['SSLCOMMERZ', 'BKASH', 'NAGAD'].includes(selectedMethod)) {
             return this.initGatewayPayment(order, selectedMethod);
         }
@@ -161,7 +204,7 @@ let PaymentsService = PaymentsService_1 = class PaymentsService {
                                 name: `Printing Service - Order #${order.id.slice(0, 8)}`,
                                 description: `File: ${order.fileName}, Pages: ${order.pageCount}`,
                             },
-                            unit_amount: Math.round((order.totalAmount || 0) * 100),
+                            unit_amount: (0, money_1.toPaisa)(order.totalAmount),
                         },
                         quantity: 1,
                     },
@@ -176,8 +219,9 @@ let PaymentsService = PaymentsService_1 = class PaymentsService {
             await this.prisma.payment.create({
                 data: {
                     orderId: order.id,
-                    amount: order.totalAmount || 0,
+                    amount: (0, money_1.money)(order.totalAmount),
                     method: 'STRIPE',
+                    status: 'INITIATED',
                     transactionId: session.id,
                 },
             });
@@ -201,19 +245,19 @@ let PaymentsService = PaymentsService_1 = class PaymentsService {
             if (method === 'SSLCOMMERZ') {
                 const tranId = `SP-${Date.now()}-${order.id.slice(0, 8)}`;
                 const res = await fetch(`${cfg.baseUrl}/gwprocess/v4/api.php`, {
-                    method: 'POST', body: (0, gateways_1.sslcommerzInitPayload)(order, tranId, appUrl, this.frontendUrl),
+                    method: 'POST', body: (0, gateways_1.sslcommerzInitPayload)(order, tranId, appUrl, this.frontendUrl), signal: AbortSignal.timeout(15000),
                 });
                 const data = await res.json().catch(() => ({}));
                 if (!data.GatewayPageURL)
                     throw new common_1.BadRequestException(`SSLCommerz init failed: ${data.failedreason || res.status}`);
-                await this.prisma.payment.create({ data: { orderId: order.id, amount: order.totalAmount || 0, method, transactionId: tranId } }).catch(() => null);
+                await this.prisma.payment.create({ data: { orderId: order.id, amount: (0, money_1.money)(order.totalAmount), method, status: 'INITIATED', transactionId: tranId } }).catch(() => null);
                 return { success: true, url: data.GatewayPageURL, paymentUrl: data.GatewayPageURL, transactionId: tranId };
             }
             if (method === 'BKASH') {
                 const tokenRes = await fetch(`${cfg.baseUrl}/tokenized/checkout/token/grant`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json', username: process.env.BKASH_USERNAME, password: process.env.BKASH_PASSWORD },
-                    body: JSON.stringify({ app_key: process.env.BKASH_APP_KEY, app_secret: process.env.BKASH_APP_SECRET }),
+                    body: JSON.stringify({ app_key: process.env.BKASH_APP_KEY, app_secret: process.env.BKASH_APP_SECRET }), signal: AbortSignal.timeout(15000),
                 });
                 const tokenData = await tokenRes.json().catch(() => ({}));
                 if (!tokenData.id_token)
@@ -221,12 +265,12 @@ let PaymentsService = PaymentsService_1 = class PaymentsService {
                 const res = await fetch(`${cfg.baseUrl}/tokenized/checkout/create`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json', Authorization: tokenData.id_token, 'X-APP-Key': process.env.BKASH_APP_KEY },
-                    body: JSON.stringify((0, gateways_1.bkashCreatePayload)(order, appUrl)),
+                    body: JSON.stringify((0, gateways_1.bkashCreatePayload)(order, appUrl)), signal: AbortSignal.timeout(15000),
                 });
                 const data = await res.json().catch(() => ({}));
                 if (!data.bkashURL)
                     throw new common_1.BadRequestException(`bKash create failed: ${data.statusMessage || res.status}`);
-                await this.prisma.payment.create({ data: { orderId: order.id, amount: order.totalAmount || 0, method, transactionId: data.paymentID } }).catch(() => null);
+                await this.prisma.payment.create({ data: { orderId: order.id, amount: (0, money_1.money)(order.totalAmount), method, status: 'INITIATED', transactionId: data.paymentID } }).catch(() => null);
                 return { success: true, url: data.bkashURL, paymentUrl: data.bkashURL, transactionId: data.paymentID };
             }
             return { success: false, paymentUrl: null, url: null, paymentStatus: 'PENDING',
@@ -239,6 +283,26 @@ let PaymentsService = PaymentsService_1 = class PaymentsService {
         }
     }
     async completeGatewayPayment(method, body) {
+        try {
+            const result = await this.completeGatewayPaymentInternal(method, body);
+            if (!result?.duplicate) {
+                (0, monitoring_1.emitAnalyticsEvent)('payment_completed', {
+                    orderId: result?.orderId, method, status: 'COMPLETED',
+                });
+            }
+            return result;
+        }
+        catch (err) {
+            (0, monitoring_1.emitFailureEvent)('payment_failed', {
+                method,
+                code: err?.response?.code || err?.code,
+                httpStatus: err?.status,
+                status: 'FAILED',
+            });
+            throw err;
+        }
+    }
+    async completeGatewayPaymentInternal(method, body) {
         const parsed = (0, gateways_1.parseGatewayCallback)(method, body);
         let { orderId, transactionId, amount } = parsed;
         if (method === 'SSLCOMMERZ') {
@@ -249,7 +313,7 @@ let PaymentsService = PaymentsService_1 = class PaymentsService {
                 throw new common_1.BadRequestException('Missing val_id');
             const q = new URLSearchParams({ val_id: parsed.valId, store_id: process.env.SSLCOMMERZ_STORE_ID,
                 store_passwd: process.env.SSLCOMMERZ_STORE_PASSWORD, format: 'json' });
-            const res = await fetch(`${cfg.baseUrl}/validator/api/validationserverAPI.php?${q}`);
+            const res = await fetch(`${cfg.baseUrl}/validator/api/validationserverAPI.php?${q}`, { signal: AbortSignal.timeout(15000) });
             const v = await res.json().catch(() => ({}));
             if (!['VALID', 'VALIDATED'].includes(String(v.status || '').toUpperCase())) {
                 throw new common_1.BadRequestException('SSLCommerz validation failed');
@@ -286,7 +350,7 @@ let PaymentsService = PaymentsService_1 = class PaymentsService {
             const res = await fetch(`${cfg.baseUrl}/tokenized/checkout/execute`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', Authorization: tokenData.id_token, 'X-APP-Key': process.env.BKASH_APP_KEY },
-                body: JSON.stringify({ paymentID: parsed.valId }),
+                body: JSON.stringify({ paymentID: parsed.valId }), signal: AbortSignal.timeout(15000),
             });
             const v = await res.json().catch(() => ({}));
             if (String(v.transactionStatus || '').toLowerCase() !== 'completed') {
@@ -316,7 +380,7 @@ let PaymentsService = PaymentsService_1 = class PaymentsService {
         }
         const txnId = transactionId || `${method}-${Date.now()}`;
         try {
-            await this.prisma.payment.create({ data: { orderId, amount, method, transactionId: txnId } });
+            await this.prisma.payment.create({ data: { orderId, amount: (0, money_1.money)(amount), method, status: 'SETTLED', settledAt: new Date(), transactionId: txnId } });
         }
         catch (err) {
             const existing = await this.prisma.payment.findUnique({
@@ -327,10 +391,14 @@ let PaymentsService = PaymentsService_1 = class PaymentsService {
             const fresh = await this.prisma.order.findUnique({ where: { id: orderId } });
             if (fresh?.paymentStatus === 'COMPLETED')
                 return { message: 'Already processed', orderId, duplicate: true };
+            await this.prisma.payment.updateMany({
+                where: { id: existing.id, status: 'INITIATED' },
+                data: { status: 'SETTLED', settledAt: new Date(), amount: (0, money_1.money)(amount) },
+            }).catch(() => null);
         }
         const claimed = await this.prisma.order.updateMany({
             where: { id: orderId, paymentStatus: { not: 'COMPLETED' } },
-            data: { paymentStatus: 'COMPLETED', printStatus: 'QUEUED', paidAmount: amount },
+            data: { paymentStatus: 'COMPLETED', printStatus: 'QUEUED', paidAmount: (0, money_1.money)(amount) },
         });
         if (claimed.count === 0) {
             return { message: 'Already processed (duplicate webhook ignored)', orderId, duplicate: true };
@@ -338,6 +406,26 @@ let PaymentsService = PaymentsService_1 = class PaymentsService {
         const updated = await this.prisma.order.findUnique({ where: { id: orderId } });
         const dispatched = await this.dispatchPrint(updated);
         return { message: 'Payment successful', orderId, dispatched };
+    }
+    async markStripeSettled(orderId, sessionId, paidAmount) {
+        const flipped = await this.prisma.payment.updateMany({
+            where: { transactionId: sessionId, orderId, status: 'INITIATED' },
+            data: { status: 'SETTLED', settledAt: new Date(), amount: (0, money_1.money)(paidAmount) },
+        }).catch(() => ({ count: 0 }));
+        if (!flipped?.count) {
+            const existing = await this.prisma.payment
+                .findUnique({ where: { transactionId: sessionId } })
+                .catch(() => null);
+            if (!existing) {
+                await this.prisma.payment.create({
+                    data: {
+                        orderId, amount: (0, money_1.money)(paidAmount), method: 'STRIPE',
+                        status: 'SETTLED', settledAt: new Date(),
+                        transactionId: sessionId,
+                    },
+                }).catch(() => null);
+            }
+        }
     }
     async paymentSuccess(payload) {
         const { session_id, orderId } = payload;
@@ -353,9 +441,9 @@ let PaymentsService = PaymentsService_1 = class PaymentsService {
                 return { message: 'Already processed', orderId };
             }
             if (session.payment_status === 'paid') {
-                const paidAmount = (session.amount_total || 0) / 100;
+                const paidAmount = (0, money_1.fromPaisa)(session.amount_total || 0);
                 if (String(session.currency || '').toLowerCase() !== 'bdt' ||
-                    !(0, gateways_1.amountCoversOrder)(paidAmount, existingOrder.totalAmount || 0)) {
+                    !(0, gateways_1.amountCoversOrder)(paidAmount, existingOrder.totalAmount)) {
                     throw new common_1.BadRequestException('Stripe amount/currency mismatch');
                 }
                 const claimed = await this.prisma.order.updateMany({
@@ -363,15 +451,19 @@ let PaymentsService = PaymentsService_1 = class PaymentsService {
                     data: {
                         paymentStatus: 'COMPLETED',
                         printStatus: 'QUEUED',
-                        paidAmount: (session.amount_total || 0) / 100,
+                        paidAmount: (0, money_1.fromPaisa)(session.amount_total || 0),
                     },
                 });
                 if (claimed.count === 0)
                     return { message: 'Already processed', orderId };
+                await this.markStripeSettled(orderId, session_id, paidAmount);
                 const updatedOrder = await this.prisma.order.findUnique({ where: { id: orderId } });
-                const jobSent = await this.dispatchPrint(updatedOrder);
+                const jobSent = updatedOrder ? await this.dispatchPrint(updatedOrder) : false;
                 if (!jobSent)
-                    console.warn(`Kiosk ${updatedOrder.kioskId} OFFLINE. Order ${orderId} queued.`);
+                    console.warn(`Kiosk ${updatedOrder?.kioskId ?? 'unknown'} OFFLINE. Order ${orderId} queued.`);
+                (0, monitoring_1.emitAnalyticsEvent)('payment_completed', {
+                    orderId, method: 'STRIPE', amount: paidAmount, status: 'COMPLETED',
+                });
                 return { message: 'Payment successful', orderId };
             }
             throw new common_1.BadRequestException('Payment not completed');
@@ -393,14 +485,20 @@ let PaymentsService = PaymentsService_1 = class PaymentsService {
             return { message: 'Order already paid', orderId, success: true,
                 alreadyPaid: true };
         }
+        await this.assertShopPaymentMethod(order, 'CASH');
         await this.prisma.payment.create({
             data: {
                 orderId: order.id,
                 amount: 0,
                 method: 'CASH',
+                status: 'INITIATED',
                 transactionId: PaymentsService_1.cashIntentTxnId(order.id),
             },
-        }).catch(() => null);
+        }).catch((err) => {
+            if (err?.code === 'P2002')
+                return null;
+            throw err;
+        });
         return {
             message: 'Cash intent recorded. Operator must confirm cash receipt via /cash-confirm.',
             orderId,
@@ -408,13 +506,16 @@ let PaymentsService = PaymentsService_1 = class PaymentsService {
             requiresOperatorConfirmation: true,
             paymentStatus: order.paymentStatus,
             printStatus: order.printStatus,
-            totalAmount: order.totalAmount,
+            totalAmount: (0, money_1.money)(order.totalAmount),
         };
     }
-    async confirmCashPayment(orderId) {
+    async confirmCashPayment(orderId, kioskScope) {
         const order = await this.prisma.order.findUnique({ where: { id: orderId } });
         if (!order)
             throw new common_1.NotFoundException('Order not found');
+        if (kioskScope && order.kioskId !== kioskScope) {
+            throw new common_1.ForbiddenException('Order belongs to another kiosk');
+        }
         if (order.paymentStatus === 'COMPLETED') {
             return { message: 'Order already paid', orderId, success: true,
                 alreadyPaid: true, dispatched: false };
@@ -428,7 +529,7 @@ let PaymentsService = PaymentsService_1 = class PaymentsService {
                 data: {
                     paymentStatus: 'COMPLETED',
                     printStatus: 'QUEUED',
-                    paidAmount: order.totalAmount || 0,
+                    paidAmount: (0, money_1.money)(order.totalAmount),
                 },
             });
             if (res.count === 0)
@@ -436,8 +537,10 @@ let PaymentsService = PaymentsService_1 = class PaymentsService {
             await tx.payment.create({
                 data: {
                     orderId: order.id,
-                    amount: order.totalAmount || 0,
+                    amount: (0, money_1.money)(order.totalAmount),
                     method: 'CASH',
+                    status: 'SETTLED',
+                    settledAt: new Date(),
                     transactionId: `CASH-CONFIRMED-${Date.now()}-${order.id.slice(0, 8)}`,
                 },
             });
@@ -449,6 +552,9 @@ let PaymentsService = PaymentsService_1 = class PaymentsService {
         }
         const updatedOrder = await this.prisma.order.findUnique({ where: { id: orderId } });
         const dispatched = await this.dispatchPrint(updatedOrder);
+        (0, monitoring_1.emitAnalyticsEvent)('payment_completed', {
+            orderId, method: 'CASH', amount: (0, money_1.money)(order.totalAmount), status: 'COMPLETED',
+        });
         return {
             message: dispatched
                 ? 'Cash confirmed and print job dispatched.'
@@ -503,9 +609,9 @@ let PaymentsService = PaymentsService_1 = class PaymentsService {
                     o.documentJob?.token || null,
                 serviceType: o.serviceType,
                 kioskId: o.kioskId,
-                totalAmount: o.totalAmount ?? 0,
-                paidAmount: o.paidAmount ?? 0,
-                amountDue: Math.max(0, (o.totalAmount ?? 0) - (o.paidAmount ?? 0)),
+                totalAmount: (0, money_1.money)(o.totalAmount),
+                paidAmount: (0, money_1.money)(o.paidAmount),
+                amountDue: Math.max(0, (0, money_1.subMoney)(o.totalAmount, o.paidAmount)),
                 currency: 'BDT',
                 paymentStatus: o.paymentStatus,
                 printStatus: o.printStatus,
@@ -543,9 +649,9 @@ let PaymentsService = PaymentsService_1 = class PaymentsService {
             const order = await this.prisma.order.findUnique({ where: { id: orderId } });
             if (!order || order.paymentStatus === 'COMPLETED')
                 return { received: true };
-            const paidAmount = (session.amount_total || 0) / 100;
+            const paidAmount = (0, money_1.fromPaisa)(session.amount_total || 0);
             if (String(session.currency || '').toLowerCase() !== 'bdt' ||
-                !(0, gateways_1.amountCoversOrder)(paidAmount, order.totalAmount || 0)) {
+                !(0, gateways_1.amountCoversOrder)(paidAmount, order.totalAmount)) {
                 throw new common_1.BadRequestException('Stripe amount/currency mismatch');
             }
             const claimed = await this.prisma.order.updateMany({
@@ -553,13 +659,17 @@ let PaymentsService = PaymentsService_1 = class PaymentsService {
                 data: {
                     paymentStatus: 'COMPLETED',
                     printStatus: 'QUEUED',
-                    paidAmount: (session.amount_total || 0) / 100,
+                    paidAmount: (0, money_1.fromPaisa)(session.amount_total || 0),
                 },
             });
             if (claimed.count === 0)
                 return { received: true };
+            await this.markStripeSettled(orderId, session.id, paidAmount);
             const updated = await this.prisma.order.findUnique({ where: { id: orderId } });
             await this.dispatchPrint(updated || order);
+            (0, monitoring_1.emitAnalyticsEvent)('payment_completed', {
+                orderId, method: 'STRIPE', amount: paidAmount, status: 'COMPLETED',
+            });
         }
         return { received: true };
     }

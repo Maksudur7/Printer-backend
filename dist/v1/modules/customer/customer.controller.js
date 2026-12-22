@@ -50,6 +50,7 @@ let CustomerController = class CustomerController {
 };
 exports.CustomerController = CustomerController;
 __decorate([
+    (0, throttler_1.Throttle)({ default: { limit: 10, ttl: 60000 } }),
     (0, common_1.Post)(),
     (0, common_1.HttpCode)(common_1.HttpStatus.CREATED),
     __param(0, (0, common_1.Body)()),
