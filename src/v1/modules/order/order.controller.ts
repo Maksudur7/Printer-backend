@@ -1,8 +1,8 @@
-import { FileInterceptor } from '@nestjs/platform-express';
+import { FileFieldsInterceptor, FileInterceptor } from '@nestjs/platform-express';
 import { OrderService } from './order.service';
 import { diskStorage } from 'multer';
 import { extname } from 'path';
-import { Controller, Delete, Get, Logger, Param, Patch, Post, UploadedFile, UseInterceptors, Body, Res, Req, UseGuards, BadRequestException, HttpException, Query } from '@nestjs/common';
+import { Controller, Delete, Get, Logger, Param, Patch, Post, UploadedFile, UploadedFiles, UseInterceptors, Body, Res, Req, UseGuards, BadRequestException, HttpException, Query } from '@nestjs/common';
 import type { Response } from 'express';
 import * as path from 'path';
 import * as fs from 'fs';
@@ -13,6 +13,8 @@ import { KioskAuthGuard, KioskOrAdminGuard } from '../../shared/guards/kiosk-aut
 import { Throttle } from '@nestjs/throttler';
 import { isAcceptedPrintUpload } from '../../common/utils/image-upload.util';
 import { IdempotencyInterceptor } from '../../common/idempotency.interceptor';
+import { MAX_ORDER_FILES } from './print-document';
+import { MAX_WORD_BYTES } from './word-to-pdf';
 import { OrderAccessGuard, withOrderKey } from '../../shared/guards/order-access';
 
 @Controller('v1/order')
@@ -68,7 +70,11 @@ export class OrderController {
   // accepted here and converted to JPEG in the service before storage.
   @Throttle({ default: { limit: 20, ttl: 60000 } })
   @Post('upload')
-  @UseInterceptors(FileInterceptor('file', {
+  @UseInterceptors(FileFieldsInterceptor([
+    // `file` is the document; `files` holds any others for the same order.
+    { name: 'file', maxCount: 1 },
+    { name: 'files', maxCount: MAX_ORDER_FILES - 1 },
+  ], {
     storage: diskStorage({
       destination: process.env.VERCEL ? '/tmp' : './uploads',
       filename: (req, file, cb) => {
@@ -76,7 +82,7 @@ export class OrderController {
         // Extension from an allowlist, never raw client input
         // (stored-XSS / executable upload via crafted originalname).
         const ext = extname(file.originalname || '').toLowerCase();
-        const safeExt = ['.pdf', '.jpg', '.jpeg', '.png', '.gif', '.bmp',
+        const safeExt = ['.pdf', '.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp',
           '.tif', '.tiff', '.doc', '.docx', '.heic', '.heif'].includes(ext) ? ext : '.bin';
         cb(null, `${randomName}${safeExt}`);
       },
@@ -90,9 +96,29 @@ export class OrderController {
       cb(null, true);
     },
   }), IdempotencyInterceptor)
-  async create(@UploadedFile() file: Express.Multer.File, @Body() body: any) {
-    const order: any = await this.orderService.createOrder(body, file);
+  async create(
+    @UploadedFiles() uploads: { file?: Express.Multer.File[]; files?: Express.Multer.File[] },
+    @Body() body: any,
+  ) {
+    const [file, ...extra] = [...(uploads?.file ?? []), ...(uploads?.files ?? [])];
+    const order: any = await this.orderService.createOrder(body, file, extra);
     return withOrderKey(order, order?.id);
+  }
+
+  /**
+   * A customer's Word file as PDF, so the page count, preview and price
+   * are those of the real print. Nothing is stored; the order itself is
+   * then placed with the PDF.
+   */
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  @Post('word-to-pdf')
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: MAX_WORD_BYTES } }))
+  async wordToPdf(
+    @UploadedFile() file: Express.Multer.File | undefined,
+    @Body('kioskId') kioskId?: string,
+  ) {
+    const pdf = await this.orderService.wordToPdf(file, kioskId);
+    return { pdf: pdf.toString('base64') };
   }
 
   @UseGuards(KioskAuthGuard)
