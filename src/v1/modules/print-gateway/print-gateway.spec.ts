@@ -52,3 +52,34 @@ describe('print gateway ownership (audit regressions)', () => {
       'sync_job_ack', expect.objectContaining({ success: false }));
   });
 });
+
+describe('kiosk socket auth (register race regression)', () => {
+  const connect = async (auth: any, kiosk: any) => {
+    const { gw, prisma } = makeGateway();
+    prisma.kiosk = {
+      findUnique: jest.fn(
+        () => new Promise((r) => setTimeout(() => r(kiosk), 20)),
+      ),
+    };
+    let middleware: any;
+    gw.afterInit({ use: (fn: any) => (middleware = fn) });
+    const client: any = { id: 's1', data: {}, handshake: { auth, headers: {}, query: {} } };
+    // socket.io delivers no event from this client until next() runs.
+    const error: any = await new Promise((r) => middleware(client, r));
+    return { client, error };
+  };
+
+  it('has set deviceId by the time the connection is accepted', async () => {
+    const { client, error } = await connect(
+      { deviceId: 'K-MINE', token: 'secret' }, { apiSecret: 'secret' });
+    expect(error).toBeUndefined();
+    expect(client.data.deviceId).toBe('K-MINE');
+  });
+
+  it('rejects a wrong token without accepting the connection', async () => {
+    const { client, error } = await connect(
+      { deviceId: 'K-MINE', token: 'nope' }, { apiSecret: 'secret' });
+    expect(error.message).toBe('invalid kiosk token');
+    expect(client.data.deviceId).toBeUndefined();
+  });
+});

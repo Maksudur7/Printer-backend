@@ -7,6 +7,8 @@ import {
 import * as crypto from 'crypto';
 import * as jwt from 'jsonwebtoken';
 import { PrismaService } from '../prisma/prisma.service';
+import { verifyTokenIdentity } from './jwt-auth.guard';
+import { adminTokenFrom } from './session';
 
 /** Constant-time string comparison (length-safe). */
 export function timingSafeEqualStr(a: string, b: string): boolean {
@@ -100,18 +102,22 @@ export class KioskOrAdminGuard implements CanActivate {
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const req = context.switchToHttp().getRequest();
-    const auth = req.headers?.authorization;
     const jwtSecret = process.env.JWT_SECRET;
-    if (auth?.startsWith('Bearer ') && jwtSecret && !req.headers?.['x-kiosk-secret']) {
+    const found = req.headers?.['x-kiosk-secret'] ? null : adminTokenFrom(req);
+    if (found && jwtSecret) {
       try {
-        const decoded = jwt.verify(auth.slice(7), jwtSecret, {
+        const decoded = jwt.verify(found.token, jwtSecret, {
           algorithms: ['HS256'],
         }) as any;
+        // Same revocation check as the other admin routes: a logged-out
+        // or demoted admin's token must not keep working here.
+        const user = await verifyTokenIdentity(this.prisma, decoded);
         if (
-          ['ADMIN', 'SUPER_ADMIN'].includes(decoded.role) &&
-          (decoded.isApproved || decoded.role === 'SUPER_ADMIN')
+          user &&
+          ['ADMIN', 'SUPER_ADMIN'].includes(user.role) &&
+          (user.isApproved || user.role === 'SUPER_ADMIN')
         ) {
-          req.user = decoded;
+          req.user = user;
           return true;
         }
       } catch {
@@ -119,6 +125,17 @@ export class KioskOrAdminGuard implements CanActivate {
       }
     }
     return new KioskAuthGuard(this.prisma).canActivate(context);
+  }
+}
+
+/** For public routes that show signed-in staff more: never refuses. */
+@Injectable()
+export class OptionalShopGuard implements CanActivate {
+  constructor(private readonly prisma: PrismaService) {}
+
+  async canActivate(context: ExecutionContext): Promise<boolean> {
+    await new KioskOrAdminGuard(this.prisma).canActivate(context).catch(() => false);
+    return true;
   }
 }
 

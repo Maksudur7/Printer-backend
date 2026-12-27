@@ -1,11 +1,12 @@
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, Optional } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { PrismaService } from '../../shared/prisma/prisma.service';
 import Stripe from 'stripe';
 import { PrintGateway } from '../print-gateway/print.gateway';
 import { StorageService } from '../../shared/storage/storage.service';
 import { designSheets } from '../design-studio/design-pricing';
+import { photoPrintFile } from '../photo-studio/photo-print-file';
 import { retentionDays } from '../../common/retention';
-import { gatewayConfig, notConfigured, amountCoversOrder, sslcommerzInitPayload, bkashCreatePayload, parseGatewayCallback, GatewayMethod } from './gateways';
+import { gatewayConfig, notConfigured, amountCoversOrder, sslcommerzInitPayload, bkashCreatePayload, parseGatewayCallback, GatewayMethod, METHOD_UNAVAILABLE_MESSAGE } from './gateways';
 import {
   assertPaymentMethodEnabled,
   assertShopNotLocked,
@@ -19,6 +20,7 @@ import { fromPaisa, money, subMoney, toPaisa } from '../../common/money';
 @Injectable()
 export class PaymentsService {
   private stripe: any;
+  private readonly logger = new Logger(PaymentsService.name);
   private readonly appUrl = (process.env.APP_URL || 'http://localhost:5000').trim().replace(/\/$/, '');
   private readonly frontendUrl = (process.env.FRONTEND_URL || 'http://localhost:3000').trim().replace(/\/$/, '');
 
@@ -36,6 +38,7 @@ export class PaymentsService {
 
   /** Real downloadable URL for dispatch; studio orders may only have filePath. */
   private async resolveFileUrl(order: any): Promise<string | null> {
+    // Photo orders: dispatchPrint already set filePath from the job.
     // Ignore legacy public /uploads URLs stored on old orders: static
     // uploads are not served in prod, so they would 404 for the agent.
     // A signed URL is resolved from filePath below instead.
@@ -43,10 +46,6 @@ export class PaymentsService {
       return order.fileUrl;
     }
     let rel = order.filePath as string | null;
-    if (!rel && order.serviceType === 'PHOTO_STUDIO') {
-      const job = await this.prisma.photoJob.findUnique({ where: { orderId: order.id } });
-      rel = job?.sheetImagePath || job?.processedImagePath || job?.originalImagePath || null;
-    }
     if (!rel && order.serviceType === 'DESIGN_STUDIO') {
       const job = await this.prisma.designJob.findUnique({ where: { orderId: order.id } });
       rel = job?.printFilePath || null;
@@ -70,13 +69,16 @@ export class PaymentsService {
   }
 
   private async dispatchPrint(order: any) {
-    // Quality gate: never auto-print an AI-flagged photo. The operator
-    // approves/fixes it first; dispatch can then be re-triggered.
+    // A photo prints only its finished sheet: nothing is sent while it
+    // is processing, flagged or failed. The sheet upload (or the
+    // operator's approval) dispatches it later.
     if (order.serviceType === 'PHOTO_STUDIO') {
       const job = await this.prisma.photoJob
-        .findUnique({ where: { orderId: order.id }, select: { status: true } })
+        .findUnique({ where: { orderId: order.id } })
         .catch(() => null);
-      if (['NEEDS_REVIEW', 'REJECTED', 'FAILED'].includes((job as any)?.status)) return false;
+      const file = photoPrintFile(job);
+      if (!file) return false;
+      order = { ...order, filePath: file, fileUrl: null };
     }
     const kiosk: any = await this.prisma.kiosk.findUnique({
       where: { deviceId: order.kioskId },
@@ -174,7 +176,7 @@ export class PaymentsService {
     try {
       kiosk = await (this.prisma as any).kiosk.findUnique({
         where: { deviceId: order.kioskId },
-        select: { paymentMethods: true, shopLocked: true, lockedFeatures: true },
+        select: { paymentMethods: true, shopLocked: true, lockedFeatures: true, deletedAt: true },
       });
     } catch {
       throw configUnavailable();
@@ -205,16 +207,24 @@ export class PaymentsService {
 
     // CARD is the shop-level switch name; the card gateway is Stripe.
     const requestedMethod = (method || 'STRIPE').toUpperCase();
-    const selectedMethod =
+    let selectedMethod =
       requestedMethod === 'CARD' ? 'STRIPE' : requestedMethod;
+    // Checkout's card button asks for SSLCommerz; a shop with only Stripe
+    // keys takes the card through Stripe.
+    if (selectedMethod === 'SSLCOMMERZ' &&
+        !gatewayConfig('SSLCOMMERZ').configured &&
+        process.env.STRIPE_SECRET_KEY) {
+      selectedMethod = 'STRIPE';
+    }
     await this.assertShopPaymentMethod(order, selectedMethod);
 
     if (['SSLCOMMERZ', 'BKASH', 'NAGAD'].includes(selectedMethod)) {
       return this.initGatewayPayment(order, selectedMethod as GatewayMethod);
     }
     if (!process.env.STRIPE_SECRET_KEY || selectedMethod !== 'STRIPE') {
+      this.logger.warn(`Payment method ${selectedMethod} is not available`);
       return {
-        message: `${selectedMethod} payment is not available yet; order remains unpaid`,
+        message: METHOD_UNAVAILABLE_MESSAGE,
         paymentUrl: null, url: null, success: false, paymentStatus: 'PENDING',
       };
     }
@@ -264,7 +274,8 @@ export class PaymentsService {
         success: true,
       };
     } catch (error) {
-      throw new BadRequestException(`Stripe Error: ${error.message}`);
+      this.logger.error(`Stripe checkout failed: ${error.message}`);
+      throw new BadRequestException(METHOD_UNAVAILABLE_MESSAGE);
     }
   }
 
@@ -305,11 +316,12 @@ export class PaymentsService {
       }
       // Nagad requires RSA-signed initialize payload; structure ready,
       // refuse until merchant keys are provisioned and signing verified in sandbox.
+      this.logger.warn('NAGAD payment start is not implemented');
       return { success: false, paymentUrl: null, url: null, paymentStatus: 'PENDING',
-        message: 'NAGAD signing not yet verified with merchant keys; use SSLCommerz/bKash or cash. Order remains unpaid.' };
+        message: METHOD_UNAVAILABLE_MESSAGE };
     } catch (error) {
-      if (error instanceof BadRequestException) throw error;
-      throw new BadRequestException(`${method} init error: ${error.message}`);
+      this.logger.error(`${method} payment start failed: ${error.message}`);
+      throw new BadRequestException(METHOD_UNAVAILABLE_MESSAGE);
     }
   }
 
@@ -411,7 +423,7 @@ export class PaymentsService {
       return { message: 'Already processed (duplicate webhook ignored)', orderId, duplicate: true };
     }
     if (!amountCoversOrder(amount, order.totalAmount || 0)) {
-      throw new BadRequestException(`Amount mismatch: paid ${amount}, order total ${order.totalAmount}`);
+      throw new BadRequestException(`Amount mismatch: paid ${amount}, order total ${String(order.totalAmount)}`);
     }
     // Unique transactionId makes concurrent duplicate webhooks safe.
     const txnId = transactionId || `${method}-${Date.now()}`;
@@ -629,14 +641,22 @@ export class PaymentsService {
     emitAnalyticsEvent('payment_completed', {
       orderId, method: 'CASH', amount: money(order.totalAmount), status: 'COMPLETED',
     });
+    // Not sent because the photo sheet does not exist yet (or awaits
+    // review): tell the counter that, not "machine offline".
+    const awaitingPhoto = !dispatched && order.serviceType === 'PHOTO_STUDIO' &&
+      !photoPrintFile(await this.prisma.photoJob
+        .findUnique({ where: { orderId } }).catch(() => null));
     return {
       message: dispatched
         ? 'Cash confirmed and print job dispatched.'
-        : 'Cash confirmed; kiosk offline, order queued for pending poll.',
+        : awaitingPhoto
+          ? 'Cash confirmed; the photo prints once it is ready.'
+          : 'Cash confirmed; kiosk offline, order queued for pending poll.',
       orderId,
       success: true,
       alreadyPaid: false,
       dispatched,
+      awaitingPhoto,
     };
   }
 
@@ -656,6 +676,8 @@ export class PaymentsService {
     kioskScope?: string;
     kioskId?: string;
     limit?: number;
+    /** Admins may see the whole number; a shop PC sees the last 4. */
+    fullPhone?: boolean;
     includeUnmarked?: boolean;
     maxAgeDays?: number;
   } = {}) {
@@ -686,6 +708,7 @@ export class PaymentsService {
         photoJob: { select: { token: true } },
         designJob: { select: { token: true } },
         documentJob: { select: { token: true } },
+        templateJob: { select: { token: true } },
         customer: { select: { name: true, phone: true } },
       },
       orderBy: { createdAt: 'asc' },
@@ -700,7 +723,7 @@ export class PaymentsService {
         id: o.id,
         orderNumber: o.orderNumber,
         token: o.photoJob?.token || o.designJob?.token ||
-          o.documentJob?.token || null,
+          o.documentJob?.token || o.templateJob?.token || null,
         serviceType: o.serviceType,
         kioskId: o.kioskId,
         totalAmount: money(o.totalAmount),
@@ -716,6 +739,7 @@ export class PaymentsService {
         paperSize: o.paperSize,
         customerName: o.customer?.name ?? null,
         phoneLast4: phone ? String(phone).slice(-4) : null,
+        ...(opts.fullPhone ? { userPhone: phone } : {}),
         createdAt,
         ageSeconds: Math.max(0, Math.floor((now - createdAt.getTime()) / 1000)),
       };

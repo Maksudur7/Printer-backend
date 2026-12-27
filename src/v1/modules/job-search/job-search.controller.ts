@@ -5,6 +5,7 @@ import { OtpService } from './otp.service';
 import { ReprintUnifiedDto } from './dto/reprint-unified.dto';
 import { normalizeBdPhoneNumber } from '../../common/utils/phone.util';
 import { IdempotencyInterceptor } from '../../common/idempotency.interceptor';
+import { withOrderKey } from '../../shared/guards/order-access';
 
 @Controller('v1/search')
 export class JobSearchController {
@@ -50,7 +51,7 @@ export class JobSearchController {
   @HttpCode(HttpStatus.OK)
   async verifyOtp(@Body() body: { phone: string; code: string }) {
     if (!body?.phone || !body?.code) throw new BadRequestException('Phone and code required');
-    const token = this.otp.verifyOtp(normalizeBdPhoneNumber(body.phone), body.code);
+    const token = await this.otp.verifyOtp(normalizeBdPhoneNumber(body.phone), body.code);
     return { success: true, searchToken: token, expiresInSeconds: 900 };
   }
 
@@ -59,6 +60,6 @@ export class JobSearchController {
   @Post('reprint')
   @HttpCode(HttpStatus.OK)
   async reprint(@Body() dto: ReprintUnifiedDto) {
-    return this.jobSearchService.reprint(dto);
+    return withOrderKey(await this.jobSearchService.reprint(dto));
   }
 }

@@ -2,8 +2,10 @@ import {
   BadRequestException,
   Injectable,
   NotFoundException,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { buildPricingTable } from './pricing';
+import { availableShopMethods } from '../payments/gateways';
 import {
   DEFAULT_PAYMENT_METHODS,
   loadShopSettings,
@@ -20,6 +22,9 @@ import {
 import { retentionPolicy } from '../../common/retention';
 import { PrismaService } from '../../shared/prisma/prisma.service';
 import { fromPaisa, money, mulQty, toPaisa } from '../../common/money';
+
+/** A sleeping cloud database can need several seconds for its first query. */
+export const SHOP_LOOKUP_TIMEOUT_MS = 10_000;
 
 /**
  * Single-row admin configuration. GET returns the flat row plus nested
@@ -76,11 +81,13 @@ export class ConfigService {
    */
   async pricing(kioskDeviceId?: string) {
     const wanted = String(kioskDeviceId ?? '').trim();
-    const timeout = () =>
-      new Promise<null>((resolve) => {
-        const timer = setTimeout(() => resolve(null), 2500);
+    const timeout = <T = null>(ms = 2500, value: T = null as T) =>
+      new Promise<T>((resolve) => {
+        const timer = setTimeout(() => resolve(value), ms);
         timer.unref?.();
       });
+    // A slow database (a sleeping cloud instance) is not a missing shop.
+    const SLOW = Symbol('slow');
     const [config, shop] = await Promise.all([
       Promise.race([
         this.prisma.config.findFirst({ orderBy: { id: 'asc' } }).catch(() => null),
@@ -89,10 +96,16 @@ export class ConfigService {
       wanted
         ? Promise.race([
             loadShopSettings(this.prisma as any, wanted),
-            timeout(),
+            timeout<typeof SLOW>(SHOP_LOOKUP_TIMEOUT_MS, SLOW),
           ])
         : Promise.resolve(null),
     ]);
+    if (shop === SLOW) {
+      throw new ServiceUnavailableException({
+        code: 'CONFIG_UNAVAILABLE',
+        message: 'Shop prices are loading slowly, please retry',
+      });
+    }
     if (wanted && !shop) {
       throw new NotFoundException({
         code: 'KIOSK_NOT_FOUND',
@@ -104,6 +117,10 @@ export class ConfigService {
       paymentMethods: shop
         ? shop.paymentMethods
         : [...DEFAULT_PAYMENT_METHODS],
+      // What checkout may show: enabled for the shop AND able to take money.
+      availablePaymentMethods: availableShopMethods(
+        shop ? shop.paymentMethods : DEFAULT_PAYMENT_METHODS,
+      ),
       priceOverrides: shop ? shop.priceOverrides : null,
       locks: shop ? shop.locks : null,
       // Flat lock names (frontend/agent contract) + printer routing.
@@ -121,10 +138,12 @@ export class ConfigService {
             locked: shop.locks.shopLocked,
             lockedFeatures: shop.locks.lockedFeatures,
             featureLocks: shop.locks.featureLocks,
+            online: shop.online,
             priceLocked: shop.locks.priceEditLocked,
             paymentLocked: shop.locks.paymentEditLocked,
             paymentMethods: shop.paymentMethods,
             printerRoles: shop.printerRoles,
+            printOptions: shop.printOptions,
           }
         : null,
     };

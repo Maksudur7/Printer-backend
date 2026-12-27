@@ -20,6 +20,7 @@ import {
   ReprintTemplateJobDto,
 } from './dto/create-template-job.dto';
 import { IdempotencyInterceptor } from '../../common/idempotency.interceptor';
+import { OrderAccessGuard, withOrderKey } from '../../shared/guards/order-access';
 
 @Controller('v1/template-studio')
 export class TemplateStudioController {
@@ -30,7 +31,7 @@ export class TemplateStudioController {
   @Post('jobs')
   @HttpCode(HttpStatus.CREATED)
   async createJob(@Body() dto: CreateTemplateJobDto) {
-    return this.templateStudioService.createTemplateJob(dto);
+    return withOrderKey(await this.templateStudioService.createTemplateJob(dto));
   }
 
   // Agent -> backend rendered output upload (no shared filesystem).
@@ -72,6 +73,7 @@ export class TemplateStudioController {
     return this.templateStudioService.findByToken(token);
   }
 
+  @UseGuards(OrderAccessGuard)
   @Get('job/:jobId')
   async getById(@Param('jobId') jobId: string) {
     return this.templateStudioService.findByIdPublic(jobId);
@@ -85,6 +87,6 @@ export class TemplateStudioController {
     @Param('token') token: string,
     @Body() dto: ReprintTemplateJobDto,
   ) {
-    return this.templateStudioService.reprint(token, dto);
+    return withOrderKey(await this.templateStudioService.reprint(token, dto));
   }
 }

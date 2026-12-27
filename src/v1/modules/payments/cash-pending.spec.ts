@@ -38,7 +38,7 @@ function makeService(orderOverrides: any = {}) {
     },
     payment: { create: jest.fn().mockResolvedValue({}) },
     kiosk: { findUnique: jest.fn().mockResolvedValue({ printers: [] }) },
-    photoJob: { findUnique: jest.fn().mockResolvedValue({ status: 'READY' }) },
+    photoJob: { findUnique: jest.fn().mockResolvedValue({ status: 'READY', sheetImagePath: 'photos/sheets/a.jpg' }) },
     designJob: { findFirst: jest.fn().mockResolvedValue(null) },
     documentJob: { findUnique: jest.fn().mockResolvedValue(null) },
     printJob: { create: jest.fn().mockResolvedValue({}) },
@@ -124,6 +124,14 @@ describe('cash-confirm idempotency', () => {
       dispatched: false,
     });
     expect(prisma.payment.create).not.toHaveBeenCalled();
+    expect(gateway.sendPrintJob).not.toHaveBeenCalled();
+  });
+
+  it('says a photo is still being made instead of blaming the machine', async () => {
+    const { svc, prisma, gateway } = makeService();
+    prisma.photoJob.findUnique.mockResolvedValue({ status: 'PROCESSING' });
+    const res: any = await svc.confirmCashPayment('order-1');
+    expect(res).toMatchObject({ success: true, dispatched: false, awaitingPhoto: true });
     expect(gateway.sendPrintJob).not.toHaveBeenCalled();
   });
 

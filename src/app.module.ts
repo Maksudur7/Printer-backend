@@ -24,6 +24,7 @@ import { MaintenanceModule } from './v1/modules/maintenance/maintenance.module';
 import { TemplatesModule } from './v1/modules/templates/templates.module';
 import { TemplateStudioModule } from './v1/modules/template-studio/template-studio.module';
 import { ReportsModule } from './v1/modules/reports/reports.module';
+import { SuitsModule } from './v1/modules/suits/suits.module';
 import { PrismaModule } from './v1/shared/prisma/prisma.module';
 import { StorageModule } from './v1/shared/storage/storage.module';
 
@@ -51,7 +52,8 @@ import { StorageModule } from './v1/shared/storage/storage.module';
     MaintenanceModule,  // Automated Backup, Retention & Recovery
     TemplatesModule,    // Template library (CV/application/letter/legal/official/design)
     TemplateStudioModule, // Template orders: paid -> agent render -> print
-    ReportsModule,      // Day-end report, job history, queue estimate
+    ReportsModule,
+    SuitsModule,      // Day-end report, job history, queue estimate
   ],
   controllers: [AppController],
   providers: [

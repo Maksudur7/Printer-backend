@@ -3,7 +3,15 @@
  * Env-configured; sandbox by default. No credentials in code.
  * Honest errors when not configured — never fake a payment.
  */
+import { Logger } from '@nestjs/common';
 import { money, moneyCovers, moneyString } from '../../common/money';
+import type { ShopPaymentMethod } from '../config/shop-config';
+
+/** Shown to customers; the technical reason goes to the server log. */
+export const METHOD_UNAVAILABLE_MESSAGE =
+  'এই পেমেন্ট মাধ্যম এখন চালু নেই। দোকানে নগদে দিন, বা অন্য মাধ্যম বেছে নিন।';
+
+const logger = new Logger('PaymentGateways');
 
 export type GatewayMethod = 'SSLCOMMERZ' | 'BKASH' | 'NAGAD';
 
@@ -41,8 +49,23 @@ export function gatewayConfig(method: GatewayMethod): GatewayConfig {
 
 export function notConfigured(method: GatewayMethod) {
   const c = gatewayConfig(method);
+  logger.warn(`${method} is not configured (missing: ${c.missing.join(', ')})`);
   return { success: false, paymentUrl: null, url: null, paymentStatus: 'PENDING',
-    message: `${method} is not configured (missing: ${c.missing.join(', ')}); order remains unpaid` };
+    message: METHOD_UNAVAILABLE_MESSAGE };
+}
+
+/** Of a shop's enabled methods, the ones a customer can actually pay with. */
+export function availableShopMethods(
+  enabled: readonly ShopPaymentMethod[],
+): ShopPaymentMethod[] {
+  const works: Record<ShopPaymentMethod, boolean> = {
+    CASH: true,
+    BKASH: gatewayConfig('BKASH').configured,
+    // Payment start for Nagad is not implemented (see initGatewayPayment).
+    NAGAD: false,
+    CARD: gatewayConfig('SSLCOMMERZ').configured || !!env('STRIPE_SECRET_KEY'),
+  };
+  return enabled.filter((m) => works[m]);
 }
 
 /** Amount must cover order total (tolerance 1 paisa, exact paisa math). */

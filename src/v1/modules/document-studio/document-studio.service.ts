@@ -11,7 +11,6 @@ import { PrintGateway } from '../print-gateway/print.gateway';
 import { CustomerService } from '../customer/customer.service';
 import { generateUniqueToken, normalizeServiceToken } from '../../common/utils/token.util';
 import {
-  toStorageRelativePath,
   toStorageAbsolutePath,
 } from '../../common/utils/path.util';
 import { CreateDocumentJobDto } from './dto/create-document-job.dto';
@@ -21,6 +20,7 @@ import * as path from 'path';
 import { StorageService } from '../../shared/storage/storage.service';
 import { documentTotal, normalizeDocumentPaper } from '../design-studio/design-pricing';
 import { assertServiceEnabled, assertShopOrderAllowed, loadAppConfig, loadAppConfigStrict } from '../config/app-config';
+import { detailsErased, DETAILS_ERASED_MESSAGE } from '../../common/retention';
 
 @Injectable()
 export class DocumentStudioService {
@@ -59,7 +59,7 @@ export class DocumentStudioService {
     const { customer, order, designData, docData, ...rest } = job;
     for (const k of Object.keys(rest)) if (/Path$/.test(k)) delete rest[k];
     return { ...rest,
-      customer: customer ? { id: customer.id, name: customer.name ?? null } : null,
+      customer: customer ? { id: customer.id } : null,
       order: order ? { id: order.id, orderNumber: order.orderNumber,
         paymentStatus: order.paymentStatus, printStatus: order.printStatus,
         totalAmount: order.totalAmount } : null };
@@ -185,7 +185,7 @@ export class DocumentStudioService {
       jobId: documentJob.id,
       token: documentJob.token,
       orderId: order.id,
-      customer,
+      customer: customer ? { id: customer.id } : null,
       totalAmount,
       renderQueued,
       job: this.sanitize(documentJob),
@@ -197,6 +197,9 @@ export class DocumentStudioService {
    */
   async triggerRender(jobId: string) {
     const job = await this.findById(jobId);
+    if (detailsErased(job.docData, job.createdAt, 'documents')) {
+      throw new BadRequestException(DETAILS_ERASED_MESSAGE);
+    }
     const kiosk = await this.resolveKiosk(job.kioskId);
 
     await this.prisma.documentJob.update({

@@ -4,10 +4,11 @@ import { PaymentsService } from './payments.service';
 import { RefundsService } from './refunds.service';
 import { JwtAuthGuard } from '../../shared/guards/jwt-auth.guard';
 import { RolesGuard, Roles } from '../../shared/guards/roles.guard';
-import { KioskOrAdminGuard } from '../../shared/guards/kiosk-auth.guard';
+import { KioskAuthGuard, KioskOrAdminGuard } from '../../shared/guards/kiosk-auth.guard';
 import type { Request } from 'express';
 import { Throttle } from '@nestjs/throttler';
 import { IdempotencyInterceptor } from '../../common/idempotency.interceptor';
+import { OrderAccessGuard } from '../../shared/guards/order-access';
 
 @Controller('v1/payments')
 export class PaymentsController {
@@ -18,6 +19,7 @@ export class PaymentsController {
 
   @Throttle({ default: { limit: 20, ttl: 60000 } })
   @UseInterceptors(IdempotencyInterceptor)
+  @UseGuards(OrderAccessGuard)
   @Post('initiate')
   async initiatePayment(@Body() body: { orderId: string; method?: string; clientRequestId?: string }) {
     if (!body?.orderId) {
@@ -28,6 +30,7 @@ export class PaymentsController {
 
   @Throttle({ default: { limit: 20, ttl: 60000 } })
   @UseInterceptors(IdempotencyInterceptor)
+  @UseGuards(OrderAccessGuard)
   @Post('init/:orderId')
   async initPayment(@Param('orderId') orderId: string, @Body() body?: { method?: string; clientRequestId?: string }) {
     return this.paymentsService.initPayment(orderId, body?.method);
@@ -36,14 +39,16 @@ export class PaymentsController {
   // Cash payment INTENT only: never marks paid/queued, never dispatches.
   @Throttle({ default: { limit: 20, ttl: 60000 } })
   @UseInterceptors(IdempotencyInterceptor)
+  @UseGuards(OrderAccessGuard)
   @Post('cash-intent')
   async cashIntent(@Body() body: { orderId: string; clientRequestId?: string }) {
     if (!body?.orderId) throw new BadRequestException('Order ID is required');
     return this.paymentsService.recordCashIntent(body.orderId);
   }
 
-  // Operator (authenticated kiosk or admin) confirms cash was received.
-  @UseGuards(KioskOrAdminGuard)
+  // Only the shop counter confirms cash, from the shop PC with its own
+  // secret: the money is in the shopkeeper's hand, not the admin's.
+  @UseGuards(KioskAuthGuard)
   @Post('cash-confirm')
   async cashConfirm(@Body() body: { orderId: string; operatorConfirmed?: boolean }, @Req() req: any) {
     if (!body?.orderId) throw new BadRequestException('Order ID is required');
@@ -132,6 +137,7 @@ export class PaymentsController {
   ) {
     return this.paymentsService.listCashPending({
       kioskScope: req.kiosk?.deviceId,
+      fullPhone: !req.kiosk,
       kioskId,
       limit: limit ? parseInt(limit, 10) : undefined,
       includeUnmarked: includeUnmarked === 'true',

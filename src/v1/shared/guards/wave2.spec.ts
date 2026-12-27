@@ -52,7 +52,7 @@ describe('wave2 storage + otp', () => {
     const otp = new OtpService();
     const r: any = await otp.requestOtp('01700000000');
     expect(r.devCode).toHaveLength(6);
-    const token = otp.verifyOtp('01700000000', r.devCode);
+    const token = await otp.verifyOtp('01700000000', r.devCode);
     expect(otp.verifyToken(token)).toBe('01700000000');
     expect(otp.verifyToken(token + 'x')).toBeNull();
   });

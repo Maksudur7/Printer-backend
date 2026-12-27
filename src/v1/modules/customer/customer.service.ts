@@ -1,7 +1,6 @@
 import {
   Injectable,
   NotFoundException,
-  BadRequestException,
   UnauthorizedException,
   Logger,
 } from '@nestjs/common';
@@ -62,10 +61,15 @@ export class CustomerService {
   }
 
   /**
-   * Register a new customer or update existing details
+   * Public registration. Anyone can type any phone number here, so the
+   * answer is only an id and an existing record is left untouched.
    */
-  async create(dto: CreateCustomerDto) {
-    return this.findOrCreate(dto.phone, dto.name, dto.email, dto.pin);
+  async create(dto: CreateCustomerDto): Promise<{ id: string }> {
+    const phone = normalizeBdPhoneNumber(dto.phone);
+    const existing = await this.prisma.customer.findUnique({ where: { phone } });
+    if (existing) return { id: existing.id };
+    const { id } = await this.findOrCreate(dto.phone, dto.name, dto.email, dto.pin);
+    return { id };
   }
 
   /**

@@ -21,7 +21,7 @@ export class AppController {
     try {
       await this.prismaService.$queryRawUnsafe('SELECT 1');
       return { status: 'ok', timestamp: new Date().toISOString(), database: 'connected' };
-    } catch (error) {
+    } catch {
       // Same body, but a real 503 so load balancers/monitors react.
       res.status(503);
       return { status: 'error', timestamp: new Date().toISOString(), database: 'disconnected' };
@@ -47,6 +47,8 @@ export class AppController {
       });
       res.setHeader('Content-Type', 'image/png');
       res.setHeader('Cache-Control', 'public, max-age=86400');
+      // The web app is on another origin and shows this as an image.
+      res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
       return res.end(buffer);
     } catch (err: any) {
       throw new BadRequestException(`QR Generation failed: ${err.message}`);

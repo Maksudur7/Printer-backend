@@ -616,8 +616,8 @@ function buildDesign(spec, lang, styleKey, themeKey) {
   const title = lang === 'bn' ? titleBn : titleEn;
   const label = (k) => esc(F[k][lang === 'bn' ? 1 : 0]);
   const has = (k) => keys.includes(k);
-  const infoLines = (list, size = 13) => list.filter(has).map((k) =>
-    `<div style="font-size:${size}px;line-height:1.55"><span style="opacity:.75">${label(k)}:</span> <strong>${nl2br(k)}</strong></div>`).join('');
+  const infoLines = (list, size = 13, lineHeight = 1.55) => list.filter(has).map((k) =>
+    `<div style="font-size:${size}px;line-height:${lineHeight}"><span style="opacity:.75">${label(k)}:</span> <strong>${nl2br(k)}</strong></div>`).join('');
   const contactBar = (scale = 1) => `<div style="margin-top:auto;background:${theme.accent};color:#111827;font-weight:700;padding:${Math.round(10 * scale)}px ${Math.round(16 * scale)}px;border-radius:${Math.round(10 * scale)}px;text-align:center;font-size:${Math.round(15 * scale)}px">${has('phone') ? `${t.phone}: ${ph('phone')}` : ''}${has('business_address') ? ` &nbsp;•&nbsp; ${ph('business_address')}` : ''}</div>`;
   const headFont = `font-family:${sh.headingFont}`;
   let inner = '';
@@ -631,12 +631,14 @@ function buildDesign(spec, lang, styleKey, themeKey) {
   } else if (kind === 'id') {
     const orgKey = has('school_name') ? 'school_name' : 'business_name';
     const nameKey = has('student_name') ? 'student_name' : 'full_name';
-    inner = `<div style="text-align:center"><div style="${headFont};font-size:15px;font-weight:800;line-height:1.25">${ph(orgKey)}</div>
-      <div style="display:inline-block;margin-top:6px;background:${theme.accent};color:#111827;font-weight:800;font-size:11px;letter-spacing:${lang === 'en' ? 2 : 0}px;padding:3px 12px;border-radius:999px">${esc(title.toUpperCase())}</div>
-      <div style="width:62px;height:76px;margin:8px auto 4px;border:2px dashed ${theme.accent};border-radius:14px;background:${sh.panel};display:flex;align-items:center;justify-content:center">
-      <svg width="54" height="54" viewBox="0 0 64 64"><circle cx="32" cy="22" r="12" fill="${theme.secondary}"/><path d="M8 58c4-14 14-20 24-20s20 6 24 20z" fill="${theme.secondary}"/></svg></div>
-      <div style="${headFont};font-size:17px;font-weight:800">${ph(nameKey)}</div>
-      <div style="text-align:left;margin-top:8px">${infoLines(keys.filter((k) => k !== orgKey && k !== nameKey), 11)}</div></div>`;
+    // A CR80 card is only 204 x 325 px: every size here is chosen so that
+    // wrapped names and all info lines still fit.
+    inner = `<div style="text-align:center"><div style="${headFont};font-size:15px;font-weight:800;line-height:1.2">${ph(orgKey)}</div>
+      <div style="display:inline-block;margin-top:6px;background:${theme.accent};color:#111827;font-weight:800;font-size:9.5px;line-height:1.3;letter-spacing:${lang === 'en' ? 1 : 0}px;padding:3px 10px;border-radius:999px">${esc(title.toUpperCase())}</div>
+      <div style="width:66px;height:80px;margin:9px auto 6px;border:2px dashed ${theme.accent};border-radius:10px;background:${sh.panel};display:flex;align-items:center;justify-content:center">
+      <svg width="56" height="56" viewBox="0 0 64 64"><circle cx="32" cy="22" r="12" fill="${theme.secondary}"/><path d="M8 58c4-14 14-20 24-20s20 6 24 20z" fill="${theme.secondary}"/></svg></div>
+      <div style="${headFont};font-size:16px;font-weight:800;line-height:1.2">${ph(nameKey)}</div>
+      <div style="text-align:left;margin-top:7px">${infoLines(keys.filter((k) => k !== orgKey && k !== nameKey), 10.5, 1.4)}</div></div>`;
   } else if (kind === 'banner' || kind === 'poster' || kind === 'leaflet' || kind === 'signboard') {
     const S = Math.max(1, (w * 3.7795) / 640); // authored ~640px canvas -> physical size (banner 5.4x, poster 1.75x)
     const big = Math.round((kind === 'signboard' ? 44 : kind === 'banner' ? 58 : kind === 'leaflet' ? 34 : 46) * S);
@@ -735,8 +737,8 @@ function buildDesign(spec, lang, styleKey, themeKey) {
   const K = ['banner','poster','leaflet','signboard'].includes(kind) ? 1 : Math.max(1, (w * 3.7795) / 640);
   const scalePx = (s) => K <= 1.05 ? s : s.replace(/(\d+(?:\.\d+)?)px/g, (_, n) => `${Math.round(parseFloat(n) * K * 10) / 10}px`);
   const body = scalePx(`<div class="design design-${styleKey} design-${kind}" style="background:${sh.bg};color:${sh.fg};${sh.frame || ''}${sh.sidebar ? `border-left:14px solid ${sh.sidebar};` : ''}">
-<div style="height:${h <= 60 ? 16 : h <= 90 ? 24 : 54}px;overflow:hidden;flex:none">${sh.ornament}</div>
-<div style="padding:${kind === 'card' || kind === 'coupon' || kind === 'label' ? '10px 16px' : '20px 26px'};flex:1;display:flex;flex-direction:column;box-sizing:border-box">${archWrap}</div>
+<div style="height:${h <= 60 || kind === 'id' ? 16 : h <= 90 ? 24 : 54}px;overflow:hidden;flex:none">${sh.ornament}</div>
+<div style="padding:${kind === 'card' || kind === 'coupon' || kind === 'label' ? '10px 16px' : kind === 'id' ? '6px 14px' : '20px 26px'};flex:1;display:flex;flex-direction:column;box-sizing:border-box">${archWrap}</div>
 </div>`);
   const style = `@page{size:${w}mm ${h}mm;margin:0}body{margin:0;font-family:${lang === 'bn' ? `'Hind Siliguri'` : `Montserrat,'Hind Siliguri'`},sans-serif}.design{width:${w}mm;height:${h}mm;overflow:hidden;box-sizing:border-box;display:flex;flex-direction:column;position:relative}*{-webkit-print-color-adjust:exact;print-color-adjust:exact}`;
   return { body, keys, style, paper, orientation, widthMm: w, heightMm: h };

@@ -65,3 +65,15 @@ export function retentionCutoff(
     now.getTime() - retentionDays(key, env) * 24 * 60 * 60 * 1000,
   );
 }
+
+/** True once cleanup has erased what the customer typed into an old job. */
+export function detailsErased(
+  details: unknown, createdAt: Date | string, key: RetentionKey,
+): boolean {
+  return new Date(createdAt) < retentionCutoff(key) &&
+    Object.keys((details as object) ?? {}).length === 0;
+}
+
+export const DETAILS_ERASED_MESSAGE =
+  'পুরনো কাজ: আপনার লেখা তথ্য মুছে ফেলা হয়েছে। নতুন করে অর্ডার দিন।';
+

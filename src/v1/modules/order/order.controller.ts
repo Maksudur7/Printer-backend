@@ -13,6 +13,7 @@ import { KioskAuthGuard, KioskOrAdminGuard } from '../../shared/guards/kiosk-aut
 import { Throttle } from '@nestjs/throttler';
 import { isAcceptedPrintUpload } from '../../common/utils/image-upload.util';
 import { IdempotencyInterceptor } from '../../common/idempotency.interceptor';
+import { OrderAccessGuard, withOrderKey } from '../../shared/guards/order-access';
 
 @Controller('v1/order')
 export class OrderController {
@@ -90,7 +91,8 @@ export class OrderController {
     },
   }), IdempotencyInterceptor)
   async create(@UploadedFile() file: Express.Multer.File, @Body() body: any) {
-    return await this.orderService.createOrder(body, file);
+    const order: any = await this.orderService.createOrder(body, file);
+    return withOrderKey(order, order?.id);
   }
 
   @UseGuards(KioskAuthGuard)
@@ -108,6 +110,7 @@ export class OrderController {
     return await this.orderService.findAll(pageNum, limitNum);
   }
 
+  @UseGuards(OrderAccessGuard)
   @Get(':id')
   async findOne(@Param('id') id: string) {
     return await this.orderService.findOne(id);

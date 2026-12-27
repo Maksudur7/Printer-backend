@@ -3,7 +3,6 @@ import { createHash, randomBytes, timingSafeEqual } from 'crypto';
 import { AuditService } from '../../common/audit.service';
 import { PrismaService } from '../../shared/prisma/prisma.service';
 import { RegisterDto, LoginDto } from './dto/auth.dto';
-import { UserRole } from '@prisma/client';
 
 import * as bcrypt from 'bcrypt';
 import * as jwt from 'jsonwebtoken';
@@ -319,9 +318,9 @@ export class AuthService {
     const user = email
       ? await this.prisma.user.findUnique({ where: { email } }).catch(() => null)
       : null;
+    const webhook = (process.env.PASSWORD_RESET_WEBHOOK_URL || '').trim();
     if (user && (user.isApproved || user.role === 'SUPER_ADMIN')) {
       const { token, expiresAt } = await this.createResetToken(user.id);
-      const webhook = (process.env.PASSWORD_RESET_WEBHOOK_URL || '').trim();
       if (webhook) {
         await fetch(webhook, {
           method: 'POST',
@@ -338,6 +337,8 @@ export class AuthService {
       });
     }
     return {
+      // The same for every email, so it never tells who has an account.
+      emailEnabled: Boolean(webhook),
       message:
         'If this email has an approved account, a reset link will be sent. ' +
         'Otherwise ask a super admin for a reset link.',

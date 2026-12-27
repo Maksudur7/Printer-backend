@@ -32,7 +32,8 @@ export class UpdateSettingsDto {
   govtPreset?: string;
 
   @IsOptional()
-  @IsIn(['none', 'male_blazer', 'female_blazer', 'blazer', 'sharee', 'panjabi'])
+  // Built-in names, or an uploaded suit as "custom-<uuid>".
+  @Matches(/^(none|male_blazer|female_blazer|blazer|sharee|panjabi|custom-[0-9a-f-]{36})$/)
   suitType?: string;
 
   @IsOptional()

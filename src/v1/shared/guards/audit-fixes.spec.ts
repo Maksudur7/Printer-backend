@@ -127,6 +127,13 @@ describe('PrismaExceptionFilter', () => {
     expect(run(Object.assign(new Error('dup'), { code: 'P2002' })).statusCode).toBe(409);
   });
 
+  it('a bad or oversized request body is the sender\'s mistake, not a 500', () => {
+    const big = run(Object.assign(new Error('request entity too large'), { statusCode: 413 }));
+    expect(big.statusCode).toBe(413);
+    const bad = run(Object.assign(new Error('unsupported charset'), { statusCode: 415 }));
+    expect(bad.statusCode).toBe(415);
+  });
+
   it('unknown errors are generic 500; HttpExceptions pass through', () => {
     const a = run(new Error('boom with credentials'));
     expect(a.statusCode).toBe(500);

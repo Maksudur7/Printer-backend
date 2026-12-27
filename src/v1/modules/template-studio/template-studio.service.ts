@@ -22,6 +22,7 @@ import {
   CreateTemplateJobDto,
   ReprintTemplateJobDto,
 } from './dto/create-template-job.dto';
+import { detailsErased, DETAILS_ERASED_MESSAGE } from '../../common/retention';
 
 /**
  * Template Studio: dynamic library template + customer values -> paid
@@ -34,6 +35,16 @@ import {
  *    PrintGateway.dispatchTemplateRenderByOrder), so unpaid orders
  *    never consume kiosk render time.
  */
+/**
+ * The sheet a design was drawn for (`@page{size:54mm 86mm}`). The agent drops
+ * @page from template CSS, so without these it prints every "Card" at
+ * 89x51mm and every "Banner" at A3.
+ */
+export function designPageSizeMm(style: unknown): { widthMm?: number; heightMm?: number } {
+  const m = /@page[^{]*\{[^}]*size\s*:\s*([\d.]+)mm\s+([\d.]+)mm/i.exec(String(style ?? ''));
+  return m ? { widthMm: Number(m[1]), heightMm: Number(m[2]) } : {};
+}
+
 @Injectable()
 export class TemplateStudioService {
   private readonly logger = new Logger(TemplateStudioService.name);
@@ -70,9 +81,7 @@ export class TemplateStudioService {
     for (const k of Object.keys(rest)) if (/Path$/.test(k)) delete rest[k];
     return {
       ...rest,
-      customer: customer
-        ? { id: customer.id, name: customer.name ?? null }
-        : null,
+      customer: customer ? { id: customer.id } : null,
       order: order
         ? {
             id: order.id,
@@ -190,7 +199,7 @@ export class TemplateStudioService {
     });
 
     // Server-side pricing; any client-sent price is ignored.
-    const priced = templateTotal(Number(dto.copyCount) || 1, dto.isColor, appConfig.documentPrices.GENERAL_TYPING);
+    const priced = templateTotal(template, Number(dto.copyCount) || 1, dto.isColor, appConfig);
     const paperSize = String(template.paper || 'A4');
     const orientation =
       template.orientation === 'landscape' ? 'landscape' : 'portrait';
@@ -227,6 +236,7 @@ export class TemplateStudioService {
       ),
       style: template.style ?? '',
       paper: paperSize,
+      ...designPageSizeMm(template.style),
       orientation,
       margins: template.margins ?? {},
       font: template.font ?? '',
@@ -292,7 +302,7 @@ export class TemplateStudioService {
       jobId: job.id,
       token: job.token,
       orderId: order.id,
-      customer,
+      customer: customer ? { id: customer.id } : null,
       totalAmount: priced.totalAmount,
       // Render dispatches on payment completion, not now.
       renderQueued: false,
@@ -307,6 +317,9 @@ export class TemplateStudioService {
    */
   async triggerRender(jobId: string, deviceId?: string) {
     const job = await this.findById(jobId);
+    if (detailsErased(job.values, job.createdAt, 'documents')) {
+      throw new BadRequestException(DETAILS_ERASED_MESSAGE);
+    }
     if (deviceId && job.kioskId !== deviceId) {
       throw new ForbiddenException('Job belongs to another kiosk');
     }
@@ -510,9 +523,10 @@ export class TemplateStudioService {
     // reprint order pricing: fail-closed (503 on DB error, never default prices)
     const appConfig = await loadAppConfigStrict(this.prisma, kiosk.deviceId);
     const priced = templateTotal(
+      job.templateSnapshot ?? {},
       Number(dto.copyCount) || job.copyCount || 1,
       job.isColor,
-      appConfig.documentPrices.GENERAL_TYPING,
+      appConfig,
     );
     const updatedJob = await this.templateJobs.update({
       where: { token: job.token },

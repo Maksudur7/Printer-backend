@@ -78,7 +78,7 @@ export class ReportsService {
 
     const kiosks = await this.db.kiosk.findMany({
       where: kioskId ? { deviceId: kioskId } : {},
-      select: { deviceId: true, name: true, commissionRate: true },
+      select: { deviceId: true, name: true, commissionRate: true, deletedAt: true },
     });
     const rawPayments = await this.db.payment.findMany({
       where: {
@@ -148,8 +148,12 @@ export class ReportsService {
       return rate >= 0 && rate <= 100 ? rate : 15;
     };
     // Include kiosks with zero payments so the shop desk sees its row.
+    // A removed shop appears only on days it has money or orders.
     const deviceIds = new Set<string>([
-      ...kiosks.map((k: any) => k.deviceId),
+      ...kiosks
+        .filter((k: any) => kioskId || !k.deletedAt)
+        .map((k: any) => k.deviceId),
+      ...ordersCreated.map((o: any) => o.kioskId),
       ...byKioskPayments.keys(),
     ]);
     const perKiosk = [...deviceIds].map((deviceId) => ({
@@ -206,7 +210,11 @@ export class ReportsService {
       throw new BadRequestException(err.message);
     }
 
-    if (query.token?.trim()) {
+    // The same box takes the short order number printed for the customer.
+    const orderNumber = /^#?(\d{1,9})$/.exec(query.token?.trim() ?? '')?.[1];
+    if (orderNumber) {
+      where.orderNumber = Number(orderNumber);
+    } else if (query.token?.trim()) {
       const token = query.token.trim().toUpperCase();
       let orderId: string | null = null;
       for (const model of [
@@ -297,7 +305,7 @@ export class ReportsService {
    * ordersToday, totalOrders, revenueToday, features{...} where each
    * feature is { count, todayCount, lastUsedAt }:
    *   photo         PHOTO_STUDIO orders
-   *   documentPrint GENERAL_PRINT (upload-print) orders
+   *   upload        GENERAL_PRINT (upload-print) orders
    *   design        DESIGN_STUDIO orders
    *   template      TEMPLATE_STUDIO orders
    *   document      DOCUMENT_SERVICE orders
@@ -331,7 +339,7 @@ export class ReportsService {
       docJobsToday,
     ] = await Promise.all([
       this.db.kiosk.findMany({
-        where: deviceId ? { deviceId } : {},
+        where: deviceId ? { deviceId } : { deletedAt: null },
         select: {
           deviceId: true,
           name: true,
@@ -389,7 +397,7 @@ export class ReportsService {
 
     const FEATURE_BY_SERVICE: Record<string, string> = {
       PHOTO_STUDIO: 'photo',
-      GENERAL_PRINT: 'documentPrint',
+      GENERAL_PRINT: 'upload',
       DESIGN_STUDIO: 'design',
       TEMPLATE_STUDIO: 'template',
       DOCUMENT_SERVICE: 'document',
@@ -422,7 +430,7 @@ export class ReportsService {
         revenueToday: 0,
         features: {
           photo: emptyFeature(),
-          documentPrint: emptyFeature(),
+          upload: emptyFeature(),
           design: emptyFeature(),
           template: emptyFeature(),
           document: emptyFeature(),
@@ -449,7 +457,7 @@ export class ReportsService {
           revenueToday: 0,
           features: {
             photo: emptyFeature(),
-            documentPrint: emptyFeature(),
+            upload: emptyFeature(),
             design: emptyFeature(),
             template: emptyFeature(),
             document: emptyFeature(),

@@ -600,6 +600,25 @@ describe('edit locks: admin always, shop itself blocked', () => {
 });
 
 describe('printer routing + agent sync contract', () => {
+  const monoDefault = { windowsName: 'MONO', isDefault: true, supportsColor: false, supportsBW: true };
+  const colour = { windowsName: 'COLOUR', supportsColor: true, supportsBW: true };
+
+  it('sends a colour job to the colour printer, not the B&W default', () => {
+    expect(selectPrinterForRole([monoDefault, colour], 'upload', true).windowsName).toBe('COLOUR');
+    expect(selectPrinterForRole([monoDefault, colour], 'upload', false).windowsName).toBe('MONO');
+  });
+
+  it('a role or default never overrides colour capability', () => {
+    const monoUpload = { ...monoDefault, windowsName: 'MONO-UP', role: 'upload' };
+    expect(selectPrinterForRole([monoUpload, colour], 'upload', true).windowsName).toBe('COLOUR');
+    const monoGeneral = { ...monoDefault, windowsName: 'MONO-GEN', role: 'general' };
+    expect(selectPrinterForRole([monoGeneral, colour], null, true).windowsName).toBe('COLOUR');
+  });
+
+  it('still picks a printer when none reports colour', () => {
+    expect(selectPrinterForRole([monoDefault], 'upload', true).windowsName).toBe('MONO');
+  });
+
   it('validatePrinterRole + selectPrinterForRole precedence', () => {
     expect(validatePrinterRole('photo')).toBe('photo');
     expect(validatePrinterRole('PHOTO')).toBe('photo');

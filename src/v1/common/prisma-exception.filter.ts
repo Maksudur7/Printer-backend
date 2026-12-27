@@ -60,6 +60,17 @@ export class PrismaExceptionFilter implements ExceptionFilter {
       return res.status(status).json({ statusCode: status, code: errCode, message });
     }
 
+    // The body parser reports a bad or oversized request as a plain Error
+    // that carries its own 4xx status.
+    const httpStatus = Number((exception as any)?.statusCode);
+    if (httpStatus >= 400 && httpStatus < 500) {
+      return res.status(httpStatus).json({
+        statusCode: httpStatus,
+        code: httpStatus === 413 ? 'BODY_TOO_LARGE' : 'BAD_REQUEST',
+        message: httpStatus === 413 ? 'Request is too large' : 'Bad request',
+      });
+    }
+
     // Multer file-size errors arrive as plain Errors with this code.
     if (code === 'LIMIT_FILE_SIZE') {
       return res.status(413).json({
@@ -70,7 +81,7 @@ export class PrismaExceptionFilter implements ExceptionFilter {
     }
 
     this.logger.error(
-      `${req?.method} ${req?.url} -> 500: ${(exception as Error)?.stack || exception}`,
+      `${req?.method} ${req?.url} -> 500: ${(exception as Error)?.stack || String(exception)}`,
     );
     emitErrorEvent('server_error', {
       route: String(req?.url || '').split('?')[0],

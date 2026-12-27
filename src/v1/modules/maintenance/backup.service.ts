@@ -7,6 +7,7 @@ import * as path from 'path';
 import * as zlib from 'zlib';
 import { pipeline } from 'stream/promises';
 import { retentionDays, retentionCutoff } from '../../common/retention';
+import { readSnapshot, writeSnapshot, Snapshot } from './snapshot';
 
 export interface BackupStatItem {
   filename: string;
@@ -14,6 +15,35 @@ export interface BackupStatItem {
   sizeBytes: number;
   createdAt: Date;
   type: 'pg_dump' | 'snapshot';
+  /** false = empty or cut short: cannot be restored. */
+  usable: boolean;
+}
+
+export interface RestoreResult {
+  success: boolean;
+  message: string;
+  /** Rows restored per table (snapshot backups only). */
+  restored: Record<string, number>;
+  /** Copy of the database taken just before restoring. */
+  safetyBackup: string | null;
+}
+
+const FAILURE_FILE = 'last-failure.json';
+/** Restores and snapshots outlast Prisma's 5 s transaction default. */
+const LONG_TRANSACTION = { timeout: 10 * 60_000, maxWait: 30_000 };
+
+/** Uncompressed length from the gzip trailer; 0 = nothing inside. */
+function gzipContentSize(file: string): number {
+  const size = fs.statSync(file).size;
+  if (size < 20) return 0;
+  const trailer = Buffer.alloc(4);
+  const fd = fs.openSync(file, 'r');
+  try {
+    fs.readSync(fd, trailer, 0, 4, size - 4);
+  } finally {
+    fs.closeSync(fd);
+  }
+  return trailer.readUInt32LE(0);
 }
 
 @Injectable()
@@ -110,8 +140,23 @@ export class BackupService {
   }
 
   // ─── Database Dump (pg_dump with Fallback Snapshot) ──────────────────
-  async dumpDatabase(): Promise<string> {
-    const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+  /** A failure is remembered and shown to admins until a backup works. */
+  async dumpDatabase(label = ''): Promise<string> {
+    const failureFile = path.join(this.BACKUP_DIR, FAILURE_FILE);
+    try {
+      const file = await this._dump(label);
+      fs.rmSync(failureFile, { force: true });
+      return file;
+    } catch (err: any) {
+      fs.writeFileSync(failureFile, JSON.stringify({
+        at: new Date().toISOString(), message: String(err.message).slice(0, 500),
+      }));
+      throw err;
+    }
+  }
+
+  private async _dump(label: string): Promise<string> {
+    const timestamp = new Date().toISOString().replace(/[:.]/g, '-') + label;
     const dbUrl = process.env.DATABASE_URL?.trim();
 
     if (!dbUrl) {
@@ -120,8 +165,7 @@ export class BackupService {
 
     // Try pg_dump first
     try {
-      const filename = `db_backup_${timestamp}.sql.gz`;
-      const outputPath = path.join(this.BACKUP_DIR, filename);
+      const outputPath = path.join(this.BACKUP_DIR, `db_backup_${timestamp}.sql.gz`);
       await this._dumpWithPgDump(dbUrl, outputPath);
       this.logger.log(`✅ pg_dump backup generated: ${outputPath}`);
       return outputPath;
@@ -129,135 +173,74 @@ export class BackupService {
       this.logger.warn(
         `⚠️ pg_dump command not available or failed (${pgError.message}). Falling back to Prisma database snapshot...`,
       );
-      const filename = `db_backup_${timestamp}.json.gz`;
-      const outputPath = path.join(this.BACKUP_DIR, filename);
+      const outputPath = path.join(this.BACKUP_DIR, `db_backup_${timestamp}.json.gz`);
       await this._dumpWithPrismaSnapshot(outputPath);
       this.logger.log(`✅ Prisma snapshot backup generated: ${outputPath}`);
       return outputPath;
     }
   }
 
+  /** The file appears under its real name only once it is complete. */
   private async _dumpWithPgDump(dbUrl: string, outputPath: string): Promise<void> {
-    return new Promise((resolve, reject) => {
-      const pgDumpProcess = spawn('pg_dump', [dbUrl], {
-        stdio: ['ignore', 'pipe', 'pipe'],
-        shell: false,
-      });
-
-      const gzipStream = zlib.createGzip({ level: 9 });
-      const fileWriteStream = fs.createWriteStream(outputPath);
-
-      let stderrOutput = '';
-      pgDumpProcess.stderr.on('data', (chunk) => {
-        stderrOutput += chunk.toString();
-      });
-
-      // Resolve only when BOTH the file is flushed AND pg_dump exited
-      // 0. Previously 'finish' could resolve first, reporting a
-      // successful backup for a failed/partial dump (which the close
-      // handler then deleted).
-      let settled = false;
-      let fileFinished = false;
-      let exitCode: number | null = null;
-      const fail = (err: Error) => {
-        if (settled) return;
-        settled = true;
-        try { fs.unlinkSync(outputPath); } catch (_) {}
-        reject(err);
-      };
-      const maybeResolve = () => {
-        if (settled || !fileFinished || exitCode === null) return;
-        if (exitCode !== 0) {
-          fail(new Error(
-            `pg_dump exited with code ${exitCode}: ${stderrOutput.slice(0, 2000)}`));
-          return;
-        }
-        settled = true;
-        resolve();
-      };
-      pgDumpProcess.on('error', fail);
-      pgDumpProcess.stdout.pipe(gzipStream).pipe(fileWriteStream);
-      fileWriteStream.on('finish', () => { fileFinished = true; maybeResolve(); });
-      fileWriteStream.on('error', fail);
-      pgDumpProcess.on('close', (code) => { exitCode = code ?? 1; maybeResolve(); });
+    const partial = `${outputPath}.partial`;
+    const child = spawn('pg_dump', [dbUrl], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      shell: false,
     });
+    let stderr = '';
+    child.stderr?.on('data', (chunk) => (stderr += chunk.toString()));
+    const exited = new Promise<number>((resolve, reject) => {
+      child.once('error', reject);
+      child.once('close', (code) => resolve(code ?? 1));
+    });
+    // Wait for both, even on failure, so nothing writes after cleanup.
+    const [written, exit] = await Promise.allSettled([
+      pipeline(child.stdout!, zlib.createGzip({ level: 9 }), fs.createWriteStream(partial)),
+      exited,
+    ]);
+    try {
+      if (exit.status === 'rejected') throw exit.reason;
+      if (exit.value !== 0) {
+        throw new Error(`pg_dump exited with code ${exit.value}: ${stderr.slice(0, 2000)}`);
+      }
+      if (written.status === 'rejected') throw written.reason;
+      if (!gzipContentSize(partial)) throw new Error('pg_dump produced an empty file');
+      fs.renameSync(partial, outputPath);
+    } finally {
+      fs.rmSync(partial, { force: true });
+    }
   }
 
   private async _dumpWithPrismaSnapshot(outputPath: string): Promise<void> {
-    const [
-      configs,
-      kiosks,
-      printers,
-      users,
-      customers,
-      orders,
-      payments,
-      photoJobs,
-      designJobs,
-      documentJobs,
-      reprintLogs,
-      templateJobs,
-      templates,
-      printJobs,
-    ] = await Promise.all([
-      this.prisma.config.findMany(),
-      this.prisma.kiosk.findMany(),
-      this.prisma.printer.findMany(),
-      this.prisma.user.findMany(),
-      this.prisma.customer.findMany(),
-      this.prisma.order.findMany(),
-      this.prisma.payment.findMany(),
-      this.prisma.photoJob.findMany(),
-      this.prisma.designJob.findMany(),
-      this.prisma.documentJob.findMany(),
-      this.prisma.reprintLog.findMany(),
-      (this.prisma as any).templateJob?.findMany().catch(() => []) ?? [],
-      (this.prisma as any).template?.findMany().catch(() => []) ?? [],
-      (this.prisma as any).printJob?.findMany().catch(() => []) ?? [],
-    ]);
+    const snapshot: Snapshot = await (this.prisma as any).$transaction(
+      (tx: any) => readSnapshot(tx),
+      { ...LONG_TRANSACTION, isolationLevel: 'RepeatableRead' },
+    );
+    const partial = `${outputPath}.partial`;
+    try {
+      fs.writeFileSync(
+        partial,
+        zlib.gzipSync(Buffer.from(JSON.stringify(snapshot), 'utf-8'), { level: 9 }),
+      );
+      // Read it back: a backup nobody can open is not a backup.
+      this._readSnapshotFile(partial);
+      fs.renameSync(partial, outputPath);
+    } finally {
+      fs.rmSync(partial, { force: true });
+    }
+  }
 
-    const snapshot = {
-      meta: {
-        exportedAt: new Date().toISOString(),
-        version: '1.0',
-        counts: {
-          configs: configs.length,
-          kiosks: kiosks.length,
-          printers: printers.length,
-          users: users.length,
-          customers: customers.length,
-          orders: orders.length,
-          payments: payments.length,
-          photoJobs: photoJobs.length,
-          designJobs: designJobs.length,
-          documentJobs: documentJobs.length,
-          reprintLogs: reprintLogs.length,
-          templateJobs: templateJobs.length,
-          templates: templates.length,
-          printJobs: printJobs.length,
-        },
-      },
-      data: {
-        configs,
-        kiosks,
-        printers,
-        users,
-        customers,
-        orders,
-        payments,
-        photoJobs,
-        designJobs,
-        documentJobs,
-        reprintLogs,
-        templateJobs,
-        templates,
-        printJobs,
-      },
-    };
-
-    const jsonString = JSON.stringify(snapshot);
-    const compressedBuffer = zlib.gzipSync(Buffer.from(jsonString, 'utf-8'), { level: 9 });
-    fs.writeFileSync(outputPath, compressedBuffer);
+  private _readSnapshotFile(file: string): Snapshot {
+    let snapshot: Snapshot;
+    try {
+      snapshot = JSON.parse(zlib.gunzipSync(fs.readFileSync(file)).toString('utf-8'));
+    } catch {
+      throw new BadRequestException('Backup file is damaged and cannot be read');
+    }
+    if (!snapshot?.data) {
+      throw new BadRequestException('Invalid snapshot structure: missing data payload');
+    }
+    return snapshot;
   }
 
   // ─── Backup Stats (Admin Dashboard) ──────────────────────────
@@ -265,9 +248,10 @@ export class BackupService {
     count: number;
     latest: BackupStatItem | null;
     files: BackupStatItem[];
+    lastFailure: { at: string; message: string } | null;
   }> {
     if (!fs.existsSync(this.BACKUP_DIR)) {
-      return { count: 0, latest: null, files: [] };
+      return { count: 0, latest: null, files: [], lastFailure: null };
     }
 
     const files = fs
@@ -282,154 +266,97 @@ export class BackupService {
           sizeBytes: stat.size,
           createdAt: stat.mtime,
           type: f.endsWith('.sql.gz') ? 'pg_dump' : 'snapshot',
+          usable: gzipContentSize(full) > 0,
         };
       })
       .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
 
+    let lastFailure: { at: string; message: string } | null = null;
+    try {
+      lastFailure = JSON.parse(
+        fs.readFileSync(path.join(this.BACKUP_DIR, FAILURE_FILE), 'utf-8'));
+    } catch {
+      // no failure recorded
+    }
+
     return {
       count: files.length,
-      latest: files[0] || null,
+      latest: files.find((f) => f.usable) || null,
       files,
+      lastFailure,
     };
   }
 
   // ─── Restore (Admin Triggered) ───────────────────────────────
-  async restoreFromBackup(filename: string): Promise<{ success: boolean; message: string }> {
+  async restoreFromBackup(filename: string): Promise<RestoreResult> {
     const safeFilename = path.basename(filename);
     const backupPath = path.join(this.BACKUP_DIR, safeFilename);
 
     if (!fs.existsSync(backupPath)) {
       throw new NotFoundException(`Backup file not found: ${safeFilename}`);
     }
-
-    if (safeFilename.endsWith('.sql.gz')) {
-      return this._restorePgDump(backupPath, safeFilename);
-    } else if (safeFilename.endsWith('.json.gz')) {
-      return this._restorePrismaSnapshot(backupPath, safeFilename);
-    } else {
+    const isSql = safeFilename.endsWith('.sql.gz');
+    if (!isSql && !safeFilename.endsWith('.json.gz')) {
       throw new BadRequestException('Unsupported backup format. Must be .sql.gz or .json.gz');
     }
+    if (!gzipContentSize(backupPath)) {
+      throw new BadRequestException(`${safeFilename} is empty; nothing to restore`);
+    }
+    // Read the file before touching anything, then keep a way back.
+    const snapshot = isSql ? null : this._readSnapshotFile(backupPath);
+    const safetyBackup = path.basename(await this.dumpDatabase('_before-restore'));
+
+    if (!snapshot) {
+      await this._restorePgDump(backupPath, safeFilename);
+      return { success: true, restored: {}, safetyBackup,
+        message: `Database restored from ${safeFilename}` };
+    }
+    let restored: Record<string, number>;
+    try {
+      restored = await (this.prisma as any).$transaction(
+        (tx: any) => writeSnapshot(tx, snapshot.data), LONG_TRANSACTION);
+    } catch (err: any) {
+      this.logger.error(`❌ Restore from ${safeFilename} failed: ${err.message}`);
+      throw new BadRequestException(
+        `Restore failed and nothing was changed. ${
+          err.code === 'P2002'
+            ? 'This database already has different records with the same numbers; restore into an empty database.'
+            : String(err.message).split('\n').pop()
+        }`);
+    }
+    const total = Object.values(restored).reduce((sum, n) => sum + n, 0);
+    this.logger.log(`✅ Restored ${total} rows from: ${safeFilename}`);
+    return { success: true, restored, safetyBackup,
+      message: `Restored ${total} records from ${safeFilename}` };
   }
 
-  private async _restorePgDump(backupPath: string, filename: string): Promise<{ success: boolean; message: string }> {
-    const dbUrl = process.env.DATABASE_URL?.trim();
-    if (!dbUrl) {
-      throw new Error('DATABASE_URL environment variable is not set');
-    }
-
-    return new Promise((resolve, reject) => {
-      const readStream = fs.createReadStream(backupPath);
-      const gunzipStream = zlib.createGunzip();
-
-      const psqlProcess = spawn('psql', ['-v', 'ON_ERROR_STOP=1', dbUrl], {
-        stdio: ['pipe', 'pipe', 'pipe'],
-        shell: false,
-      });
-
-      let stderrOutput = '';
-      psqlProcess.stderr.on('data', (c) => (stderrOutput += c.toString()));
-
-      readStream.pipe(gunzipStream).pipe(psqlProcess.stdin);
-
-      psqlProcess.on('close', (code) => {
-        if (code === 0) {
-          this.logger.log(`✅ Successfully restored database from: ${filename}`);
-          resolve({ success: true, message: `Database restored from ${filename}` });
-        } else {
-          this.logger.error(`❌ psql restore failed with code ${code}: ${stderrOutput}`);
-          reject(new Error(`psql restore failed (code ${code}): ${stderrOutput}`));
-        }
-      });
-
-      psqlProcess.on('error', (err) => {
-        this.logger.error(`❌ psql process spawn failed: ${err.message}`);
-        reject(new Error(`psql execution failed: ${err.message}. Ensure psql is installed.`));
-      });
+  /** All or nothing. A plain pg_dump only loads into an empty database. */
+  private async _restorePgDump(backupPath: string, filename: string): Promise<void> {
+    const psql = spawn(
+      'psql',
+      ['-v', 'ON_ERROR_STOP=1', '--single-transaction', process.env.DATABASE_URL!.trim()],
+      { stdio: ['pipe', 'ignore', 'pipe'], shell: false },
+    );
+    let stderr = '';
+    psql.stderr?.on('data', (c) => (stderr += c.toString()));
+    const exited = new Promise<number>((resolve, reject) => {
+      psql.once('error', reject);
+      psql.once('close', (code) => resolve(code ?? 1));
     });
-  }
-
-  private async _restorePrismaSnapshot(backupPath: string, filename: string): Promise<{
-    success: boolean;
-    partial: boolean;
-    restored: string[];
-    notRestored: string[];
-    message: string;
-  }> {
-    const buffer = fs.readFileSync(backupPath);
-    const uncompressed = zlib.gunzipSync(buffer).toString('utf-8');
-    const snapshot = JSON.parse(uncompressed);
-
-    const { data } = snapshot;
-    if (!data) {
-      throw new BadRequestException('Invalid snapshot structure: missing data payload');
+    const [, exit] = await Promise.allSettled([
+      pipeline(fs.createReadStream(backupPath), zlib.createGunzip(), psql.stdin!),
+      exited,
+    ]);
+    if (exit.status === 'rejected') {
+      throw new BadRequestException(
+        `psql could not run: ${exit.reason.message}. Install the PostgreSQL client tools.`);
     }
-
-    // Restore sequentially inside a transaction
-    await this.prisma.$transaction(async (tx) => {
-      if (Array.isArray(data.configs) && data.configs.length) {
-        for (const item of data.configs) {
-          await tx.config.upsert({
-            where: { id: item.id },
-            update: item,
-            create: item,
-          });
-        }
-      }
-
-      if (Array.isArray(data.kiosks) && data.kiosks.length) {
-        for (const item of data.kiosks) {
-          const { printers, orders, photoJobs, designJobs, documentJobs, reprintLogs, ...rest } = item;
-          await tx.kiosk.upsert({
-            where: { deviceId: item.deviceId },
-            update: rest,
-            create: rest,
-          });
-        }
-      }
-
-      if (Array.isArray(data.customers) && data.customers.length) {
-        for (const item of data.customers) {
-          const { orders, photoJobs, designJobs, documentJobs, ...rest } = item;
-          await tx.customer.upsert({
-            where: { phone: item.phone },
-            update: rest,
-            create: rest,
-          });
-        }
-      }
-
-      if (Array.isArray(data.users) && data.users.length) {
-        for (const item of data.users) {
-          await tx.user.upsert({
-            where: { email: item.email },
-            update: item,
-            create: item,
-          });
-        }
-      }
-    });
-
-    // Honest partial restore: only config/kiosks/customers/users are
-    // upserted above. Orders/payments/jobs in the snapshot are NOT
-    // restored (FK-ordered restore not implemented) — never claim a
-    // full restore. Use the pg_dump (.sql.gz) path for full recovery.
-    const notRestored = [
-      'printers', 'orders', 'payments', 'photoJobs', 'designJobs',
-      'documentJobs', 'reprintLogs', 'templateJobs', 'templates',
-      'printJobs',
-    ].filter((k) => Array.isArray(data[k]) && data[k].length);
-    this.logger.warn(
-      `Snapshot restore PARTIAL from ${filename}; not restored: ${notRestored.join(', ') || 'none'}`);
-    return {
-      success: notRestored.length === 0,
-      partial: notRestored.length > 0,
-      restored: ['configs', 'kiosks', 'customers', 'users'],
-      notRestored,
-      message: notRestored.length
-        ? `PARTIAL restore from ${filename}: config/kiosks/customers/users only; ` +
-          `${notRestored.join(', ')} were NOT restored. Use a pg_dump backup for full recovery.`
-        : `Database snapshot restored from ${filename}`,
-    };
+    if (exit.value !== 0) {
+      this.logger.error(`❌ psql restore failed with code ${exit.value}: ${stderr}`);
+      throw new BadRequestException(
+        'Restore failed and nothing was changed. A .sql.gz backup can only be restored into an empty database.');
+    }
+    this.logger.log(`✅ Successfully restored database from: ${filename}`);
   }
 
   // ─── File Path Resolver for Admin Download ────────────────────
@@ -449,6 +376,7 @@ export class BackupService {
     const files = fs
       .readdirSync(this.BACKUP_DIR)
       .filter((f) => f.endsWith('.sql.gz') || f.endsWith('.json.gz'))
+      .filter((f) => gzipContentSize(path.join(this.BACKUP_DIR, f)) > 0)
       .map((f) => ({
         name: f,
         fullPath: path.join(this.BACKUP_DIR, f),
@@ -568,6 +496,20 @@ export class BackupService {
         previewImagePath: null,
       },
     });
+
+    // What the customer typed (names, parents, NID, birth date, address)
+    // goes with the files. Tokens, dates and amounts stay.
+    for (const [model, field, cutoff] of [
+      ['designJob', 'designData', designCutoff],
+      ['documentJob', 'docData', documentCutoff],
+      ['templateJob', 'values', documentCutoff],
+    ] as const) {
+      await (this.prisma as any)[model]?.updateMany({
+        where: { createdAt: { lt: cutoff }, NOT: { [field]: { equals: {} } } },
+        data: { [field]: {} },
+      }).catch((err: any) =>
+        this.logger.error(`Could not erase old ${model} details: ${err.message}`));
+    }
 
     // General-print order file paths expire with the originals window.
     await this.prisma.order.updateMany({

@@ -1,0 +1,5 @@
+# Source files are LF on every machine, Windows included (Prettier expects it).
+* text=auto eol=lf
+
+# Prisma stores a checksum of each applied migration: leave these as checked out.
+prisma/migrations/**/*.sql text=auto !eol

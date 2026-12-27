@@ -1,6 +1,6 @@
 import {
   designTotal, designMinQuantity, designSheets,
-  normalizeDesignPaper, normalizeDocumentPaper,
+  normalizeDesignPaper, normalizeDocumentPaper, templateTotal,
 } from './design-pricing';
 import { toStorageAbsolutePath } from '../../common/utils/path.util';
 
@@ -31,5 +31,55 @@ describe('wave3 design/document pricing + paper', () => {
   it('storage path cannot escape uploads/', () => {
     expect(() => toStorageAbsolutePath('uploads/../../etc/passwd')).toThrow();
     expect(toStorageAbsolutePath('uploads/designs/a.pdf')).toContain('uploads');
+  });
+});
+
+describe('template library pricing (admin panel prices by template type)', () => {
+  // Deliberately unlike the seed defaults: the amounts must come from here.
+  const config = {
+    designPrices: {
+      VISITING_CARD: 3, ID_CARD_STUDENT: 41, ID_CARD_OFFICE: 42, BANNER: 310,
+      POSTER: 110, LEAFLET: 6, WEDDING_CARD: 31, MILAD_CARD: 11,
+      CASH_MEMO: 7, INVOICE: 8,
+    },
+    documentPrices: {
+      CV_RESUME: 51, BIODATA: 52, LEGAL_DEED: 201, AFFIDAVIT: 151,
+      GENERAL_TYPING: 33, GOVT_FORM: 53,
+    },
+  };
+
+  it.each([
+    ['design', 'visiting-card', 3],
+    ['design', 'id-card-student', 41],
+    ['design', 'id-card-office', 42],
+    ['design', 'id-card-member', 42],
+    // Banners print on A3, so the admin base is doubled (as Settings shows).
+    ['design', 'shop-signboard', 620],
+    ['design', 'banner-eid', 620],
+    ['design', 'poster-event', 110],
+    ['design', 'leaflet-shop', 6],
+    ['design', 'invitation-wedding', 31],
+    ['design', 'invitation-milad', 11],
+    ['design', 'cash-memo', 7],
+    ['design', 'invoice', 8],
+    ['design', 'letterhead', 33],
+    ['cv', 'accountant', 51],
+    ['cv', 'marriage-biodata', 52],
+    ['legal', 'affidavit-age', 151],
+    ['legal', 'deed-gift', 201],
+    ['application', 'passport', 33],
+    ['letter', 'anything', 33],
+    ['official', 'notice', 33],
+  ])('%s/%s charges %d per black-and-white copy', (category, subcategory, price) => {
+    expect(templateTotal({ category, subcategory }, 2, false, config)).toEqual({
+      unitPrice: price,
+      copyCount: 2,
+      totalAmount: price * 2,
+    });
+  });
+
+  it('design prices are the same in colour; document prices keep the colour rate', () => {
+    expect(templateTotal({ category: 'design', subcategory: 'visiting-card' }, 1, true, config).totalAmount).toBe(3);
+    expect(templateTotal({ category: 'cv', subcategory: 'general' }, 1, true, config).totalAmount).toBe(76.5);
   });
 });

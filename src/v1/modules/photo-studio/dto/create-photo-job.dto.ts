@@ -49,7 +49,8 @@ export class CreatePhotoJobDto {
   govtPreset?: string;
 
   @IsOptional()
-  @IsIn(['none', 'male_blazer', 'female_blazer', 'blazer', 'sharee', 'panjabi'])
+  // Built-in names, or an uploaded suit as "custom-<uuid>".
+  @Matches(/^(none|male_blazer|female_blazer|blazer|sharee|panjabi|custom-[0-9a-f-]{36})$/)
   suitType?: string;
 
   @IsOptional()
@@ -151,6 +152,23 @@ export class CreatePhotoJobDto {
   @IsOptional()
   @IsIn(PHOTO_PAPERS as unknown as string[])
   paper?: string;
+
+  /** 'true' when the upload is a hand-touched final photo that must be
+   *  printed as-is, without another AI pass. */
+  @IsOptional()
+  @IsIn(['true', 'false'])
+  preEdited?: string;
+
+  /** 'true' when the AI flagged the preview the customer approved: it then
+   *  waits for staff instead of printing. */
+  @IsOptional()
+  @IsIn(['true', 'false'])
+  needsReview?: string;
+
+  /** The unprocessed crop behind a flagged preview, as a JPEG data URL. */
+  @IsOptional()
+  @IsString()
+  restoreImage?: string;
 
   /** Idempotency key (or Idempotency-Key header): retry returns the
    *  original result instead of creating a duplicate. */

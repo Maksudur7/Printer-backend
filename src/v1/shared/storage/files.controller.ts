@@ -27,6 +27,9 @@ export class FilesController {
     if (!key || !this.storage.verifyLocalSig(key, parseInt(exp, 10), sig, scope)) {
       throw new ForbiddenException('Invalid or expired download link');
     }
+    // The web app is on another origin and shows these as images. The
+    // signature is what protects the file, so this route alone allows it.
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
     // Shop-scoped link: the scope is inside the signature (cannot be
     // swapped), a presented device id must match it, and the file
     // must actually belong to that shop's orders/jobs. A scoped link

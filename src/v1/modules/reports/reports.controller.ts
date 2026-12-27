@@ -4,6 +4,7 @@ import { ReportsService } from './reports.service';
 import { KioskOrAdminGuard } from '../../shared/guards/kiosk-auth.guard';
 import { JwtAuthGuard } from '../../shared/guards/jwt-auth.guard';
 import { RolesGuard, Roles } from '../../shared/guards/roles.guard';
+import { OrderAccessGuard } from '../../shared/guards/order-access';
 
 /** Admin JWT (any/all kiosks) or kiosk secret (own kiosk only). */
 @Controller('v1/reports')
@@ -45,6 +46,7 @@ export class JobsController {
   // Customer queue estimate by order id (uuid, same exposure as
   // GET /v1/order/:id): { position, jobsAhead, estMinutes, ... }
   @Throttle({ default: { limit: 60, ttl: 60000 } })
+  @UseGuards(OrderAccessGuard)
   @Get('queue/:orderId')
   queue(@Param('orderId') orderId: string) {
     return this.reports.queueEstimate(orderId);

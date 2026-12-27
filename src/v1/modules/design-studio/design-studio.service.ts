@@ -11,7 +11,6 @@ import { PrintGateway } from '../print-gateway/print.gateway';
 import { CustomerService } from '../customer/customer.service';
 import { generateUniqueToken, normalizeServiceToken } from '../../common/utils/token.util';
 import {
-  toStorageRelativePath,
   toStorageAbsolutePath,
 } from '../../common/utils/path.util';
 import { CreateDesignJobDto } from './dto/create-design-job.dto';
@@ -19,8 +18,9 @@ import { ReprintDesignJobDto } from './dto/reprint-design-job.dto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { StorageService } from '../../shared/storage/storage.service';
-import { designTotal, designUnitPrice, designMinQuantity, normalizeDesignPaper, designChargedUnitPrice, designChargedTotal } from './design-pricing';
+import { designTotal, designMinQuantity, normalizeDesignPaper, designChargedUnitPrice, designChargedTotal } from './design-pricing';
 import { assertServiceEnabled, assertShopOrderAllowed, loadAppConfig, loadAppConfigStrict } from '../config/app-config';
+import { detailsErased, DETAILS_ERASED_MESSAGE } from '../../common/retention';
 
 @Injectable()
 export class DesignStudioService {
@@ -59,7 +59,7 @@ export class DesignStudioService {
     const { customer, order, designData, docData, ...rest } = job;
     for (const k of Object.keys(rest)) if (/Path$/.test(k)) delete rest[k];
     return { ...rest,
-      customer: customer ? { id: customer.id, name: customer.name ?? null } : null,
+      customer: customer ? { id: customer.id } : null,
       order: order ? { id: order.id, orderNumber: order.orderNumber,
         paymentStatus: order.paymentStatus, printStatus: order.printStatus,
         totalAmount: order.totalAmount } : null };
@@ -183,7 +183,7 @@ export class DesignStudioService {
       jobId: designJob.id,
       token: designJob.token,
       orderId: order.id,
-      customer,
+      customer: customer ? { id: customer.id } : null,
       totalAmount,
       renderQueued,
       job: this.sanitize(designJob),
@@ -195,6 +195,9 @@ export class DesignStudioService {
    */
   async triggerRender(jobId: string) {
     const job = await this.findById(jobId);
+    if (detailsErased(job.designData, job.createdAt, 'designs')) {
+      throw new BadRequestException(DETAILS_ERASED_MESSAGE);
+    }
     const kiosk = await this.resolveKiosk(job.kioskId);
 
     await this.prisma.designJob.update({
@@ -296,6 +299,13 @@ export class DesignStudioService {
       throw new BadRequestException(
         'প্রিন্ট PDF সার্ভারে খুঁজে পাওয়া যায়নি। পুনরায় রেন্ডার করতে হবে।',
       );
+    }
+
+    // Same minimum as a new order. An older job that was accepted with fewer
+    // copies can still be repeated exactly as it was.
+    const minQty = Math.min(designMinQuantity(job.serviceType), job.copyCount || Infinity);
+    if ((Number(dto.copyCount) || minQty) < minQty) {
+      throw new BadRequestException(`সর্বনিম্ন অর্ডার ${minQty} কপি`);
     }
 
     // Capped copy count is what is priced AND what the order prints;

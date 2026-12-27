@@ -62,7 +62,7 @@ export function sniffAssetKind(buffer: Buffer): TemplateAssetKind | null {
   )
     return 'jpg';
   if (buffer.subarray(0, 5).toString('latin1') === '%PDF-') return 'pdf';
-  const text = buffer.subarray(0, 65536).toString('utf8').replace(/^﻿/, '');
+  const text = buffer.subarray(0, 65536).toString('utf8').replace(/^\uFEFF/, '');
   const trimmed = text.trimStart();
   if (
     /^(<\?xml[^>]*>\s*)?(<!--[\s\S]*?-->\s*)*<svg[\s>]/i.test(trimmed) ||

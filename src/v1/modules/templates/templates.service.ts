@@ -8,6 +8,7 @@ import {
 import * as crypto from 'crypto';
 import sharp from 'sharp';
 import { StorageService } from '../../shared/storage/storage.service';
+import { templatePriceKey } from '../design-studio/design-pricing';
 import {
   ASSET_CONTENT_TYPES,
   AssetValidation,
@@ -197,7 +198,11 @@ export class TemplatesService {
       where: { slug, active: true },
     });
     if (!template) throw new NotFoundException(`Template "${slug}" not found`);
-    return this.withPreview(template as any);
+    return {
+      ...this.withPreview(template as any),
+      // The GET /v1/pricing row an order for this template is charged at.
+      priceKey: templatePriceKey(template as any),
+    };
   }
 
   /** Admin-only full row by id, inactive drafts included (the public
@@ -306,7 +311,13 @@ export class TemplatesService {
   }
 
   async update(id: string, rawInput: TemplateInput) {
-    const input = this.cleanMarkup(rawInput);
+    // Request validation fills every field it was not sent with
+    // `undefined`; merged as-is, a publish toggle would blank the record.
+    const input = this.cleanMarkup(
+      Object.fromEntries(
+        Object.entries(rawInput).filter(([, value]) => value !== undefined),
+      ) as TemplateInput,
+    );
     const existing = await this.templates.findUnique({ where: { id } });
     if (!existing) throw new NotFoundException(`Template ${id} not found`);
     // Validate the merged record so body/fields placeholder consistency is
@@ -514,7 +525,8 @@ export class TemplatesService {
   }
 
   /** Bulk upsert by slug. Invalid rows are reported, not fatal; valid rows
-   *  are written in chunked transactions. */
+   *  are written in chunked transactions. An import never publishes: new
+   *  templates arrive as drafts and existing drafts stay drafts. */
   async importMany(items: Record<string, unknown>[]) {
     if (!Array.isArray(items)) {
       throw new BadRequestException('templates must be an array');
@@ -539,10 +551,13 @@ export class TemplatesService {
     const existing = valid.length
       ? await this.templates.findMany({
           where: { slug: { in: valid.map((t) => t.slug) } },
-          select: { slug: true },
+          select: { slug: true, active: true },
         })
       : [];
     const existingSlugs = new Set(existing.map((r) => r.slug));
+    const published = new Set(
+      existing.filter((r) => r.active).map((r) => r.slug),
+    );
 
     let created = 0;
     let updated = 0;
@@ -551,7 +566,11 @@ export class TemplatesService {
       const chunk = valid.slice(i, i + CHUNK);
       await (this.prisma as unknown as PrismaWithTemplates).$transaction(
         chunk.map((input) => {
-          const data = this.withDefaults(input, 'admin');
+          const data = {
+            ...this.withDefaults(input, 'admin'),
+            // The file may hide a published template, never show a hidden one.
+            active: published.has(input.slug as string) && input.active !== false,
+          };
           return this.templates.upsert({
             where: { slug: input.slug },
             create: data,

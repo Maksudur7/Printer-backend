@@ -20,8 +20,15 @@ import {
 import 'multer';
 import { assertServiceEnabled } from '../config/app-config';
 import { selectPrinterForRole } from '../config/shop-config';
+import {
+  UPLOAD_PAPERS,
+  loadPrintOptions,
+  printRefusal,
+} from '../config/print-options';
+import { photoPrintFile } from '../photo-studio/photo-print-file';
 import { findFileOwnerKioskId } from '../../shared/storage/file-ownership';
 import { tryNormalizeBdPhoneNumber } from '../../common/utils/phone.util';
+import { CustomerService } from '../customer/customer.service';
 import { mulQty } from '../../common/money';
 
 export interface CreateOrderInput {
@@ -47,6 +54,7 @@ export class OrderService {
     private readonly prisma: PrismaService,
     private readonly printGateway: PrintGateway,
     @Optional() private readonly storage?: StorageService,
+    @Optional() private readonly customers?: CustomerService,
   ) {}
 
   /** Signed, shop-scoped download URL for dispatch; never public. */
@@ -169,7 +177,7 @@ export class OrderService {
           const pdfDoc = await PDFDocument.load(dataBuffer);
           pageCount = pdfDoc.getPageCount();
         }
-      } catch (error) {
+      } catch {
         // Never trust the client-supplied pageCount for a PDF we
         // cannot parse (price manipulation / unprintable file).
         if (file.path) fs.promises.unlink(file.path).catch(() => null);
@@ -197,6 +205,18 @@ export class OrderService {
         ? data.isDuplex
         : String(data.isDuplex).toLowerCase() === 'true';
 
+    const paperSize = UPLOAD_PAPERS.includes(String(data.paperSize || 'A4').toUpperCase())
+      ? String(data.paperSize || 'A4').toUpperCase() : 'A4';
+
+    // Never take an order the shop's printers cannot do: it would only
+    // fail after the customer had paid.
+    const refusal = printRefusal(
+      await loadPrintOptions(this.prisma, kiosk.id), paperSize, isColor, isDuplex);
+    if (refusal) {
+      if (file.path) fs.promises.unlink(file.path).catch(() => null);
+      throw new BadRequestException(refusal);
+    }
+
     // DB Config price (admin page); env only seeds initial defaults.
     const rate = isColor ? appConfig.colorPrice : appConfig.bwPrice;
     const totalAmount = mulQty(rate, pageCount * copyCount);
@@ -205,8 +225,19 @@ export class OrderService {
     // prod): payments/order dispatch resolve a signed URL from filePath.
     const fileUrl = null;
 
+    // With a phone number the order shows up in the customer's history.
+    let customerId: string | null = null;
+    const phone = tryNormalizeBdPhoneNumber(data.userPhone ?? '');
+    if (phone && this.customers) {
+      customerId = (await this.customers.findOrCreate(phone).catch((err: any) => {
+        this.logger.warn(`Customer lookup failed: ${err.message}`);
+        return null;
+      }))?.id ?? null;
+    }
+
     const order = await this.prisma.order.create({
       data: {
+        customerId,
         userId: data.userId ? String(data.userId).slice(0, 128) : null,
         userEmail: data.userEmail ? String(data.userEmail).slice(0, 254) : null,
         // +880 / spaces / Bengali digits -> canonical 01XXXXXXXXX.
@@ -215,7 +246,9 @@ export class OrderService {
             (() => { throw new BadRequestException('সঠিক ১১ ডিজিটের মোবাইল নম্বর দিন'); })()
           : null,
         kioskId: kiosk.deviceId, // Use validated deviceId
-        filePath: file.path || null,
+        // Forward slashes on every OS: ownership checks and signed URLs
+        // match on them.
+        filePath: file.path ? file.path.replace(/\\/g, '/') : null,
         fileName: file.originalname,
         fileUrl: fileUrl,
         pageCount: pageCount,
@@ -225,9 +258,7 @@ export class OrderService {
         orientation: ['portrait', 'landscape'].includes(
           String(data.orientation || 'portrait').toLowerCase())
           ? String(data.orientation || 'portrait').toLowerCase() : 'portrait',
-        paperSize: ['A4', 'A3', 'A5', 'LEGAL', 'LETTER', '4R', '5R', '6R', '8R']
-          .includes(String(data.paperSize || 'A4').toUpperCase())
-          ? String(data.paperSize || 'A4').toUpperCase() : 'A4',
+        paperSize,
         fitMode: ['fit', 'fill'].includes(
           String(data.fitMode || 'fit').toLowerCase())
           ? String(data.fitMode || 'fit').toLowerCase() : 'fit',
@@ -256,9 +287,22 @@ export class OrderService {
     // Template orders render after payment: until the rendered PDF
     // exists (filePath set) there is nothing printable to recover —
     // the gateway dispatches the render on kiosk register instead.
-    return orders.filter(
-      (o: any) => o.serviceType !== 'TEMPLATE_STUDIO' || o.filePath,
+    const printable = await Promise.all(
+      orders.map((o: any) => this.withPrintFile(o)),
     );
+    return printable.filter(
+      (o: any) => o && (o.serviceType !== 'TEMPLATE_STUDIO' || o.filePath),
+    );
+  }
+
+  /** A photo order carries its finished sheet, or nothing to print yet. */
+  private async withPrintFile(order: any): Promise<any | null> {
+    if (order.serviceType !== 'PHOTO_STUDIO') return order;
+    const job = await this.prisma.photoJob
+      .findUnique({ where: { orderId: order.id } })
+      .catch(() => null);
+    const file = photoPrintFile(job);
+    return file ? { ...order, filePath: file, fileUrl: null } : null;
   }
 
   async findAll(page = 1, limit = 50): Promise<Order[]> {
@@ -315,24 +359,28 @@ export class OrderService {
         order.isColor,
       );
 
-      const jobSent = this.printGateway.sendPrintJob(order.kioskId, {
-        orderId: updatedOrder.id,
-        orderNumber: updatedOrder.orderNumber,
-        fileUrl: this.signedFileUrl(updatedOrder.filePath, updatedOrder.kioskId) || updatedOrder.fileUrl,
-        filePath: updatedOrder.filePath,
-        fileName: updatedOrder.fileName,
-        pageCount: updatedOrder.pageCount,
-        copyCount: updatedOrder.copyCount,
-        isColor: updatedOrder.isColor,
-        isDuplex: updatedOrder.isDuplex,
-        orientation: updatedOrder.orientation,
-        targetPrinter: selectedPrinter?.windowsName || null,
-      });
+      // A photo still being processed is sent when its sheet arrives.
+      const printable = await this.withPrintFile(updatedOrder);
+      if (printable) {
+        const jobSent = this.printGateway.sendPrintJob(order.kioskId, {
+          orderId: printable.id,
+          orderNumber: printable.orderNumber,
+          fileUrl: this.signedFileUrl(printable.filePath, printable.kioskId) || printable.fileUrl,
+          filePath: printable.filePath,
+          fileName: printable.fileName,
+          pageCount: printable.pageCount,
+          copyCount: printable.copyCount,
+          isColor: printable.isColor,
+          isDuplex: printable.isDuplex,
+          orientation: printable.orientation,
+          targetPrinter: selectedPrinter?.windowsName || null,
+        });
 
-      if (!jobSent) {
-        this.logger.warn(
-          `Kiosk ${order.kioskId} is OFFLINE. Order ${id} queued in DB.`,
-        );
+        if (!jobSent) {
+          this.logger.warn(
+            `Kiosk ${order.kioskId} is OFFLINE. Order ${id} queued in DB.`,
+          );
+        }
       }
 
       return updatedOrder;
