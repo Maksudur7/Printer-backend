@@ -15,6 +15,7 @@ import { Order, PaymentStatus, PrintStatus, Printer } from '@prisma/client';
 import { StorageService } from '../../shared/storage/storage.service';
 import {
   convertHeicFileInPlace,
+  isHeicUpload,
   sniffImageFormat,
 } from '../../common/utils/image-upload.util';
 import 'multer';
@@ -30,6 +31,8 @@ import { findFileOwnerKioskId } from '../../shared/storage/file-ownership';
 import { tryNormalizeBdPhoneNumber } from '../../common/utils/phone.util';
 import { CustomerService } from '../customer/customer.service';
 import { mulQty } from '../../common/money';
+import { MAX_ORDER_BYTES, preparePrintFile } from './print-document';
+import { wordToPdf } from './word-to-pdf';
 
 export interface CreateOrderInput {
   kioskId: string;
@@ -43,6 +46,8 @@ export interface CreateOrderInput {
   orientation?: string;
   paperSize?: string;
   fitMode?: string;
+  /** "1-3, 5": print only these pages of a single PDF. */
+  pages?: string;
   [key: string]: any;
 }
 
@@ -98,9 +103,46 @@ export class OrderService {
     return selectPrinterForRole(printers as any[], 'upload', isColor);
   }
 
+  /** Only for a known shop that takes file prints right now. */
+  async wordToPdf(
+    file: Express.Multer.File | undefined,
+    kioskId?: string,
+  ): Promise<Buffer> {
+    if (!file?.buffer?.length) throw new BadRequestException('No file uploaded');
+    const deviceId = String(kioskId || '').trim();
+    const kiosk = deviceId
+      ? await this.prisma.kiosk.findUnique({ where: { deviceId } }) : null;
+    if (!kiosk) throw new BadRequestException('Kiosk not found');
+    await assertServiceEnabled(this.prisma, 'upload', deviceId);
+    return wordToPdf(file.buffer);
+  }
+
+  /**
+   * One order from one or more files. Multer has already written them to
+   * disk, so a refused order must not leave any behind, and once several
+   * are joined only the joined file is kept.
+   */
   async createOrder(
     data: CreateOrderInput,
     file?: Express.Multer.File,
+    extraFiles: Express.Multer.File[] = [],
+  ): Promise<Order> {
+    const discard = (f?: Express.Multer.File) =>
+      f?.path ? fs.promises.unlink(f.path).catch(() => null) : null;
+    try {
+      return await this.placeOrder(data, file, extraFiles);
+    } catch (err) {
+      await discard(file);
+      throw err;
+    } finally {
+      await Promise.all(extraFiles.map(discard));
+    }
+  }
+
+  private async placeOrder(
+    data: CreateOrderInput,
+    file: Express.Multer.File | undefined,
+    extraFiles: Express.Multer.File[],
   ): Promise<Order> {
     if (!file) {
       throw new BadRequestException(
@@ -132,10 +174,24 @@ export class OrderService {
       );
     }
 
+    // A Word file has no fixed page count, so neither the price nor the
+    // print could be trusted: the upload page sends it as PDF (wordToPdf).
+    const everyFile = [file, ...extraFiles];
+    if (everyFile.some((f) => !/^(application\/pdf|image\/.+)$/i.test(f.mimetype || '')
+      && !isHeicUpload(f))) {
+      throw new BadRequestException(
+        'Word ফাইল সরাসরি প্রিন্ট করা যায় না। PDF হিসেবে সেভ করে আবার দিন।');
+    }
+    if (extraFiles.length &&
+        everyFile.reduce((sum, f) => sum + (f.size || 0), 0) > MAX_ORDER_BYTES) {
+      throw new BadRequestException('সব ফাইল মিলিয়ে ৫০ MB এর বেশি হতে পারবে না।');
+    }
+
     // HEIC/HEIF (iPhone): convert to JPEG before anything is stored or
     // priced. On failure this deletes the upload and throws 415
     // HEIC_CONVERSION_UNAVAILABLE — never store an unprintable HEIC.
-    await convertHeicFileInPlace(file);
+    for (const f of everyFile) await convertHeicFileInPlace(f);
+    await preparePrintFile(file, extraFiles, data.pages);
 
     // Image uploads must really be images (mimetype is client-claimed).
     if (String(file.mimetype || '').startsWith('image/')) {

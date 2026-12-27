@@ -7,6 +7,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import helmet from 'helmet';
 import { trustProxySetting } from './v1/common/client-ip';
+import { warmUpWordConverter } from './v1/modules/order/word-to-pdf';
 
 // Polyfills for Vercel
 if (process.env.VERCEL) {
@@ -125,6 +126,7 @@ async function bootstrap() {
     // 0.0.0.0 bypasses firewall issues for network access
     await app.listen(port, '0.0.0.0');
     console.log(`🚀 Server running on http://localhost:${port}`);
+    warmUpWordConverter();
   } else {
     await app.init();
     return app.getHttpAdapter().getInstance();

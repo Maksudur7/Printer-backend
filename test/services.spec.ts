@@ -117,7 +117,7 @@ describe('All Plan-02 Services Initialization & Wiring Test', () => {
         order: { id: 'o1' },
       });
 
-      const result = await jobSearchService.search('PH-20261119-8K7M');
+      const result: any = await jobSearchService.search('PH-20261119-8K7M');
       expect(result.type).toBe('photo');
       expect(result.token).toBe('PH-20261119-8K7M');
       expect(result.customer.maskedPhone).toBe('017****5678');
