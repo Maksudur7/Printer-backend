@@ -2,6 +2,7 @@ import { Controller, Get, Post, Body, Param, Res, Query, NotFoundException, UseG
 import type { RawBodyRequest } from '@nestjs/common';
 import { PaymentsService } from './payments.service';
 import { RefundsService } from './refunds.service';
+import { GatewayUnreachable } from './gateway-client';
 import { JwtAuthGuard } from '../../shared/guards/jwt-auth.guard';
 import { RolesGuard, Roles } from '../../shared/guards/roles.guard';
 import { KioskAuthGuard, KioskOrAdminGuard } from '../../shared/guards/kiosk-auth.guard';
@@ -81,20 +82,60 @@ export class PaymentsController {
   }
 
   @Post('sslcommerz/success')
-  async sslcommerzSuccess(@Body() body: any, @Res() res: any) {
-    const result: any = await this.paymentsService.completeGatewayPayment('SSLCOMMERZ', body);
-    const frontendUrl = (process.env.FRONTEND_URL || 'http://localhost:3000').trim();
-    return res.redirect(`${frontendUrl}/payment/success?orderId=${encodeURIComponent(result.orderId)}`);
+  sslcommerzSuccess(@Body() body: any, @Res() res: any) {
+    return this.finishAtBrowser('SSLCOMMERZ', body, body?.value_a, res);
+  }
+
+  // Tell the customer only; an IPN or the recheck still settles real money.
+  @Post('sslcommerz/fail')
+  sslcommerzFail(@Body() body: any, @Res() res: any) {
+    return res.redirect(303, this.checkoutUrl(body?.value_a, 'failed'));
+  }
+
+  @Post('sslcommerz/cancel')
+  sslcommerzCancel(@Body() body: any, @Res() res: any) {
+    return res.redirect(303, this.checkoutUrl(body?.value_a, 'cancelled'));
   }
 
   @Get('bkash/callback')
   async bkashCallback(@Query() query: any, @Res() res: any) {
-    const frontendUrl = (process.env.FRONTEND_URL || 'http://localhost:3000').trim();
     if (query.status !== 'success') {
-      return res.redirect(`${frontendUrl}/checkout?orderId=${encodeURIComponent(query.orderId || '')}&status=failed`);
+      return res.redirect(303, this.checkoutUrl(query.orderId,
+        query.status === 'cancel' ? 'cancelled' : 'failed'));
     }
-    const result: any = await this.paymentsService.completeGatewayPayment('BKASH', query);
-    return res.redirect(`${frontendUrl}/payment/success?orderId=${encodeURIComponent(result.orderId)}`);
+    return this.finishAtBrowser('BKASH', query, query.orderId, res);
+  }
+
+  private get site() {
+    return (process.env.FRONTEND_URL || 'http://localhost:3000')
+      .split(',')[0].trim().replace(/\/$/, '');
+  }
+
+  private checkoutUrl(orderId: unknown, status: string) {
+    const id = typeof orderId === 'string' ? orderId : '';
+    return id
+      ? `${this.site}/checkout?orderId=${encodeURIComponent(id)}&status=${status}`
+      : `${this.site}/payment/fail`;
+  }
+
+  /** The customer is looking at this request, so it always ends on a page
+   *  that says what to do next, never on an error text. */
+  private async finishAtBrowser(
+    method: 'SSLCOMMERZ' | 'BKASH', body: any, orderId: unknown, res: any,
+  ) {
+    try {
+      const result: any = await this.paymentsService.completeGatewayPayment(method, body);
+      return res.redirect(303,
+        `${this.site}/payment/success?orderId=${encodeURIComponent(result.orderId)}`);
+    } catch (err: any) {
+      // No answer from the payment company: the money may have been taken.
+      // That page keeps checking, and recheckOpenPayments settles it.
+      if (err instanceof GatewayUnreachable && typeof orderId === 'string' && orderId) {
+        return res.redirect(303,
+          `${this.site}/payment/success?orderId=${encodeURIComponent(orderId)}`);
+      }
+      return res.redirect(303, this.checkoutUrl(orderId, 'failed'));
+    }
   }
 
   @Post('nagad/callback')

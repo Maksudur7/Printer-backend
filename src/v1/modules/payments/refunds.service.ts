@@ -7,7 +7,7 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { PrismaService } from '../../shared/prisma/prisma.service';
-import { gatewayConfig, GatewayMethod } from './gateways';
+import { envValue, gatewayConfig, GatewayMethod, stripeConfigured } from './gateways';
 import { emitAnalyticsEvent } from '../../common/monitoring';
 import { money, subMoney, toPaisa } from '../../common/money';
 
@@ -85,7 +85,7 @@ export function manualRefundReason(method: string): string | null {
     return 'Cash payment: return cash at the counter, then manual-confirm.';
   }
   if (m === 'STRIPE') {
-    return process.env.STRIPE_SECRET_KEY
+    return stripeConfigured()
       ? null
       : 'Stripe is not configured (STRIPE_SECRET_KEY missing): refund manually, then manual-confirm.';
   }
@@ -294,7 +294,7 @@ export class RefundsService {
     }
     const stripe =
       this.stripeClient ||
-      new (require('stripe'))(process.env.STRIPE_SECRET_KEY);
+      new (require('stripe'))(envValue('STRIPE_SECRET_KEY'));
     const payment = row.paymentId
       ? await this.prisma.payment.findUnique({ where: { id: row.paymentId } })
       : null;

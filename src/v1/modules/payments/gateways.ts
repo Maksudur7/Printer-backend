@@ -23,7 +23,18 @@ export interface GatewayConfig {
   missing: string[];
 }
 
-const env = (k: string) => (process.env[k] || '').trim();
+/** Text copied from .env.example is not a key: it must not switch a method on. */
+const PLACEHOLDER = /^(your[_-]|change[_-]?me|replace[_-]|x{3,}$|<)/i;
+
+/** An environment value, or '' when unset or still the example text. */
+export function envValue(name: string): string {
+  const value = (process.env[name] || '').trim();
+  return PLACEHOLDER.test(value) ? '' : value;
+}
+
+export const stripeConfigured = () => !!envValue('STRIPE_SECRET_KEY');
+
+const env = envValue;
 const truthy = (k: string) => ['true', '1', 'yes'].includes(env(k).toLowerCase());
 
 export function gatewayConfig(method: GatewayMethod): GatewayConfig {
@@ -63,7 +74,7 @@ export function availableShopMethods(
     BKASH: gatewayConfig('BKASH').configured,
     // Payment start for Nagad is not implemented (see initGatewayPayment).
     NAGAD: false,
-    CARD: gatewayConfig('SSLCOMMERZ').configured || !!env('STRIPE_SECRET_KEY'),
+    CARD: gatewayConfig('SSLCOMMERZ').configured || stripeConfigured(),
   };
   return enabled.filter((m) => works[m]);
 }
@@ -73,7 +84,7 @@ export function amountCoversOrder(paid: any, orderTotal: any): boolean {
   return Number.isFinite(Number(paid)) && moneyCovers(paid, orderTotal);
 }
 
-export function sslcommerzInitPayload(order: any, tranId: string, appUrl: string, frontendUrl: string) {
+export function sslcommerzInitPayload(order: any, tranId: string, appUrl: string) {
   return new URLSearchParams({
     store_id: env('SSLCOMMERZ_STORE_ID'),
     store_passwd: env('SSLCOMMERZ_STORE_PASSWORD'),
@@ -81,14 +92,25 @@ export function sslcommerzInitPayload(order: any, tranId: string, appUrl: string
     currency: 'BDT',
     tran_id: tranId,
     success_url: `${appUrl}/v1/payments/sslcommerz/success`,
-    fail_url: `${frontendUrl}/checkout?orderId=${order.id}&status=failed`,
-    cancel_url: `${frontendUrl}/checkout?orderId=${order.id}&status=cancelled`,
+    // SSLCommerz POSTs the customer back, so these are server routes too.
+    fail_url: `${appUrl}/v1/payments/sslcommerz/fail`,
+    cancel_url: `${appUrl}/v1/payments/sslcommerz/cancel`,
     ipn_url: `${appUrl}/v1/payments/sslcommerz/ipn`,
     product_category: 'printing',
+    product_profile: 'general',
+    // Printed and collected at the shop: nothing is shipped.
+    shipping_method: 'NO',
+    num_of_item: '1',
+    emi_option: '0',
     product_name: `Print order ${order.id.slice(0, 8)}`,
     cus_name: order.userPhone || 'Customer',
     cus_phone: order.userPhone || '01700000000',
-    cus_email: order.userEmail || 'customer@smartprint.local',
+    // Required by SSLCommerz; customers are never asked for these.
+    cus_email: order.userEmail || env('SUPPORT_EMAIL') || 'customer@example.com',
+    cus_add1: order.kiosk?.location || 'Bangladesh',
+    cus_city: 'Dhaka',
+    cus_postcode: '1000',
+    cus_country: 'Bangladesh',
     value_a: order.id,
   });
 }

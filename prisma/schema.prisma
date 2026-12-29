@@ -210,6 +210,7 @@ model Order {
   templateJob   TemplateJob?  // 1-to-1 if created from Template Studio
   reprintLog    ReprintLog?   // 1-to-1 if this order is for a reprint
   printJobs     PrintJob[]
+  issue         OrderIssue?
 
   createdAt     DateTime      @default(now())
   updatedAt     DateTime      @updatedAt
@@ -257,6 +258,9 @@ model Payment {
   // count as revenue; only SETTLED (settledAt set) is real money.
   status        PaymentState @default(INITIATED)
   settledAt     DateTime?
+  // The shop's commission % when the money came in; null on older rows,
+  // which use the shop's current rate.
+  commissionRate Decimal?     @db.Decimal(5, 2)
   method        PaymentMethod
   transactionId String?       @unique // bKash/Nagad ID ba hardware signal ID
   refundRequests RefundRequest[]
@@ -839,4 +843,56 @@ model OtpCode {
   attempts    Int      @default(0)
   expiresAt   DateTime
   requestedAt DateTime
+}
+
+// ============================================================================
+// AFTER THE PRINT: customer problems, shop accounts, shops asking to join
+// ============================================================================
+
+/// "Something is wrong with my print", sent from the tracking page.
+model OrderIssue {
+  id         String    @id @default(uuid())
+  orderId    String    @unique
+  order      Order     @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  kioskId    String
+  reason     String // see issues.service.ts ISSUE_REASONS
+  note       String?
+  status     String    @default("OPEN") // OPEN | RESOLVED
+  resolution String? // REPRINTED | REFUNDED | EXPLAINED
+  resolvedBy String?
+  resolvedAt DateTime?
+  createdAt  DateTime  @default(now())
+
+  @@index([status, createdAt])
+  @@index([kioskId, status])
+}
+
+/// Money that actually moved between a shop and the platform.
+model ShopSettlement {
+  id         String   @id @default(uuid())
+  kioskId    String
+  direction  String // FROM_SHOP | TO_SHOP
+  amount     Decimal  @db.Decimal(12, 2)
+  method     String // CASH | BKASH | NAGAD | BANK
+  reference  String?
+  note       String?
+  recordedBy String?
+  createdAt  DateTime @default(now())
+
+  @@index([kioskId, createdAt])
+}
+
+/// A shop owner who asked to join from the /for-shops page.
+model ShopLead {
+  id        String   @id @default(uuid())
+  shopName  String
+  ownerName String
+  phone     String   @unique
+  area      String
+  note      String?
+  status    String   @default("NEW") // NEW | CONTACTED | JOINED | CLOSED
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([status, createdAt])
 }
