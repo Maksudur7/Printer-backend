@@ -44,6 +44,8 @@ export interface DayEndPayment {
   orderId: string;
   kioskId: string;
   serviceType?: string;
+  /** Commission % fixed when it was paid; missing = the shop's rate now. */
+  commissionRate?: MoneyInput | null;
 }
 
 export interface DayEndSummary {
@@ -76,6 +78,7 @@ export function summarizeDayEnd(
   const orderIds = new Set<string>();
   let cashPaisa = 0;
   let gatewayPaisa = 0;
+  const byRate = new Map<number, MoneyInput[]>();
   for (const p of payments) {
     const paisa = toPaisa(p.amount);
     byMethod[p.method] = addMoney(byMethod[p.method] || 0, p.amount);
@@ -86,11 +89,15 @@ export function summarizeDayEnd(
       );
     }
     orderIds.add(p.orderId);
+    const rate = money(p.commissionRate ?? commissionRate);
+    byRate.set(rate, [...(byRate.get(rate) ?? []), p.amount]);
     if (p.method === 'CASH') cashPaisa += paisa;
     else gatewayPaisa += paisa;
   }
   const gross = fromPaisa(cashPaisa + gatewayPaisa);
-  const commission = percentOf(gross, commissionRate);
+  const commission = addMoney(
+    ...[...byRate].map(([rate, amounts]) => percentOf(addMoney(...amounts), rate)),
+  );
   const net = subMoney(commission, fromPaisa(gatewayPaisa));
   return {
     kioskId,

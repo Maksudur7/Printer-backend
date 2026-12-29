@@ -4,6 +4,7 @@ import {
   UnauthorizedException,
   Logger,
 } from '@nestjs/common';
+import { addMoney } from '../../common/money';
 import { PrismaService } from '../../shared/prisma/prisma.service';
 import { CreateCustomerDto } from './dto/create-customer.dto';
 import {
@@ -332,7 +333,8 @@ export class CustomerService {
         name: customer.name,
         email: customer.email,
         totalJobs: customer.totalJobs,
-        totalSpent: customer.totalSpent,
+        totalSpent: addMoney(...customer.orders
+          .filter((o) => o.paymentStatus === 'COMPLETED').map((o) => o.paidAmount)),
         lastVisitAt: customer.lastVisitAt,
         createdAt: customer.createdAt,
       },

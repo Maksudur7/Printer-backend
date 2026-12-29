@@ -1,6 +1,7 @@
-import { Controller, Get, Param, Query, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import { ReportsService } from './reports.service';
+import { ShopAccountsService } from './shop-accounts.service';
 import { KioskOrAdminGuard } from '../../shared/guards/kiosk-auth.guard';
 import { JwtAuthGuard } from '../../shared/guards/jwt-auth.guard';
 import { RolesGuard, Roles } from '../../shared/guards/roles.guard';
@@ -9,7 +10,38 @@ import { OrderAccessGuard } from '../../shared/guards/order-access';
 /** Admin JWT (any/all kiosks) or kiosk secret (own kiosk only). */
 @Controller('v1/reports')
 export class ReportsController {
-  constructor(private readonly reports: ReportsService) {}
+  constructor(
+    private readonly reports: ReportsService,
+    private readonly accounts: ShopAccountsService,
+  ) {}
+
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('ADMIN', 'SUPER_ADMIN')
+  @Get('insights')
+  insights(@Query('days') days?: string) {
+    return this.accounts.insights(days);
+  }
+
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('ADMIN', 'SUPER_ADMIN')
+  @Get('shop-accounts')
+  shopAccounts() {
+    return this.accounts.all();
+  }
+
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('ADMIN', 'SUPER_ADMIN')
+  @Get('settlements')
+  settlements(@Query('kioskId') kioskId?: string) {
+    return this.accounts.settlements(kioskId);
+  }
+
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('ADMIN', 'SUPER_ADMIN')
+  @Post('settlements')
+  recordSettlement(@Req() req: any, @Body() body: any) {
+    return this.accounts.record(body, req.user?.email);
+  }
 
   @UseGuards(KioskOrAdminGuard)
   @Get('day-end')

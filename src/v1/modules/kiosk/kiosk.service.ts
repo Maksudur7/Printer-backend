@@ -5,7 +5,7 @@ import { UpdateKioskStatusDto } from './dto/update-kiosk.dto';
 import * as QRCode from 'qrcode';
 import { KioskStatus } from '@prisma/client';
 import * as crypto from 'crypto';
-import { addMoney, money } from '../../common/money';
+import { money } from '../../common/money';
 import {
   parsePaymentMethods,
   parsePriceOverrides,
@@ -217,14 +217,16 @@ export class KioskService {
     const kiosks = all.filter(k => !k.deletedAt);
     const online = kiosks.filter(k => k.status === 'ONLINE').length;
     const errors = kiosks.filter(k => ['OUT_OF_PAPER', 'OUT_OF_INK', 'SYSTEM_ERROR'].includes(k.status)).length;
-    // Money a removed shop earned still counts.
-    const totalRev = addMoney(...all.map((k) => k.totalRevenue ?? 0));
+    // What customers paid and kept paid; a removed shop's orders count too.
+    const paid = await this.prisma.order.aggregate({
+      where: { paymentStatus: 'COMPLETED' }, _sum: { paidAmount: true },
+    });
 
     return {
         totalDevices: kiosks.length,
         onlineCount: online,
         errorCount: errors,
-        totalRevenue: totalRev,
+        totalRevenue: money(paid._sum.paidAmount ?? 0),
         devices: kiosks.map(publicKiosk)
     };
   }

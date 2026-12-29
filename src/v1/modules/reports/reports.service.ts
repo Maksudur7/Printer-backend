@@ -139,6 +139,7 @@ export class ReportsService {
         orderId: p.orderId,
         kioskId: key,
         serviceType: p.order?.serviceType,
+        commissionRate: p.commissionRate,
       });
       byKioskPayments.set(key, list);
     }

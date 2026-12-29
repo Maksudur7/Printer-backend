@@ -19,6 +19,7 @@ import { normalizeBdPhoneNumber } from '../../common/utils/phone.util';
 import { sanitizeSoftwareVersion } from '../config/shop-config';
 import { syncPrinters } from '../kiosk/printer-sync';
 import { isDuplicateSocketEvent } from '../../common/socket-dedupe';
+import { sendSms, smsConfigured } from '../../shared/sms/sms';
 import { decimalsToNumbers, money } from '../../common/money';
 
 @Injectable()
@@ -371,7 +372,8 @@ export class PrintGateway implements OnGatewayInit, OnGatewayConnection, OnGatew
       return { success: true, duplicate: true };
     }
     const order = await this.prisma.order.findUnique({
-      where: { id: data.orderId }, select: { kioskId: true, paymentStatus: true, printStatus: true } }).catch(() => null);
+      where: { id: data.orderId }, select: { kioskId: true, paymentStatus: true, printStatus: true,
+        orderNumber: true, userPhone: true, customer: { select: { phone: true } } } }).catch(() => null);
     if (!order || order.kioskId !== client?.data?.deviceId) {
       this.logger.warn(`print:status rejected for order ${data?.orderId}`);
       return;
@@ -422,9 +424,27 @@ export class PrintGateway implements OnGatewayInit, OnGatewayConnection, OnGatew
       }
       this.server.to(client.data.deviceId)
         .emit(`order:${data.orderId}:status`, { status: data.status });
+      if (data.status === 'COMPLETED' && order.printStatus !== 'COMPLETED') {
+        this.textReady(order);
+      }
     } catch (error) {
       this.logger.error(`Failed to update order status: ${error.message}`);
     }
+  }
+
+  /** "Come and collect it." Off unless SMS_READY_ENABLED=true: each text
+   *  costs money. Never holds up or fails the print. */
+  private textReady(order: {
+    orderNumber: number; userPhone: string | null; customer: { phone: string } | null;
+  }) {
+    if (process.env.SMS_READY_ENABLED !== 'true' || !smsConfigured()) return;
+    let phone: string;
+    try {
+      phone = normalizeBdPhoneNumber(order.customer?.phone ?? order.userPhone ?? '');
+    } catch {
+      return; // no usable number was given
+    }
+    void sendSms(phone, `SmartPrint: order #${order.orderNumber} is printed. Please collect it from the shop.`);
   }
 
   // ─── Photo Job Events ─────────────────────────────────────────────────────

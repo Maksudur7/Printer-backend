@@ -20,11 +20,14 @@ function setup(row: any = shop()) {
   const prisma: any = {
     kiosk: {
       findUnique: jest.fn(async () => row),
-      findMany: jest.fn(async () => [shop({ totalRevenue: 5 }), removed()]),
+      findMany: jest.fn(async () => [shop(), removed()]),
       update: write,
       create: jest.fn(),
     },
-    order: { count: jest.fn(async () => 0) },
+    order: {
+      count: jest.fn(async () => 0),
+      aggregate: jest.fn(async () => ({ _sum: { paidAmount: 5 } })),
+    },
   };
   return { prisma, service: new KioskService(prisma) };
 }

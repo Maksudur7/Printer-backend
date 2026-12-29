@@ -1,0 +1,16 @@
+# HTTPS certificates are fetched and renewed by Caddy itself.
+{$DOMAIN} {
+	encode zstd gzip
+	# Straight to the server, so rate limits see each customer's own address.
+	handle_path /api/* {
+		reverse_proxy backend:5000
+	}
+	handle {
+		reverse_proxy web:3000
+	}
+}
+
+# Shop PCs and payment companies.
+api.{$DOMAIN} {
+	reverse_proxy backend:5000
+}

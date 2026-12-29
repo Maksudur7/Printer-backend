@@ -25,6 +25,8 @@ import { TemplatesModule } from './v1/modules/templates/templates.module';
 import { TemplateStudioModule } from './v1/modules/template-studio/template-studio.module';
 import { ReportsModule } from './v1/modules/reports/reports.module';
 import { SuitsModule } from './v1/modules/suits/suits.module';
+import { IssuesModule } from './v1/modules/issues/issues.module';
+import { ShopLeadsModule } from './v1/modules/shop-leads/shop-leads.module';
 import { PrismaModule } from './v1/shared/prisma/prisma.module';
 import { StorageModule } from './v1/shared/storage/storage.module';
 
@@ -52,8 +54,10 @@ import { StorageModule } from './v1/shared/storage/storage.module';
     MaintenanceModule,  // Automated Backup, Retention & Recovery
     TemplatesModule,    // Template library (CV/application/letter/legal/official/design)
     TemplateStudioModule, // Template orders: paid -> agent render -> print
-    ReportsModule,
-    SuitsModule,      // Day-end report, job history, queue estimate
+    ReportsModule,      // Day-end report, job history, queue estimate, shop accounts
+    SuitsModule,
+    IssuesModule,       // Customer problem reports
+    ShopLeadsModule,    // Shops asking to join
   ],
   controllers: [AppController],
   providers: [

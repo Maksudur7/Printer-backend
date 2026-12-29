@@ -1,5 +1,6 @@
 import { Injectable, BadRequestException, Logger, Optional } from '@nestjs/common';
 import * as crypto from 'crypto';
+import { sendSms, smsConfigured } from '../../shared/sms/sms';
 import { PrismaService } from '../../shared/prisma/prisma.service';
 
 const LIFETIME_MS = 5 * 60_000;
@@ -23,7 +24,7 @@ function isLocalSite(): boolean {
  * Phone OTP for job search/reprint privacy.
  * - 6-digit code, hashed, kept in the database (5 min), max 5 attempts,
  *   1 request / 60s / phone.
- * - SMS via env webhook (SMS_WEBHOOK_URL POST {phone,message}); without it,
+ * - SMS through shared/sms (Alpha SMS or a webhook); without either, an
  *   honest not-configured error unless OTP_DEV_MODE=true on a local site
  *   (code returned in response and logged).
  * - Verified phone gets a 15-min HMAC search token.
@@ -84,19 +85,8 @@ export class OtpService {
     await this.rows.upsert({ where: { phone }, create: { phone, ...fresh }, update: fresh });
     const forget = () => this.rows.deleteMany({ where: { phone } });
 
-    const webhook = process.env.SMS_WEBHOOK_URL;
-    if (webhook) {
-      let res: Response;
-      try {
-        res = await fetch(webhook, { method: 'POST', headers: { 'Content-Type': 'application/json',
-          ...(process.env.SMS_WEBHOOK_TOKEN ? { Authorization: `Bearer ${process.env.SMS_WEBHOOK_TOKEN}` } : {}) },
-          body: JSON.stringify({ phone, message: `SmartPrint OTP: ${code} (5 min)` }),
-          signal: AbortSignal.timeout(10000) });
-      } catch {
-        await forget();
-        throw new BadRequestException('SMS sending failed');
-      }
-      if (!res.ok) {
+    if (smsConfigured()) {
+      if (!(await sendSms(phone, `SmartPrint OTP: ${code} (5 min)`))) {
         await forget();
         throw new BadRequestException('SMS sending failed');
       }
@@ -108,7 +98,7 @@ export class OtpService {
       return { success: true, message: 'OTP generated (dev mode)', devCode: code };
     }
     await forget();
-    throw new BadRequestException('SMS OTP is not configured (set SMS_WEBHOOK_URL) or use customer PIN');
+    throw new BadRequestException('SMS OTP is not configured (set ALPHA_SMS_API_KEY or SMS_WEBHOOK_URL) or use customer PIN');
   }
 
   async verifyOtp(phone: string, code: string): Promise<string> {
