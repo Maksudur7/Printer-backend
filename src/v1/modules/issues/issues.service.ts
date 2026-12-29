@@ -69,7 +69,9 @@ export class IssuesService {
         },
       },
     });
-    return rows.map(({ order, ...issue }) => ({
+    return rows.map(({ order, ...issue }) => {
+      const phone = order.customer?.phone ?? order.userPhone ?? null;
+      return {
       ...issue,
       orderNumber: order.orderNumber,
       serviceType: order.serviceType,
@@ -79,8 +81,11 @@ export class IssuesService {
       printStatus: order.printStatus,
       shopName: order.kiosk?.name ?? null,
       customerName: order.customer?.name ?? null,
-      phone: order.customer?.phone ?? order.userPhone ?? null,
-    }));
+      // Like the cash list: a shop PC sees the last four digits only.
+      phoneLast4: phone?.slice(-4) ?? null,
+      ...(req.kiosk ? {} : { phone }),
+      };
+    });
   }
 
   async resolve(req: any, id: string, resolutionRaw: unknown) {

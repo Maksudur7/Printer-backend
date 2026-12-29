@@ -27,7 +27,7 @@ export function storageFileUrl(relPath?: string | null): string | null {
 /** Frontend photo-studio vocabulary (must match FE PHOTO_TYPES/BG_THEMES
  *  and the image-edit-ai preset/backdrop names). */
 export const PHOTO_PRESETS = [
-  'passport', 'nid', 'stamp', 'job', 'us_visa', '4r', 'family_4r', 'frame_8x10',
+  'passport', 'nid', 'bd_passport_45x55', 'stamp', 'job', 'us_visa', '4r', 'family_4r', 'frame_8x10',
 ] as const;
 export const PHOTO_TYPES = ['single', 'family'] as const;
 export const BACKDROP_STYLES = [
@@ -48,6 +48,8 @@ const PRESET_MAP: Record<string, {
 }> = {
   passport:    { photoCategory: 'passport',    layoutPreset: '4_passport', sheetSize: '4R',    photoType: 'single' },
   nid:         { photoCategory: 'nid',         layoutPreset: 'nid',        sheetSize: '4R',    photoType: 'single' },
+  // Bangladesh passport form photo; name shared with the photo AI and shop PC.
+  bd_passport_45x55: { photoCategory: 'bd_passport_45x55', layoutPreset: 'bd_passport_45x55', sheetSize: '4R', photoType: 'single' },
   stamp:       { photoCategory: 'stamp',       layoutPreset: 'stamp',      sheetSize: '4R',    photoType: 'single' },
   job:         { photoCategory: 'passport',    layoutPreset: '4_passport', sheetSize: '4R',    photoType: 'single' },
   us_visa:     { photoCategory: 'visa_us',     layoutPreset: 'us_visa',    sheetSize: '4R',    photoType: 'single' },
