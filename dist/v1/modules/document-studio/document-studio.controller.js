@@ -21,13 +21,14 @@ const document_studio_service_1 = require("./document-studio.service");
 const create_document_job_dto_1 = require("./dto/create-document-job.dto");
 const reprint_document_job_dto_1 = require("./dto/reprint-document-job.dto");
 const idempotency_interceptor_1 = require("../../common/idempotency.interceptor");
+const order_access_1 = require("../../shared/guards/order-access");
 let DocumentStudioController = class DocumentStudioController {
     documentStudioService;
     constructor(documentStudioService) {
         this.documentStudioService = documentStudioService;
     }
     async createJob(dto) {
-        return this.documentStudioService.createDocumentJob(dto);
+        return (0, order_access_1.withOrderKey)(await this.documentStudioService.createDocumentJob(dto));
     }
     async uploadOutput(jobId, file, kind, req) {
         return this.documentStudioService.uploadOutput(jobId, req.kiosk?.deviceId, file, kind);
@@ -42,7 +43,7 @@ let DocumentStudioController = class DocumentStudioController {
         return this.documentStudioService.findByIdPublic(jobId);
     }
     async reprint(token, dto) {
-        return this.documentStudioService.reprint(token, dto);
+        return (0, order_access_1.withOrderKey)(await this.documentStudioService.reprint(token, dto));
     }
     async getTypes() {
         return this.documentStudioService.getTypes();
@@ -90,6 +91,7 @@ __decorate([
     __metadata("design:returntype", Promise)
 ], DocumentStudioController.prototype, "getByToken", null);
 __decorate([
+    (0, common_1.UseGuards)(order_access_1.OrderAccessGuard),
     (0, common_1.Get)('job/:jobId'),
     __param(0, (0, common_1.Param)('jobId')),
     __metadata("design:type", Function),

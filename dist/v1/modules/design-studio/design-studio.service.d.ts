@@ -20,7 +20,9 @@ export declare class DesignStudioService {
         jobId: string;
         token: string;
         orderId: string;
-        customer: any;
+        customer: {
+            id: any;
+        } | null;
         totalAmount: number;
         renderQueued: boolean;
         job: any;
@@ -43,12 +45,12 @@ export declare class DesignStudioService {
             updatedAt: Date;
             phone: string;
             email: string | null;
+            notes: string | null;
             pinHash: string | null;
             totalJobs: number;
             totalSpent: import("@prisma/client-runtime-utils").Decimal;
             lastVisitAt: Date | null;
             isBlocked: boolean;
-            notes: string | null;
         } | null;
         order: {
             kioskId: string;
@@ -56,24 +58,24 @@ export declare class DesignStudioService {
             id: string;
             createdAt: Date;
             updatedAt: Date;
+            paymentStatus: import("@prisma/client").$Enums.PaymentStatus;
+            paidAmount: import("@prisma/client-runtime-utils").Decimal;
             orderNumber: number;
+            pageCount: number | null;
+            copyCount: number;
+            totalAmount: import("@prisma/client-runtime-utils").Decimal | null;
+            userPhone: string | null;
             customerId: string | null;
             userId: string | null;
             userEmail: string | null;
-            userPhone: string | null;
             filePath: string | null;
             fileUrl: string | null;
             fileName: string | null;
-            pageCount: number | null;
-            copyCount: number;
             isColor: boolean;
             isDuplex: boolean;
             orientation: string;
             paperSize: string;
             fitMode: string;
-            totalAmount: import("@prisma/client-runtime-utils").Decimal | null;
-            paidAmount: import("@prisma/client-runtime-utils").Decimal;
-            paymentStatus: import("@prisma/client").$Enums.PaymentStatus;
             printStatus: import("@prisma/client").$Enums.PrintStatus;
         } | null;
     } & {
@@ -84,11 +86,11 @@ export declare class DesignStudioService {
         id: string;
         createdAt: Date;
         updatedAt: Date;
-        customerId: string | null;
         copyCount: number;
-        paperSize: string;
         totalAmount: import("@prisma/client-runtime-utils").Decimal;
         token: string;
+        customerId: string | null;
+        paperSize: string;
         unitPrice: import("@prisma/client-runtime-utils").Decimal;
         reprintCount: number;
         lastReprintAt: Date | null;

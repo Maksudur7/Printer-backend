@@ -27,10 +27,11 @@ export declare class PricingController {
     constructor(configService: ConfigService);
     getPricing(kiosk?: string): Promise<{
         paymentMethods: ("CASH" | "BKASH" | "NAGAD" | "CARD")[];
+        availablePaymentMethods: ("CASH" | "BKASH" | "NAGAD" | "CARD")[];
         priceOverrides: import("./shop-config").ShopPriceOverrides | null;
         locks: import("./shop-config").ShopLocks | null;
         shopLocked: boolean;
-        lockedFeatures: ("photo" | "upload" | "design" | "document" | "templates" | "suit" | "reprint")[];
+        lockedFeatures: ("design" | "document" | "photo" | "upload" | "templates" | "suit" | "reprint")[];
         priceLocked: boolean;
         paymentLocked: boolean;
         printerRoles: Record<string, string>;
@@ -42,12 +43,14 @@ export declare class PricingController {
             deviceId: string;
             name: string | null;
             locked: boolean;
-            lockedFeatures: ("photo" | "upload" | "design" | "document" | "templates" | "suit" | "reprint")[];
+            lockedFeatures: ("design" | "document" | "photo" | "upload" | "templates" | "suit" | "reprint")[];
             featureLocks: Record<string, boolean>;
+            online: boolean;
             priceLocked: boolean;
             paymentLocked: boolean;
             paymentMethods: ("CASH" | "BKASH" | "NAGAD" | "CARD")[];
             printerRoles: Record<string, string>;
+            printOptions: import("./print-options").PrintOptions;
         } | null;
         currency: string;
         updatedAt: string | Date | null;

@@ -58,6 +58,7 @@ const path = __importStar(require("path"));
 const storage_service_1 = require("../../shared/storage/storage.service");
 const design_pricing_1 = require("./design-pricing");
 const app_config_1 = require("../config/app-config");
+const retention_1 = require("../../common/retention");
 let DesignStudioService = DesignStudioService_1 = class DesignStudioService {
     prisma;
     printGateway;
@@ -93,7 +94,7 @@ let DesignStudioService = DesignStudioService_1 = class DesignStudioService {
             if (/Path$/.test(k))
                 delete rest[k];
         return { ...rest,
-            customer: customer ? { id: customer.id, name: customer.name ?? null } : null,
+            customer: customer ? { id: customer.id } : null,
             order: order ? { id: order.id, orderNumber: order.orderNumber,
                 paymentStatus: order.paymentStatus, printStatus: order.printStatus,
                 totalAmount: order.totalAmount } : null };
@@ -202,7 +203,7 @@ let DesignStudioService = DesignStudioService_1 = class DesignStudioService {
             jobId: designJob.id,
             token: designJob.token,
             orderId: order.id,
-            customer,
+            customer: customer ? { id: customer.id } : null,
             totalAmount,
             renderQueued,
             job: this.sanitize(designJob),
@@ -210,6 +211,9 @@ let DesignStudioService = DesignStudioService_1 = class DesignStudioService {
     }
     async triggerRender(jobId) {
         const job = await this.findById(jobId);
+        if ((0, retention_1.detailsErased)(job.designData, job.createdAt, 'designs')) {
+            throw new common_1.BadRequestException(retention_1.DETAILS_ERASED_MESSAGE);
+        }
         const kiosk = await this.resolveKiosk(job.kioskId);
         await this.prisma.designJob.update({
             where: { id: jobId },
@@ -284,6 +288,10 @@ let DesignStudioService = DesignStudioService_1 = class DesignStudioService {
         }
         if (!this.fileAvailable(relativePrintPath)) {
             throw new common_1.BadRequestException('প্রিন্ট PDF সার্ভারে খুঁজে পাওয়া যায়নি। পুনরায় রেন্ডার করতে হবে।');
+        }
+        const minQty = Math.min((0, design_pricing_1.designMinQuantity)(job.serviceType), job.copyCount || Infinity);
+        if ((Number(dto.copyCount) || minQty) < minQty) {
+            throw new common_1.BadRequestException(`সর্বনিম্ন অর্ডার ${minQty} কপি`);
         }
         const appConfig = await (0, app_config_1.loadAppConfigStrict)(this.prisma, kiosk.deviceId);
         const priced = (0, design_pricing_1.designTotal)(job.serviceType, Number(dto.copyCount) || job.copyCount || 100, job.paperSize, job.isDoubleSide, appConfig.designPrices[String(job.serviceType).toUpperCase()]);

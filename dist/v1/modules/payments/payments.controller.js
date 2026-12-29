@@ -16,11 +16,13 @@ exports.PaymentsController = void 0;
 const common_1 = require("@nestjs/common");
 const payments_service_1 = require("./payments.service");
 const refunds_service_1 = require("./refunds.service");
+const gateway_client_1 = require("./gateway-client");
 const jwt_auth_guard_1 = require("../../shared/guards/jwt-auth.guard");
 const roles_guard_1 = require("../../shared/guards/roles.guard");
 const kiosk_auth_guard_1 = require("../../shared/guards/kiosk-auth.guard");
 const throttler_1 = require("@nestjs/throttler");
 const idempotency_interceptor_1 = require("../../common/idempotency.interceptor");
+const order_access_1 = require("../../shared/guards/order-access");
 let PaymentsController = class PaymentsController {
     paymentsService;
     refundsService;
@@ -61,18 +63,42 @@ let PaymentsController = class PaymentsController {
     async sslcommerzIpn(body) {
         return this.paymentsService.completeGatewayPayment('SSLCOMMERZ', body);
     }
-    async sslcommerzSuccess(body, res) {
-        const result = await this.paymentsService.completeGatewayPayment('SSLCOMMERZ', body);
-        const frontendUrl = (process.env.FRONTEND_URL || 'http://localhost:3000').trim();
-        return res.redirect(`${frontendUrl}/payment/success?orderId=${encodeURIComponent(result.orderId)}`);
+    sslcommerzSuccess(body, res) {
+        return this.finishAtBrowser('SSLCOMMERZ', body, body?.value_a, res);
+    }
+    sslcommerzFail(body, res) {
+        return res.redirect(303, this.checkoutUrl(body?.value_a, 'failed'));
+    }
+    sslcommerzCancel(body, res) {
+        return res.redirect(303, this.checkoutUrl(body?.value_a, 'cancelled'));
     }
     async bkashCallback(query, res) {
-        const frontendUrl = (process.env.FRONTEND_URL || 'http://localhost:3000').trim();
         if (query.status !== 'success') {
-            return res.redirect(`${frontendUrl}/checkout?orderId=${encodeURIComponent(query.orderId || '')}&status=failed`);
+            return res.redirect(303, this.checkoutUrl(query.orderId, query.status === 'cancel' ? 'cancelled' : 'failed'));
         }
-        const result = await this.paymentsService.completeGatewayPayment('BKASH', query);
-        return res.redirect(`${frontendUrl}/payment/success?orderId=${encodeURIComponent(result.orderId)}`);
+        return this.finishAtBrowser('BKASH', query, query.orderId, res);
+    }
+    get site() {
+        return (process.env.FRONTEND_URL || 'http://localhost:3000')
+            .split(',')[0].trim().replace(/\/$/, '');
+    }
+    checkoutUrl(orderId, status) {
+        const id = typeof orderId === 'string' ? orderId : '';
+        return id
+            ? `${this.site}/checkout?orderId=${encodeURIComponent(id)}&status=${status}`
+            : `${this.site}/payment/fail`;
+    }
+    async finishAtBrowser(method, body, orderId, res) {
+        try {
+            const result = await this.paymentsService.completeGatewayPayment(method, body);
+            return res.redirect(303, `${this.site}/payment/success?orderId=${encodeURIComponent(result.orderId)}`);
+        }
+        catch (err) {
+            if (err instanceof gateway_client_1.GatewayUnreachable && typeof orderId === 'string' && orderId) {
+                return res.redirect(303, `${this.site}/payment/success?orderId=${encodeURIComponent(orderId)}`);
+            }
+            return res.redirect(303, this.checkoutUrl(orderId, 'failed'));
+        }
     }
     async nagadCallback(body) {
         return this.paymentsService.completeGatewayPayment('NAGAD', body);
@@ -86,6 +112,7 @@ let PaymentsController = class PaymentsController {
     async cashPending(req, kioskId, limit, includeUnmarked, maxAgeDays) {
         return this.paymentsService.listCashPending({
             kioskScope: req.kiosk?.deviceId,
+            fullPhone: !req.kiosk,
             kioskId,
             limit: limit ? parseInt(limit, 10) : undefined,
             includeUnmarked: includeUnmarked === 'true',
@@ -123,6 +150,7 @@ exports.PaymentsController = PaymentsController;
 __decorate([
     (0, throttler_1.Throttle)({ default: { limit: 20, ttl: 60000 } }),
     (0, common_1.UseInterceptors)(idempotency_interceptor_1.IdempotencyInterceptor),
+    (0, common_1.UseGuards)(order_access_1.OrderAccessGuard),
     (0, common_1.Post)('initiate'),
     __param(0, (0, common_1.Body)()),
     __metadata("design:type", Function),
@@ -132,6 +160,7 @@ __decorate([
 __decorate([
     (0, throttler_1.Throttle)({ default: { limit: 20, ttl: 60000 } }),
     (0, common_1.UseInterceptors)(idempotency_interceptor_1.IdempotencyInterceptor),
+    (0, common_1.UseGuards)(order_access_1.OrderAccessGuard),
     (0, common_1.Post)('init/:orderId'),
     __param(0, (0, common_1.Param)('orderId')),
     __param(1, (0, common_1.Body)()),
@@ -142,6 +171,7 @@ __decorate([
 __decorate([
     (0, throttler_1.Throttle)({ default: { limit: 20, ttl: 60000 } }),
     (0, common_1.UseInterceptors)(idempotency_interceptor_1.IdempotencyInterceptor),
+    (0, common_1.UseGuards)(order_access_1.OrderAccessGuard),
     (0, common_1.Post)('cash-intent'),
     __param(0, (0, common_1.Body)()),
     __metadata("design:type", Function),
@@ -149,7 +179,7 @@ __decorate([
     __metadata("design:returntype", Promise)
 ], PaymentsController.prototype, "cashIntent", null);
 __decorate([
-    (0, common_1.UseGuards)(kiosk_auth_guard_1.KioskOrAdminGuard),
+    (0, common_1.UseGuards)(kiosk_auth_guard_1.KioskAuthGuard),
     (0, common_1.Post)('cash-confirm'),
     __param(0, (0, common_1.Body)()),
     __param(1, (0, common_1.Req)()),
@@ -179,8 +209,24 @@ __decorate([
     __param(1, (0, common_1.Res)()),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", [Object, Object]),
-    __metadata("design:returntype", Promise)
+    __metadata("design:returntype", void 0)
 ], PaymentsController.prototype, "sslcommerzSuccess", null);
+__decorate([
+    (0, common_1.Post)('sslcommerz/fail'),
+    __param(0, (0, common_1.Body)()),
+    __param(1, (0, common_1.Res)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, Object]),
+    __metadata("design:returntype", void 0)
+], PaymentsController.prototype, "sslcommerzFail", null);
+__decorate([
+    (0, common_1.Post)('sslcommerz/cancel'),
+    __param(0, (0, common_1.Body)()),
+    __param(1, (0, common_1.Res)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, Object]),
+    __metadata("design:returntype", void 0)
+], PaymentsController.prototype, "sslcommerzCancel", null);
 __decorate([
     (0, common_1.Get)('bkash/callback'),
     __param(0, (0, common_1.Query)()),

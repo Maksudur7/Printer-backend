@@ -29,7 +29,7 @@ function storageFileUrl(relPath) {
     return `${appUrl}/uploads/${clean}`;
 }
 exports.PHOTO_PRESETS = [
-    'passport', 'nid', 'stamp', 'job', 'us_visa', '4r', 'family_4r', 'frame_8x10',
+    'passport', 'nid', 'bd_passport_45x55', 'stamp', 'job', 'us_visa', '4r', 'family_4r', 'frame_8x10',
 ];
 exports.PHOTO_TYPES = ['single', 'family'];
 exports.BACKDROP_STYLES = [
@@ -41,6 +41,7 @@ exports.PHOTO_PAPERS = [
 const PRESET_MAP = {
     passport: { photoCategory: 'passport', layoutPreset: '4_passport', sheetSize: '4R', photoType: 'single' },
     nid: { photoCategory: 'nid', layoutPreset: 'nid', sheetSize: '4R', photoType: 'single' },
+    bd_passport_45x55: { photoCategory: 'bd_passport_45x55', layoutPreset: 'bd_passport_45x55', sheetSize: '4R', photoType: 'single' },
     stamp: { photoCategory: 'stamp', layoutPreset: 'stamp', sheetSize: '4R', photoType: 'single' },
     job: { photoCategory: 'passport', layoutPreset: '4_passport', sheetSize: '4R', photoType: 'single' },
     us_visa: { photoCategory: 'visa_us', layoutPreset: 'us_visa', sheetSize: '4R', photoType: 'single' },

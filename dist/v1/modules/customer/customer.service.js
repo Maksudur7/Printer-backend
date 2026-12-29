@@ -12,6 +12,7 @@ var CustomerService_1;
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.CustomerService = void 0;
 const common_1 = require("@nestjs/common");
+const money_1 = require("../../common/money");
 const prisma_service_1 = require("../../shared/prisma/prisma.service");
 const phone_util_1 = require("../../common/utils/phone.util");
 let CustomerService = CustomerService_1 = class CustomerService {
@@ -46,7 +47,12 @@ let CustomerService = CustomerService_1 = class CustomerService {
         return publicCustomer;
     }
     async create(dto) {
-        return this.findOrCreate(dto.phone, dto.name, dto.email, dto.pin);
+        const phone = (0, phone_util_1.normalizeBdPhoneNumber)(dto.phone);
+        const existing = await this.prisma.customer.findUnique({ where: { phone } });
+        if (existing)
+            return { id: existing.id };
+        const { id } = await this.findOrCreate(dto.phone, dto.name, dto.email, dto.pin);
+        return { id };
     }
     async searchByPhone(rawPhone) {
         const normalized = (0, phone_util_1.normalizeBdPhoneNumber)(rawPhone);
@@ -264,7 +270,8 @@ let CustomerService = CustomerService_1 = class CustomerService {
                 name: customer.name,
                 email: customer.email,
                 totalJobs: customer.totalJobs,
-                totalSpent: customer.totalSpent,
+                totalSpent: (0, money_1.addMoney)(...customer.orders
+                    .filter((o) => o.paymentStatus === 'COMPLETED').map((o) => o.paidAmount)),
                 lastVisitAt: customer.lastVisitAt,
                 createdAt: customer.createdAt,
             },

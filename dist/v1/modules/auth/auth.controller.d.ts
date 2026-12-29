@@ -15,7 +15,7 @@ export declare class AuthController {
             isApproved: boolean;
         };
     }>;
-    login(dto: LoginDto): Promise<{
+    login(dto: LoginDto, req: any, res: any): Promise<Omit<{
         token: string;
         user: {
             id: string;
@@ -24,11 +24,12 @@ export declare class AuthController {
             role: import("@prisma/client").$Enums.UserRole;
             isApproved: boolean;
         };
-    }>;
-    logout(req: any): Promise<{
+    }, "token">>;
+    private signedIn;
+    logout(req: any, res: any): Promise<{
         message: string;
     }>;
-    changePassword(req: any, dto: ChangePasswordDto): Promise<{
+    changePassword(req: any, dto: ChangePasswordDto, res: any): Promise<Omit<{
         message: string;
         token: string;
         user: {
@@ -38,8 +39,9 @@ export declare class AuthController {
             role: import("@prisma/client").$Enums.UserRole;
             isApproved: boolean;
         };
-    }>;
+    }, "token">>;
     forgotPassword(dto: ForgotPasswordDto): Promise<{
+        emailEnabled: boolean;
         message: string;
     }>;
     resetPassword(dto: ResetPasswordDto): Promise<{

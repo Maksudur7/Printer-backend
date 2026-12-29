@@ -84,6 +84,7 @@ export declare class AuthService {
     }>;
     private createResetToken;
     forgotPassword(emailRaw: string): Promise<{
+        emailEnabled: boolean;
         message: string;
     }>;
     issueResetLink(actor: {

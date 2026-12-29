@@ -10,6 +10,7 @@ exports.normalizeDocumentPaper = normalizeDocumentPaper;
 exports.designSheets = designSheets;
 exports.designChargedUnitPrice = designChargedUnitPrice;
 exports.designChargedTotal = designChargedTotal;
+exports.templatePriceKey = templatePriceKey;
 exports.templateTotal = templateTotal;
 exports.envDesignBase = envDesignBase;
 exports.envDocumentBase = envDocumentBase;
@@ -97,8 +98,47 @@ function designChargedUnitPrice(serviceType, doubleSide, baseOverride) {
 function designChargedTotal(serviceType, copyCount, doubleSide, baseOverride) {
     return designTotal(serviceType, copyCount, normalizeDesignPaper(serviceType), doubleSide, baseOverride);
 }
-function templateTotal(copyCount, isColor, baseOverride) {
-    return documentTotal('GENERAL_TYPING', 1, copyCount, isColor, baseOverride);
+const DESIGN_TEMPLATE_KEYS = {
+    'visiting-card': 'VISITING_CARD',
+    'id-card-student': 'ID_CARD_STUDENT',
+    'id-card-office': 'ID_CARD_OFFICE',
+    'id-card-member': 'ID_CARD_OFFICE',
+    'shop-signboard': 'BANNER',
+    'invitation-wedding': 'WEDDING_CARD',
+    'invitation-milad': 'MILAD_CARD',
+    'cash-memo': 'CASH_MEMO',
+    invoice: 'INVOICE',
+};
+function templatePriceKey(template) {
+    const category = String(template?.category ?? '').toLowerCase();
+    const sub = String(template?.subcategory ?? '').toLowerCase();
+    if (category === 'design') {
+        const key = DESIGN_TEMPLATE_KEYS[sub] ??
+            (sub.startsWith('banner-') ? 'BANNER'
+                : sub.startsWith('poster-') ? 'POSTER'
+                    : sub.startsWith('leaflet-') ? 'LEAFLET'
+                        : null);
+        if (key)
+            return { table: 'design', key };
+    }
+    if (category === 'cv') {
+        return { table: 'document', key: sub === 'marriage-biodata' ? 'BIODATA' : 'CV_RESUME' };
+    }
+    if (category === 'legal') {
+        return { table: 'document', key: sub.startsWith('affidavit') ? 'AFFIDAVIT' : 'LEGAL_DEED' };
+    }
+    return { table: 'document', key: 'GENERAL_TYPING' };
+}
+function templateTotal(template, copyCount, isColor, prices) {
+    const { table, key } = templatePriceKey(template);
+    const priced = table === 'design'
+        ? designChargedTotal(key, copyCount, false, prices.designPrices[key])
+        : documentTotal(key, 1, copyCount, isColor, prices.documentPrices[key]);
+    return {
+        unitPrice: priced.unitPrice,
+        copyCount: priced.copyCount,
+        totalAmount: priced.totalAmount,
+    };
 }
 function envDesignBase(serviceType) {
     const key = String(serviceType || '').toUpperCase();

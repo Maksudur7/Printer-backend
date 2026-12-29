@@ -14,6 +14,7 @@ var __param = (this && this.__param) || function (paramIndex, decorator) {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.AuthController = void 0;
 const common_1 = require("@nestjs/common");
+const session_1 = require("../../shared/guards/session");
 const throttler_1 = require("@nestjs/throttler");
 const auth_service_1 = require("./auth.service");
 const auth_dto_1 = require("./dto/auth.dto");
@@ -30,14 +31,23 @@ let AuthController = class AuthController {
     register(dto) {
         return this.authService.register(dto);
     }
-    login(dto) {
-        return this.authService.login(dto);
+    async login(dto, req, res) {
+        return this.signedIn(await this.authService.login(dto), req, res);
     }
-    logout(req) {
-        return this.authService.logout(req.user);
+    signedIn(result, req, res) {
+        if (!result?.token)
+            return result;
+        (0, session_1.writeSessionCookie)(req, res, result.token);
+        const { token, ...rest } = result;
+        return (0, session_1.isWebApp)(req) ? rest : result;
     }
-    changePassword(req, dto) {
-        return this.authService.changePassword(req.user, dto.currentPassword, dto.newPassword);
+    async logout(req, res) {
+        const result = await this.authService.logout(req.user);
+        (0, session_1.writeSessionCookie)(req, res, '');
+        return result;
+    }
+    async changePassword(req, dto, res) {
+        return this.signedIn(await this.authService.changePassword(req.user, dto.currentPassword, dto.newPassword), req, res);
     }
     forgotPassword(dto) {
         return this.authService.forgotPassword(dto.email);
@@ -90,18 +100,21 @@ __decorate([
     (0, throttler_1.Throttle)({ default: { limit: 5, ttl: 60000 } }),
     (0, common_1.Post)('login'),
     __param(0, (0, common_1.Body)()),
+    __param(1, (0, common_1.Req)()),
+    __param(2, (0, common_1.Res)({ passthrough: true })),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [auth_dto_1.LoginDto]),
-    __metadata("design:returntype", void 0)
+    __metadata("design:paramtypes", [auth_dto_1.LoginDto, Object, Object]),
+    __metadata("design:returntype", Promise)
 ], AuthController.prototype, "login", null);
 __decorate([
     (0, common_1.UseGuards)(jwt_auth_guard_1.JwtAuthGuard),
     (0, jwt_auth_guard_1.AllowUnapproved)(),
     (0, common_1.Post)('logout'),
     __param(0, (0, common_1.Req)()),
+    __param(1, (0, common_1.Res)({ passthrough: true })),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [Object]),
-    __metadata("design:returntype", void 0)
+    __metadata("design:paramtypes", [Object, Object]),
+    __metadata("design:returntype", Promise)
 ], AuthController.prototype, "logout", null);
 __decorate([
     (0, throttler_1.Throttle)({ default: { limit: 5, ttl: 60000 } }),
@@ -109,9 +122,10 @@ __decorate([
     (0, common_1.Post)('change-password'),
     __param(0, (0, common_1.Req)()),
     __param(1, (0, common_1.Body)()),
+    __param(2, (0, common_1.Res)({ passthrough: true })),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [Object, auth_dto_1.ChangePasswordDto]),
-    __metadata("design:returntype", void 0)
+    __metadata("design:paramtypes", [Object, auth_dto_1.ChangePasswordDto, Object]),
+    __metadata("design:returntype", Promise)
 ], AuthController.prototype, "changePassword", null);
 __decorate([
     (0, throttler_1.Throttle)({ default: { limit: 5, ttl: 60000 } }),

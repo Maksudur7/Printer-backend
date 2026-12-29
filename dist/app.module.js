@@ -33,6 +33,9 @@ const maintenance_module_1 = require("./v1/modules/maintenance/maintenance.modul
 const templates_module_1 = require("./v1/modules/templates/templates.module");
 const template_studio_module_1 = require("./v1/modules/template-studio/template-studio.module");
 const reports_module_1 = require("./v1/modules/reports/reports.module");
+const suits_module_1 = require("./v1/modules/suits/suits.module");
+const issues_module_1 = require("./v1/modules/issues/issues.module");
+const shop_leads_module_1 = require("./v1/modules/shop-leads/shop-leads.module");
 const prisma_module_1 = require("./v1/shared/prisma/prisma.module");
 const storage_module_1 = require("./v1/shared/storage/storage.module");
 let AppModule = class AppModule {
@@ -64,6 +67,9 @@ exports.AppModule = AppModule = __decorate([
             templates_module_1.TemplatesModule,
             template_studio_module_1.TemplateStudioModule,
             reports_module_1.ReportsModule,
+            suits_module_1.SuitsModule,
+            issues_module_1.IssuesModule,
+            shop_leads_module_1.ShopLeadsModule,
         ],
         controllers: [app_controller_1.AppController],
         providers: [

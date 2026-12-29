@@ -9,7 +9,9 @@ export declare class DesignStudioController {
         jobId: string;
         token: string;
         orderId: string;
-        customer: any;
+        customer: {
+            id: any;
+        } | null;
         totalAmount: number;
         renderQueued: boolean;
         job: any;

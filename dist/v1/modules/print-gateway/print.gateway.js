@@ -1,10 +1,43 @@
 "use strict";
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
 var __decorate = (this && this.__decorate) || function (decorators, target, key, desc) {
     var c = arguments.length, r = c < 3 ? target : desc === null ? desc = Object.getOwnPropertyDescriptor(target, key) : desc, d;
     if (typeof Reflect === "object" && typeof Reflect.decorate === "function") r = Reflect.decorate(decorators, target, key, desc);
     else for (var i = decorators.length - 1; i >= 0; i--) if (d = decorators[i]) r = (c < 3 ? d(r) : c > 3 ? d(target, key, r) : d(target, key)) || r;
     return c > 3 && r && Object.defineProperty(target, key, r), r;
 };
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
 var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
@@ -16,6 +49,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.PrintGateway = void 0;
 const websockets_1 = require("@nestjs/websockets");
 const socket_io_1 = require("socket.io");
+const QRCode = __importStar(require("qrcode"));
 const common_1 = require("@nestjs/common");
 const prisma_service_1 = require("../../shared/prisma/prisma.service");
 const kiosk_auth_guard_1 = require("../../shared/guards/kiosk-auth.guard");
@@ -25,6 +59,7 @@ const phone_util_1 = require("../../common/utils/phone.util");
 const shop_config_1 = require("../config/shop-config");
 const printer_sync_1 = require("../kiosk/printer-sync");
 const socket_dedupe_1 = require("../../common/socket-dedupe");
+const sms_1 = require("../../shared/sms/sms");
 const money_1 = require("../../common/money");
 let PrintGateway = PrintGateway_1 = class PrintGateway {
     prisma;
@@ -37,29 +72,42 @@ let PrintGateway = PrintGateway_1 = class PrintGateway {
         this.prisma = prisma;
         this.storage = storage;
     }
-    async handleConnection(client) {
+    afterInit(server) {
+        server.use((client, next) => {
+            this.authenticate(client)
+                .then((reason) => {
+                if (!reason)
+                    return next();
+                this.logger.warn(`Kiosk WS rejected (${reason}): ${client.id}`);
+                next(new Error(reason));
+            })
+                .catch((e) => {
+                this.logger.error(`Kiosk WS auth failed: ${e?.message ?? e}`);
+                next(new Error('kiosk auth unavailable'));
+            });
+        });
+    }
+    async authenticate(client) {
         const token = client.handshake.auth?.token ||
             client.handshake.headers?.['x-kiosk-token'];
         const deviceId = client.handshake.auth?.deviceId ||
             client.handshake.query?.deviceId;
-        const reject = (reason) => {
-            this.logger.warn(`Kiosk WS rejected (${reason}): ${client.id}`);
-            client.emit('auth_error', { success: false, error: reason });
-            client.disconnect(true);
-        };
         if (!deviceId)
-            return reject('deviceId is required');
+            return 'deviceId is required';
         if (!token)
-            return reject('kiosk token is required');
+            return 'kiosk token is required';
         const kiosk = await this.prisma.kiosk.findUnique({ where: { deviceId: String(deviceId) } });
         if (!kiosk)
-            return reject('unknown kiosk');
+            return 'unknown kiosk';
         if (!kiosk.apiSecret)
-            return reject('kiosk secret not provisioned; admin must rotate/provision it');
+            return 'kiosk secret not provisioned; admin must rotate/provision it';
         if (!(0, kiosk_auth_guard_1.timingSafeEqualStr)(String(token), kiosk.apiSecret))
-            return reject('invalid kiosk token');
+            return 'invalid kiosk token';
         client.data.deviceId = String(deviceId);
-        this.logger.log(`Kiosk connected: ${client.id} (device: ${deviceId})`);
+        return null;
+    }
+    handleConnection(client) {
+        this.logger.log(`Kiosk connected: ${client.id} (device: ${client.data.deviceId})`);
     }
     safeRelPath(raw, exts) {
         const clean = String(raw || '').replace(/\\/g, '/').replace(/^\/+/, '');
@@ -181,11 +229,11 @@ let PrintGateway = PrintGateway_1 = class PrintGateway {
             return;
         }
         this.kioskSockets.set(deviceId, client.id);
-        client.join(deviceId);
+        void client.join(deviceId);
         try {
             const frontendUrl = (process.env.FRONTEND_URL || 'http://localhost:3000').trim();
-            const scanUrl = `${frontendUrl.replace(/\/$/, '')}/upload?deviceId=${encodeURIComponent(deviceId)}`;
-            const qrCodeUrl = `https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=${encodeURIComponent(scanUrl)}`;
+            const scanUrl = `${frontendUrl.replace(/\/$/, '')}/?kiosk=${encodeURIComponent(deviceId)}`;
+            const qrCodeUrl = await QRCode.toDataURL(scanUrl);
             this.logger.log(`Generated QR for Kiosk ${deviceId}: ${scanUrl}`);
             const kiosk = await this.prisma.kiosk.upsert({
                 where: { deviceId },
@@ -200,8 +248,7 @@ let PrintGateway = PrintGateway_1 = class PrintGateway {
                     name: name || `Kiosk ${deviceId}`,
                     status: 'ONLINE',
                     qrCodeUrl,
-                    paperLevel: 100,
-                    inkLevel: 100,
+                    lastHeartbeat: new Date(),
                     ...(softwareVersion ? { softwareVersion } : {}),
                 },
             });
@@ -277,7 +324,8 @@ let PrintGateway = PrintGateway_1 = class PrintGateway {
             return { success: true, duplicate: true };
         }
         const order = await this.prisma.order.findUnique({
-            where: { id: data.orderId }, select: { kioskId: true, paymentStatus: true, printStatus: true }
+            where: { id: data.orderId }, select: { kioskId: true, paymentStatus: true, printStatus: true,
+                orderNumber: true, userPhone: true, customer: { select: { phone: true } } }
         }).catch(() => null);
         if (!order || order.kioskId !== client?.data?.deviceId) {
             this.logger.warn(`print:status rejected for order ${data?.orderId}`);
@@ -308,12 +356,41 @@ let PrintGateway = PrintGateway_1 = class PrintGateway {
                     data: { status: data.status },
                 }).catch(() => null);
             }
+            if (data.status === 'COMPLETED') {
+                const done = { status: 'COMPLETED' };
+                await this.prisma.photoJob?.updateMany({
+                    where: { orderId: data.orderId,
+                        status: { notIn: ['NEEDS_REVIEW', 'REJECTED', 'COMPLETED'] } },
+                    data: done,
+                }).catch(() => null);
+                for (const model of ['designJob', 'documentJob']) {
+                    await this.prisma[model]?.updateMany({
+                        where: { orderId: data.orderId, status: { notIn: ['COMPLETED'] } },
+                        data: done,
+                    }).catch(() => null);
+                }
+            }
             this.server.to(client.data.deviceId)
                 .emit(`order:${data.orderId}:status`, { status: data.status });
+            if (data.status === 'COMPLETED' && order.printStatus !== 'COMPLETED') {
+                this.textReady(order);
+            }
         }
         catch (error) {
             this.logger.error(`Failed to update order status: ${error.message}`);
         }
+    }
+    textReady(order) {
+        if (process.env.SMS_READY_ENABLED !== 'true' || !(0, sms_1.smsConfigured)())
+            return;
+        let phone;
+        try {
+            phone = (0, phone_util_1.normalizeBdPhoneNumber)(order.customer?.phone ?? order.userPhone ?? '');
+        }
+        catch {
+            return;
+        }
+        void (0, sms_1.sendSms)(phone, `SmartPrint: order #${order.orderNumber} is printed. Please collect it from the shop.`);
     }
     async handlePhotoJobProcessed(data, client) {
         const existing = await this.ownedJob('photoJob', data?.jobId, client);
@@ -325,7 +402,8 @@ let PrintGateway = PrintGateway_1 = class PrintGateway {
             return;
         if (['REJECTED', 'COMPLETED'].includes(existing.status))
             return;
-        const needsReview = data.needsReview === true || data.status === 'NEEDS_REVIEW';
+        const needsReview = existing.previewFlagged === true ||
+            data.needsReview === true || data.status === 'NEEDS_REVIEW';
         const reviewReasons = Array.isArray(data.reviewReasons)
             ? data.reviewReasons.filter((r) => typeof r === 'string').slice(0, 20)
             : [];

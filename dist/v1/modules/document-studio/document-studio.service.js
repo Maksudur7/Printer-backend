@@ -58,6 +58,7 @@ const path = __importStar(require("path"));
 const storage_service_1 = require("../../shared/storage/storage.service");
 const design_pricing_1 = require("../design-studio/design-pricing");
 const app_config_1 = require("../config/app-config");
+const retention_1 = require("../../common/retention");
 let DocumentStudioService = DocumentStudioService_1 = class DocumentStudioService {
     prisma;
     printGateway;
@@ -93,7 +94,7 @@ let DocumentStudioService = DocumentStudioService_1 = class DocumentStudioServic
             if (/Path$/.test(k))
                 delete rest[k];
         return { ...rest,
-            customer: customer ? { id: customer.id, name: customer.name ?? null } : null,
+            customer: customer ? { id: customer.id } : null,
             order: order ? { id: order.id, orderNumber: order.orderNumber,
                 paymentStatus: order.paymentStatus, printStatus: order.printStatus,
                 totalAmount: order.totalAmount } : null };
@@ -205,7 +206,7 @@ let DocumentStudioService = DocumentStudioService_1 = class DocumentStudioServic
             jobId: documentJob.id,
             token: documentJob.token,
             orderId: order.id,
-            customer,
+            customer: customer ? { id: customer.id } : null,
             totalAmount,
             renderQueued,
             job: this.sanitize(documentJob),
@@ -213,6 +214,9 @@ let DocumentStudioService = DocumentStudioService_1 = class DocumentStudioServic
     }
     async triggerRender(jobId) {
         const job = await this.findById(jobId);
+        if ((0, retention_1.detailsErased)(job.docData, job.createdAt, 'documents')) {
+            throw new common_1.BadRequestException(retention_1.DETAILS_ERASED_MESSAGE);
+        }
         const kiosk = await this.resolveKiosk(job.kioskId);
         await this.prisma.documentJob.update({
             where: { id: jobId },

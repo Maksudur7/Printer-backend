@@ -68,6 +68,7 @@ const image_upload_util_1 = require("../../common/utils/image-upload.util");
 const common_2 = require("@nestjs/common");
 const app_config_1 = require("../config/app-config");
 const shop_config_1 = require("../config/shop-config");
+const STALLED_PHOTO_MINUTES = 10;
 let PhotoStudioService = PhotoStudioService_1 = class PhotoStudioService {
     prisma;
     printGateway;
@@ -199,6 +200,22 @@ let PhotoStudioService = PhotoStudioService_1 = class PhotoStudioService {
             thumbnailStoredPath = (0, path_util_1.toStorageRelativePath)(finalOriginalFullPath);
         }
         const originalImagePath = (0, path_util_1.toStorageRelativePath)(finalOriginalFullPath);
+        let restoreImagePath = null;
+        const restore = /^data:image\/jpeg;base64,([A-Za-z0-9+/=]+)$/.exec(dto.restoreImage || '');
+        if (dto.needsReview === 'true' && restore) {
+            const bytes = Buffer.from(restore[1], 'base64');
+            if ((0, image_upload_util_1.sniffImageFormat)(bytes.subarray(0, 64)) === 'jpeg') {
+                const full = path.join(targetDir, `${token}_restore.jpg`);
+                fs.writeFileSync(full, bytes);
+                restoreImagePath = (0, path_util_1.toStorageRelativePath)(full);
+            }
+        }
+        if (this.storage?.s3Configured?.()) {
+            await this.storage.saveFile(originalImagePath, fs.readFileSync(finalOriginalFullPath), fileExt === '.png' ? 'image/png' : 'image/jpeg');
+            if (restoreImagePath) {
+                await this.storage.saveFile(restoreImagePath, fs.readFileSync(path.join(targetDir, `${token}_restore.jpg`)), 'image/jpeg');
+            }
+        }
         const copyCount = (0, studio_pricing_1.clampCopies)(dto.copyCount);
         const settings = (0, studio_pricing_1.resolvePhotoOrderSettings)(dto);
         const base4R = appConfig.photo4RPrice;
@@ -209,7 +226,7 @@ let PhotoStudioService = PhotoStudioService_1 = class PhotoStudioService {
                 kioskId: kiosk.deviceId,
                 customerId: customer?.id ?? null,
                 serviceType: 'PHOTO_STUDIO',
-                filePath: originalImagePath,
+                filePath: null,
                 fileUrl: null,
                 fileName: file.originalname,
                 copyCount,
@@ -220,6 +237,7 @@ let PhotoStudioService = PhotoStudioService_1 = class PhotoStudioService {
                 printStatus: 'WAITING_FOR_PAYMENT',
             },
         });
+        const preEdited = dto.preEdited === 'true';
         const photoJob = await this.prisma.photoJob.create({
             data: {
                 token,
@@ -229,7 +247,9 @@ let PhotoStudioService = PhotoStudioService_1 = class PhotoStudioService {
                 originalImagePath,
                 thumbnailPath: thumbnailStoredPath,
                 bgColor: dto.bgColor || '#FFFFFF',
-                bgRemoved: true,
+                bgRemoved: !preEdited,
+                previewFlagged: dto.needsReview === 'true',
+                restoreImagePath,
                 suitType: dto.suitType || 'none',
                 layoutPreset: settings.layoutPreset,
                 govtPreset: settings.govtPreset,
@@ -246,7 +266,7 @@ let PhotoStudioService = PhotoStudioService_1 = class PhotoStudioService {
                 status: 'PROCESSING',
             },
         });
-        this.printGateway.emitToKiosk(kiosk.deviceId, 'process_photo_job', {
+        this.sendToShop(kiosk.deviceId, {
             jobId: photoJob.id,
             token: photoJob.token,
             orderId: order.id,
@@ -272,7 +292,7 @@ let PhotoStudioService = PhotoStudioService_1 = class PhotoStudioService {
                 customHeightMm: dto.customHeightMm ? Number(dto.customHeightMm) : undefined,
                 sheetSize: settings.sheetSize,
                 copyCount,
-                autoCorrect: dto.autoCorrect !== false,
+                autoCorrect: !preEdited && dto.autoCorrect !== false,
             },
         });
         return {
@@ -281,9 +301,17 @@ let PhotoStudioService = PhotoStudioService_1 = class PhotoStudioService {
             jobId: photoJob.id,
             token: photoJob.token,
             orderId: order.id,
-            customer,
-            job: photoJob,
+            customer: customer ? { id: customer.id } : null,
+            job: this.sanitizePublic(photoJob),
         };
+    }
+    sendToShop(deviceId, payload) {
+        if (payload.settings?.bgRemoved === false)
+            payload.settings.suitType = 'none';
+        if (payload.imagePath && this.storage) {
+            payload.imageUrl = this.storage.getSignedUrl(payload.imagePath, 6 * 3600, deviceId);
+        }
+        return this.printGateway.emitToKiosk(deviceId, 'process_photo_job', payload);
     }
     async findByToken(token) {
         return this.sanitizePublic(await this.findByTokenRaw(token));
@@ -296,7 +324,7 @@ let PhotoStudioService = PhotoStudioService_1 = class PhotoStudioService {
             if (/Path$/.test(k))
                 delete rest[k];
         return { ...rest,
-            customer: customer ? { id: customer.id, name: customer.name ?? null } : null,
+            customer: customer ? { id: customer.id } : null,
             order: order ? { id: order.id, orderNumber: order.orderNumber,
                 paymentStatus: order.paymentStatus, printStatus: order.printStatus,
                 totalAmount: order.totalAmount } : null };
@@ -372,21 +400,21 @@ let PhotoStudioService = PhotoStudioService_1 = class PhotoStudioService {
             : kind === 'thumbnail'
                 ? { thumbnailPath: key }
                 : { sheetImagePath: key };
-        if (needsReview)
+        const flagged = needsReview || job.previewFlagged === true;
+        if (flagged)
             data.status = 'NEEDS_REVIEW';
-        else if (kind !== 'thumbnail')
+        else if (kind === 'sheet')
             data.status = 'READY';
         const updated = await this.prisma.photoJob.update({
             where: { id: jobId },
             data,
         });
-        const printKey = kind === 'sheet' ? key
-            : kind === 'processed' && !job.sheetImagePath ? key : null;
+        const printKey = kind === 'sheet' ? key : null;
         if (job.orderId && printKey) {
             await this.prisma.order.update({ where: { id: job.orderId },
                 data: { filePath: printKey } }).catch(() => null);
         }
-        if (printKey && !needsReview && updated.status === 'READY') {
+        if (printKey && !flagged && updated.status === 'READY') {
             await this.printGateway.dispatchIfPaid?.({ ...job, orderId: job.orderId }, printKey, 'PHOTO_STUDIO')
                 ?.catch(() => null);
         }
@@ -429,29 +457,49 @@ let PhotoStudioService = PhotoStudioService_1 = class PhotoStudioService {
             processedUrl: this.signedPreviewUrl(job.processedImagePath, job.kioskId),
             sheetUrl: this.signedPreviewUrl(job.sheetImagePath, job.kioskId),
             originalUrl: this.signedPreviewUrl(job.originalImagePath, job.kioskId),
+            restoreUrl: this.signedPreviewUrl(job.restoreImagePath, job.kioskId),
+            bgColor: job.bgColor ?? '#FFFFFF',
+            bgRemoved: job.bgRemoved !== false,
             createdAt: job.createdAt,
             updatedAt: job.updatedAt,
         };
     }
     async listNeedsReview(kioskScope) {
-        const jobs = await this.prisma.photoJob.findMany({
-            where: {
-                status: 'NEEDS_REVIEW',
-                ...(kioskScope ? { kioskId: kioskScope } : {}),
-            },
-            include: {
-                customer: { select: { name: true, phone: true } },
-                order: {
-                    select: {
-                        id: true, orderNumber: true, paymentStatus: true,
-                        printStatus: true, totalAmount: true, paperSize: true,
-                    },
+        const scope = kioskScope ? { kioskId: kioskScope } : {};
+        const include = {
+            customer: { select: { name: true, phone: true } },
+            order: {
+                select: {
+                    id: true, orderNumber: true, paymentStatus: true,
+                    printStatus: true, totalAmount: true, paperSize: true,
                 },
             },
+        };
+        const jobs = await this.prisma.photoJob.findMany({
+            where: { status: 'NEEDS_REVIEW', ...scope },
+            include,
             orderBy: { createdAt: 'asc' },
             take: 100,
         });
-        return { jobs: jobs.map((j) => this.reviewJobView(j)), count: jobs.length };
+        const cutoff = new Date(Date.now() - STALLED_PHOTO_MINUTES * 60_000);
+        const stalled = await this.prisma.photoJob.findMany({
+            where: {
+                ...scope,
+                order: { paymentStatus: 'COMPLETED', printStatus: { not: 'COMPLETED' } },
+                OR: [
+                    { status: 'FAILED' },
+                    { status: 'PROCESSING', updatedAt: { lt: cutoff } },
+                ],
+            },
+            include,
+            orderBy: { createdAt: 'asc' },
+            take: 100,
+        });
+        return {
+            jobs: jobs.map((j) => this.reviewJobView(j)),
+            count: jobs.length,
+            stalled: stalled.map((j) => this.reviewJobView(j)),
+        };
     }
     async loadReviewJob(jobId, kioskScope) {
         const job = await this.prisma.photoJob.findUnique({
@@ -470,9 +518,13 @@ let PhotoStudioService = PhotoStudioService_1 = class PhotoStudioService {
     }
     async approveReviewJob(jobId, kioskScope) {
         const job = await this.loadReviewJob(jobId, kioskScope);
+        if (job.status === 'NEEDS_REVIEW' &&
+            !(job.sheetImagePath || job.processedImagePath)) {
+            throw new common_1.ConflictException('This photo has no processed sheet yet; process it again before approving');
+        }
         const claimed = await this.prisma.photoJob.updateMany({
             where: { id: jobId, status: 'NEEDS_REVIEW' },
-            data: { status: 'READY' },
+            data: { status: 'READY', previewFlagged: false },
         });
         if (claimed.count === 0) {
             const fresh = await this.loadReviewJob(jobId, kioskScope);
@@ -504,6 +556,47 @@ let PhotoStudioService = PhotoStudioService_1 = class PhotoStudioService {
             status: fresh.status,
             job: this.reviewJobView(fresh),
         };
+    }
+    async touchUp(jobId, file, kioskScope) {
+        if (!file?.buffer?.length)
+            throw new common_1.BadRequestException('ছবি দিন');
+        const job = await this.loadReviewJob(jobId, kioskScope);
+        if (job.status !== 'NEEDS_REVIEW') {
+            throw new common_1.ConflictException(`Photo job is ${job.status}; only NEEDS_REVIEW jobs can be touched up`);
+        }
+        const format = (0, image_upload_util_1.sniffImageFormat)(file.buffer.subarray(0, 64));
+        if (format !== 'jpeg' && format !== 'png') {
+            throw new common_1.BadRequestException('Only a JPG or PNG picture is accepted');
+        }
+        const day = new Date().toISOString().slice(0, 10).replace(/-/g, '/');
+        const key = `photos/originals/${day}/${job.token}_touch_${Date.now()}.${format === 'png' ? 'png' : 'jpg'}`;
+        if (this.storage) {
+            await this.storage.saveFile(key, file.buffer, file.mimetype);
+        }
+        else {
+            const abs = (0, path_util_1.toStorageAbsolutePath)(key);
+            fs.mkdirSync(path.dirname(abs), { recursive: true });
+            fs.writeFileSync(abs, file.buffer);
+        }
+        await this.prisma.photoJob.update({
+            where: { id: jobId },
+            data: {
+                originalImagePath: key,
+                sheetImagePath: null,
+                processedImagePath: null,
+                bgRemoved: false,
+                previewFlagged: false,
+                brightness: 0, contrast: 0, saturation: 0, sharpness: 0, smoothing: 0,
+                status: 'PROCESSING',
+            },
+        });
+        if (job.orderId) {
+            await this.prisma.order.update({
+                where: { id: job.orderId }, data: { filePath: null },
+            }).catch(() => null);
+        }
+        await this.triggerProcessing(jobId);
+        return { success: true, jobId, status: 'PROCESSING' };
     }
     async rejectReviewJob(jobId, kioskScope, reason) {
         const job = await this.loadReviewJob(jobId, kioskScope);
@@ -540,8 +633,7 @@ let PhotoStudioService = PhotoStudioService_1 = class PhotoStudioService {
         };
     }
     async dispatchApprovedPrint(job, order) {
-        const relPath = job.sheetImagePath || job.processedImagePath ||
-            job.originalImagePath;
+        const relPath = job.sheetImagePath || job.processedImagePath;
         await this.prisma.order.update({
             where: { id: order.id },
             data: { filePath: relPath, printStatus: 'QUEUED' },
@@ -597,7 +689,7 @@ let PhotoStudioService = PhotoStudioService_1 = class PhotoStudioService {
             where: { id: jobId },
             data: { status: 'PROCESSING' },
         });
-        this.printGateway.emitToKiosk(kiosk.deviceId, 'process_photo_job', {
+        this.sendToShop(kiosk.deviceId, {
             jobId: job.id,
             token: job.token,
             orderId: job.orderId,
@@ -646,7 +738,7 @@ let PhotoStudioService = PhotoStudioService_1 = class PhotoStudioService {
         }
         const kiosk = await this.resolveKiosk(dto.kioskId || job.kioskId);
         await (0, app_config_1.assertShopOrderAllowed)(this.prisma, kiosk.deviceId, 'reprint');
-        const relativePrintPath = job.sheetImagePath || job.processedImagePath || job.originalImagePath;
+        const relativePrintPath = job.sheetImagePath || job.processedImagePath;
         if (!relativePrintPath) {
             throw new common_1.BadRequestException('প্রিন্ট করার কোনো ইমেজ ফাইল পাওয়া যায়নি');
         }
@@ -711,6 +803,9 @@ let PhotoStudioService = PhotoStudioService_1 = class PhotoStudioService {
         if (job.order?.paymentStatus === 'COMPLETED') {
             throw new common_1.ConflictException('Order already paid; photo settings cannot be changed');
         }
+        if (job.status === 'NEEDS_REVIEW') {
+            throw new common_1.ConflictException('দোকানের কর্মী ছবিটি যাচাই করছেন; এখন বদলানো যাবে না');
+        }
         if ((0, app_config_1.isSuitRequested)(dto.suitType)) {
             await (0, app_config_1.assertServiceEnabled)(this.prisma, 'suit', job.kioskId);
         }
@@ -745,6 +840,10 @@ let PhotoStudioService = PhotoStudioService_1 = class PhotoStudioService {
             updatePayload.paperType = dto.paperType;
         if (dto.printerName !== undefined)
             updatePayload.printerName = dto.printerName;
+        if (job.bgRemoved === false && (dto.bgColor !== undefined ||
+            dto.suitType !== undefined || dto.preset !== undefined)) {
+            updatePayload.bgRemoved = true;
+        }
         if (dto.triggerProcess !== false) {
             updatePayload.status = 'PROCESSING';
         }
@@ -776,7 +875,7 @@ let PhotoStudioService = PhotoStudioService_1 = class PhotoStudioService {
         if (dto.triggerProcess !== false) {
             const kiosk = await this.resolveKiosk(updated.kioskId);
             const fullOriginalPath = (0, path_util_1.toStorageAbsolutePath)(updated.originalImagePath);
-            this.printGateway.emitToKiosk(kiosk.deviceId, 'process_photo_job', {
+            this.sendToShop(kiosk.deviceId, {
                 jobId: updated.id,
                 token: updated.token,
                 orderId: updated.orderId,
@@ -844,6 +943,29 @@ let PhotoStudioService = PhotoStudioService_1 = class PhotoStudioService {
         catch (err) {
             throw new common_1.ServiceUnavailableException(`AI Vision service unreachable (${baseUrl}): ${err?.message || err}`);
         }
+    }
+    toAiProxyError(status, body) {
+        if (status === 400 || status === 413 || status === 415) {
+            let detail;
+            try {
+                detail = JSON.parse(body)?.error;
+            }
+            catch {
+                detail = undefined;
+            }
+            return new common_1.HttpException({
+                statusCode: status,
+                code: detail?.code || 'invalid_photo',
+                message: detail?.message || 'The photo could not be processed',
+            }, status);
+        }
+        if (status === 429 || status === 503 || status === 401 || status === 403) {
+            return new common_1.ServiceUnavailableException('AI Vision service is busy or unavailable; please retry shortly');
+        }
+        if (status === 504) {
+            return new common_1.HttpException('AI processing timed out; please retry', common_1.HttpStatus.GATEWAY_TIMEOUT);
+        }
+        return new common_1.HttpException('AI processing failed', common_1.HttpStatus.BAD_GATEWAY);
     }
     async processPortraitViaAi(file, params) {
         const res = await this.processPortraitViaAiDetailed(file, params);
@@ -913,7 +1035,8 @@ let PhotoStudioService = PhotoStudioService_1 = class PhotoStudioService {
             });
             if (!res.ok) {
                 const text = await res.text().catch(() => res.statusText);
-                throw new common_1.BadRequestException(`AI Vision processing error: ${text}`);
+                this.logger.warn(`AI Vision returned ${res.status}: ${String(text).slice(0, 500)}`);
+                throw this.toAiProxyError(res.status, text);
             }
             const forwardedHeaders = {};
             const headerNames = [
@@ -948,9 +1071,13 @@ let PhotoStudioService = PhotoStudioService_1 = class PhotoStudioService {
             };
         }
         catch (err) {
-            if (err instanceof common_1.BadRequestException)
+            if (err instanceof common_1.HttpException)
                 throw err;
-            throw new common_1.ServiceUnavailableException(`AI Vision service unavailable (${baseUrl}): ${err?.message || err}`);
+            this.logger.error(`AI Vision request to ${baseUrl} failed: ${err?.message || err}`);
+            if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
+                throw new common_1.HttpException('AI processing timed out; please retry', common_1.HttpStatus.GATEWAY_TIMEOUT);
+            }
+            throw new common_1.ServiceUnavailableException('AI Vision service unavailable');
         }
         finally {
             this.aiProxyInFlight--;
@@ -988,7 +1115,8 @@ let PhotoStudioService = PhotoStudioService_1 = class PhotoStudioService {
             const ratio = w / h;
             const isPortrait = ratio >= 0.5 && ratio <= 1.25;
             return {
-                hasFace: true,
+                hasFace: null,
+                verified: false,
                 width: w,
                 height: h,
                 aspectRatio: ratio,
@@ -1024,15 +1152,8 @@ let PhotoStudioService = PhotoStudioService_1 = class PhotoStudioService {
                     throw new common_1.BadRequestException('Invalid sheet layout');
                 }
             }
-            catch (err) {
-                if (err instanceof common_1.BadRequestException)
-                    throw err;
-                layout = (0, layoutEngine_1.computeSheetLayout)({
-                    paperWidthPx: 1200,
-                    paperHeightPx: 1800,
-                    photoWidthPx: 450,
-                    photoHeightPx: 570,
-                });
+            catch {
+                throw new common_1.BadRequestException('Invalid sheet layout');
             }
         }
         else {

@@ -42,13 +42,15 @@ var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.KioskRegistrationGuard = exports.KioskOrAdminGuard = exports.KioskAuthGuard = void 0;
+exports.KioskRegistrationGuard = exports.OptionalShopGuard = exports.KioskOrAdminGuard = exports.KioskAuthGuard = void 0;
 exports.timingSafeEqualStr = timingSafeEqualStr;
 exports.resolveDeviceId = resolveDeviceId;
 const common_1 = require("@nestjs/common");
 const crypto = __importStar(require("crypto"));
 const jwt = __importStar(require("jsonwebtoken"));
 const prisma_service_1 = require("../prisma/prisma.service");
+const jwt_auth_guard_1 = require("./jwt-auth.guard");
+const session_1 = require("./session");
 function timingSafeEqualStr(a, b) {
     const ba = Buffer.from(a || '');
     const bb = Buffer.from(b || '');
@@ -134,16 +136,18 @@ let KioskOrAdminGuard = class KioskOrAdminGuard {
     }
     async canActivate(context) {
         const req = context.switchToHttp().getRequest();
-        const auth = req.headers?.authorization;
         const jwtSecret = process.env.JWT_SECRET;
-        if (auth?.startsWith('Bearer ') && jwtSecret && !req.headers?.['x-kiosk-secret']) {
+        const found = req.headers?.['x-kiosk-secret'] ? null : (0, session_1.adminTokenFrom)(req);
+        if (found && jwtSecret) {
             try {
-                const decoded = jwt.verify(auth.slice(7), jwtSecret, {
+                const decoded = jwt.verify(found.token, jwtSecret, {
                     algorithms: ['HS256'],
                 });
-                if (['ADMIN', 'SUPER_ADMIN'].includes(decoded.role) &&
-                    (decoded.isApproved || decoded.role === 'SUPER_ADMIN')) {
-                    req.user = decoded;
+                const user = await (0, jwt_auth_guard_1.verifyTokenIdentity)(this.prisma, decoded);
+                if (user &&
+                    ['ADMIN', 'SUPER_ADMIN'].includes(user.role) &&
+                    (user.isApproved || user.role === 'SUPER_ADMIN')) {
+                    req.user = user;
                     return true;
                 }
             }
@@ -158,6 +162,21 @@ exports.KioskOrAdminGuard = KioskOrAdminGuard = __decorate([
     (0, common_1.Injectable)(),
     __metadata("design:paramtypes", [prisma_service_1.PrismaService])
 ], KioskOrAdminGuard);
+let OptionalShopGuard = class OptionalShopGuard {
+    prisma;
+    constructor(prisma) {
+        this.prisma = prisma;
+    }
+    async canActivate(context) {
+        await new KioskOrAdminGuard(this.prisma).canActivate(context).catch(() => false);
+        return true;
+    }
+};
+exports.OptionalShopGuard = OptionalShopGuard;
+exports.OptionalShopGuard = OptionalShopGuard = __decorate([
+    (0, common_1.Injectable)(),
+    __metadata("design:paramtypes", [prisma_service_1.PrismaService])
+], OptionalShopGuard);
 let KioskRegistrationGuard = class KioskRegistrationGuard {
     prisma;
     constructor(prisma) {

@@ -12,6 +12,11 @@ export declare class KioskOrAdminGuard implements CanActivate {
     constructor(prisma: PrismaService);
     canActivate(context: ExecutionContext): Promise<boolean>;
 }
+export declare class OptionalShopGuard implements CanActivate {
+    private readonly prisma;
+    constructor(prisma: PrismaService);
+    canActivate(context: ExecutionContext): Promise<boolean>;
+}
 export declare class KioskRegistrationGuard implements CanActivate {
     private readonly prisma;
     constructor(prisma: PrismaService);

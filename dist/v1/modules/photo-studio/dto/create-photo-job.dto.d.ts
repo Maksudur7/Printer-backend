@@ -25,5 +25,8 @@ export declare class CreatePhotoJobDto {
     photoType?: string;
     backdropStyle?: string;
     paper?: string;
+    preEdited?: string;
+    needsReview?: string;
+    restoreImage?: string;
     clientRequestId?: string;
 }

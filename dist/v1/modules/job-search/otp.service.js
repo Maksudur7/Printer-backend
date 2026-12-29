@@ -38,14 +38,62 @@ var __importStar = (this && this.__importStar) || (function () {
         return result;
     };
 })();
+var __metadata = (this && this.__metadata) || function (k, v) {
+    if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
+};
+var __param = (this && this.__param) || function (paramIndex, decorator) {
+    return function (target, key) { decorator(target, key, paramIndex); }
+};
 var OtpService_1;
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.OtpService = void 0;
 const common_1 = require("@nestjs/common");
 const crypto = __importStar(require("crypto"));
+const sms_1 = require("../../shared/sms/sms");
+const prisma_service_1 = require("../../shared/prisma/prisma.service");
+const LIFETIME_MS = 5 * 60_000;
+const RESEND_AFTER_MS = 60_000;
+const MAX_ATTEMPTS = 5;
+function isLocalSite() {
+    return (process.env.FRONTEND_URL || 'http://localhost:3000').split(',').every((url) => {
+        try {
+            const host = new URL(url.trim()).hostname;
+            return host === 'localhost' || host.endsWith('.localhost') || host === '[::1]' ||
+                /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)\d+(\.\d+){0,2}$/.test(host);
+        }
+        catch {
+            return false;
+        }
+    });
+}
 let OtpService = OtpService_1 = class OtpService {
+    prisma;
     logger = new common_1.Logger(OtpService_1.name);
-    store = new Map();
+    memory = new Map();
+    constructor(prisma) {
+        this.prisma = prisma;
+    }
+    get rows() {
+        const table = this.prisma?.otpCode;
+        if (table)
+            return table;
+        const memory = this.memory;
+        return {
+            findUnique: async ({ where }) => memory.get(where.phone) ?? null,
+            upsert: async ({ where, create, update }) => {
+                memory.set(where.phone, memory.has(where.phone)
+                    ? { ...memory.get(where.phone), ...update } : create);
+            },
+            updateMany: async ({ where }) => {
+                const row = memory.get(where.phone);
+                if (!row || row.attempts >= where.attempts.lt)
+                    return { count: 0 };
+                row.attempts += 1;
+                return { count: 1 };
+            },
+            deleteMany: async ({ where }) => ({ count: where.phone && memory.delete(where.phone) ? 1 : 0 }),
+        };
+    }
     secret() {
         const secret = process.env.OTP_SECRET || process.env.JWT_SECRET;
         if (secret)
@@ -60,59 +108,52 @@ let OtpService = OtpService_1 = class OtpService {
     }
     async requestOtp(phone) {
         const now = Date.now();
-        for (const [k, v] of this.store) {
-            if (v.exp < now)
-                this.store.delete(k);
-        }
-        if (this.store.size > 10000) {
-            throw new common_1.BadRequestException('OTP service busy; try again later');
-        }
-        const prev = this.store.get(phone);
-        if (prev && now - prev.lastReq < 60_000) {
+        await this.rows.deleteMany({ where: { expiresAt: { lt: new Date(now) } } });
+        const prev = await this.rows.findUnique({ where: { phone } });
+        if (prev && now - new Date(prev.requestedAt).getTime() < RESEND_AFTER_MS) {
             throw new common_1.BadRequestException('OTP already sent; wait 60 seconds');
         }
         const code = String(crypto.randomInt(100000, 1000000));
-        this.store.set(phone, { hash: this.hash(phone, code), exp: now + 5 * 60_000, attempts: 0, lastReq: now });
-        const webhook = process.env.SMS_WEBHOOK_URL;
-        if (webhook) {
-            let res;
-            try {
-                res = await fetch(webhook, { method: 'POST', headers: { 'Content-Type': 'application/json',
-                        ...(process.env.SMS_WEBHOOK_TOKEN ? { Authorization: `Bearer ${process.env.SMS_WEBHOOK_TOKEN}` } : {}) },
-                    body: JSON.stringify({ phone, message: `SmartPrint OTP: ${code} (5 min)` }),
-                    signal: AbortSignal.timeout(10000) });
-            }
-            catch {
-                this.store.delete(phone);
-                throw new common_1.BadRequestException('SMS sending failed');
-            }
-            if (!res.ok) {
-                this.store.delete(phone);
+        const fresh = {
+            hash: this.hash(phone, code), attempts: 0,
+            expiresAt: new Date(now + LIFETIME_MS), requestedAt: new Date(now),
+        };
+        await this.rows.upsert({ where: { phone }, create: { phone, ...fresh }, update: fresh });
+        const forget = () => this.rows.deleteMany({ where: { phone } });
+        if ((0, sms_1.smsConfigured)()) {
+            if (!(await (0, sms_1.sendSms)(phone, `SmartPrint OTP: ${code} (5 min)`))) {
+                await forget();
                 throw new common_1.BadRequestException('SMS sending failed');
             }
             return { success: true, message: 'OTP sent via SMS' };
         }
-        if (process.env.OTP_DEV_MODE === 'true' && process.env.NODE_ENV !== 'production') {
+        if (process.env.OTP_DEV_MODE === 'true' && process.env.NODE_ENV !== 'production' &&
+            isLocalSite()) {
             this.logger.warn(`OTP_DEV_MODE code for ${phone}: ${code}`);
             return { success: true, message: 'OTP generated (dev mode)', devCode: code };
         }
-        this.store.delete(phone);
-        throw new common_1.BadRequestException('SMS OTP is not configured (set SMS_WEBHOOK_URL) or use customer PIN');
+        await forget();
+        throw new common_1.BadRequestException('SMS OTP is not configured (set ALPHA_SMS_API_KEY or SMS_WEBHOOK_URL) or use customer PIN');
     }
-    verifyOtp(phone, code) {
-        const rec = this.store.get(phone);
-        if (!rec || rec.exp < Date.now())
+    async verifyOtp(phone, code) {
+        const rec = await this.rows.findUnique({ where: { phone } });
+        if (!rec || new Date(rec.expiresAt).getTime() < Date.now()) {
             throw new common_1.BadRequestException('OTP expired; request a new one');
-        if (++rec.attempts > 5) {
-            this.store.delete(phone);
-            throw new common_1.BadRequestException('Too many OTP attempts');
         }
+        const counted = await this.rows.updateMany({
+            where: { phone, attempts: { lt: MAX_ATTEMPTS } },
+            data: { attempts: { increment: 1 } },
+        });
+        if (!counted.count)
+            throw new common_1.BadRequestException('Too many OTP attempts');
         const a = Buffer.from(rec.hash);
         const b = Buffer.from(this.hash(phone, String(code || '')));
         if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
             throw new common_1.BadRequestException('Wrong OTP');
         }
-        this.store.delete(phone);
+        const used = await this.rows.deleteMany({ where: { phone, hash: rec.hash } });
+        if (!used.count)
+            throw new common_1.BadRequestException('OTP expired; request a new one');
         return this.issueToken(phone);
     }
     issueToken(phone) {
@@ -145,6 +186,8 @@ let OtpService = OtpService_1 = class OtpService {
 };
 exports.OtpService = OtpService;
 exports.OtpService = OtpService = OtpService_1 = __decorate([
-    (0, common_1.Injectable)()
+    (0, common_1.Injectable)(),
+    __param(0, (0, common_1.Optional)()),
+    __metadata("design:paramtypes", [prisma_service_1.PrismaService])
 ], OtpService);
 //# sourceMappingURL=otp.service.js.map

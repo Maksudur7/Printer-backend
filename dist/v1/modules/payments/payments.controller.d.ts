@@ -78,11 +78,24 @@ export declare class PaymentsController {
         success: boolean;
         alreadyPaid: boolean;
         dispatched: boolean;
+        awaitingPhoto?: undefined;
+    } | {
+        message: string;
+        orderId: string;
+        success: boolean;
+        alreadyPaid: boolean;
+        dispatched: boolean;
+        awaitingPhoto: boolean;
     }>;
     paymentSuccess(session_id: string, orderId: string, res: any): Promise<any>;
     sslcommerzIpn(body: any): Promise<any>;
     sslcommerzSuccess(body: any, res: any): Promise<any>;
+    sslcommerzFail(body: any, res: any): any;
+    sslcommerzCancel(body: any, res: any): any;
     bkashCallback(query: any, res: any): Promise<any>;
+    private get site();
+    private checkoutUrl;
+    private finishAtBrowser;
     nagadCallback(body: any): Promise<any>;
     stripeWebhook(req: RawBodyRequest<Request>): Promise<{
         received: boolean;
@@ -91,6 +104,9 @@ export declare class PaymentsController {
         success: boolean;
         count: number;
         orders: {
+            createdAt: Date;
+            ageSeconds: number;
+            userPhone?: any;
             orderId: any;
             id: any;
             orderNumber: any;
@@ -110,8 +126,6 @@ export declare class PaymentsController {
             paperSize: any;
             customerName: any;
             phoneLast4: string | null;
-            createdAt: Date;
-            ageSeconds: number;
         }[];
     }>;
     createRefund(body: {
@@ -215,19 +229,21 @@ export declare class PaymentsController {
         method: import("@prisma/client").$Enums.PaymentMethod;
         amount: import("@prisma/client-runtime-utils").Decimal;
         status: import("@prisma/client").$Enums.PaymentState;
+        commissionRate: import("@prisma/client-runtime-utils").Decimal | null;
         id: string;
         createdAt: Date;
-        transactionId: string | null;
         settledAt: Date | null;
+        transactionId: string | null;
     }[]>;
     findOne(id: string): Promise<{
         orderId: string;
         method: import("@prisma/client").$Enums.PaymentMethod;
         amount: import("@prisma/client-runtime-utils").Decimal;
         status: import("@prisma/client").$Enums.PaymentState;
+        commissionRate: import("@prisma/client-runtime-utils").Decimal | null;
         id: string;
         createdAt: Date;
-        transactionId: string | null;
         settledAt: Date | null;
+        transactionId: string | null;
     }>;
 }

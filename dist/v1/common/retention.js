@@ -1,9 +1,10 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.RETENTION_DEFAULT_DAYS = void 0;
+exports.DETAILS_ERASED_MESSAGE = exports.RETENTION_DEFAULT_DAYS = void 0;
 exports.retentionDays = retentionDays;
 exports.retentionPolicy = retentionPolicy;
 exports.retentionCutoff = retentionCutoff;
+exports.detailsErased = detailsErased;
 exports.RETENTION_DEFAULT_DAYS = {
     staging: 1,
     originals: 7,
@@ -40,4 +41,9 @@ function retentionPolicy(env = process.env) {
 function retentionCutoff(key, now = new Date(), env = process.env) {
     return new Date(now.getTime() - retentionDays(key, env) * 24 * 60 * 60 * 1000);
 }
+function detailsErased(details, createdAt, key) {
+    return new Date(createdAt) < retentionCutoff(key) &&
+        Object.keys(details ?? {}).length === 0;
+}
+exports.DETAILS_ERASED_MESSAGE = 'পুরনো কাজ: আপনার লেখা তথ্য মুছে ফেলা হয়েছে। নতুন করে অর্ডার দিন।';
 //# sourceMappingURL=retention.js.map

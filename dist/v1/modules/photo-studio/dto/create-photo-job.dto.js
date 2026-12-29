@@ -41,6 +41,9 @@ class CreatePhotoJobDto {
     photoType;
     backdropStyle;
     paper;
+    preEdited;
+    needsReview;
+    restoreImage;
     clientRequestId;
 }
 exports.CreatePhotoJobDto = CreatePhotoJobDto;
@@ -77,7 +80,7 @@ __decorate([
 ], CreatePhotoJobDto.prototype, "govtPreset", void 0);
 __decorate([
     (0, class_validator_1.IsOptional)(),
-    (0, class_validator_1.IsIn)(['none', 'male_blazer', 'female_blazer', 'blazer', 'sharee', 'panjabi']),
+    (0, class_validator_1.Matches)(/^(none|male_blazer|female_blazer|blazer|sharee|panjabi|custom-[0-9a-f-]{36})$/),
     __metadata("design:type", String)
 ], CreatePhotoJobDto.prototype, "suitType", void 0);
 __decorate([
@@ -192,6 +195,21 @@ __decorate([
     (0, class_validator_1.IsIn)(studio_pricing_1.PHOTO_PAPERS),
     __metadata("design:type", String)
 ], CreatePhotoJobDto.prototype, "paper", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsIn)(['true', 'false']),
+    __metadata("design:type", String)
+], CreatePhotoJobDto.prototype, "preEdited", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsIn)(['true', 'false']),
+    __metadata("design:type", String)
+], CreatePhotoJobDto.prototype, "needsReview", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsString)(),
+    __metadata("design:type", String)
+], CreatePhotoJobDto.prototype, "restoreImage", void 0);
 __decorate([
     (0, class_validator_1.IsOptional)(),
     (0, class_validator_1.IsString)(),

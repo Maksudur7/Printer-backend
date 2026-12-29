@@ -56,7 +56,7 @@ __decorate([
 ], UpdateSettingsDto.prototype, "govtPreset", void 0);
 __decorate([
     (0, class_validator_1.IsOptional)(),
-    (0, class_validator_1.IsIn)(['none', 'male_blazer', 'female_blazer', 'blazer', 'sharee', 'panjabi']),
+    (0, class_validator_1.Matches)(/^(none|male_blazer|female_blazer|blazer|sharee|panjabi|custom-[0-9a-f-]{36})$/),
     __metadata("design:type", String)
 ], UpdateSettingsDto.prototype, "suitType", void 0);
 __decorate([

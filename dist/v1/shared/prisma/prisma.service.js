@@ -21,7 +21,7 @@ let PrismaService = class PrismaService extends client_1.PrismaClient {
             throw new Error('DATABASE_URL environment variable is not set or is empty');
         }
         const parsed = new URL(databaseUrl);
-        console.log(`✓ Database connected to host: ${parsed.host}, db: ${parsed.pathname.slice(1)}`);
+        console.log(`Database: ${parsed.host}, db: ${parsed.pathname.slice(1)}`);
         const adapter = new adapter_pg_1.PrismaPg({
             connectionString: databaseUrl,
         });

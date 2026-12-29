@@ -63,6 +63,7 @@ let FilesController = class FilesController {
         if (!key || !this.storage.verifyLocalSig(key, parseInt(exp, 10), sig, scope)) {
             throw new common_1.ForbiddenException('Invalid or expired download link');
         }
+        res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
         const scopeId = String(scope || '').trim();
         if (scopeId) {
             if (deviceId && String(deviceId).trim() !== scopeId) {

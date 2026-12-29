@@ -21,13 +21,14 @@ const design_studio_service_1 = require("./design-studio.service");
 const create_design_job_dto_1 = require("./dto/create-design-job.dto");
 const reprint_design_job_dto_1 = require("./dto/reprint-design-job.dto");
 const idempotency_interceptor_1 = require("../../common/idempotency.interceptor");
+const order_access_1 = require("../../shared/guards/order-access");
 let DesignStudioController = class DesignStudioController {
     designStudioService;
     constructor(designStudioService) {
         this.designStudioService = designStudioService;
     }
     async createJob(dto) {
-        return this.designStudioService.createDesignJob(dto);
+        return (0, order_access_1.withOrderKey)(await this.designStudioService.createDesignJob(dto));
     }
     async uploadOutput(jobId, file, kind, req) {
         return this.designStudioService.uploadOutput(jobId, req.kiosk?.deviceId, file, kind);
@@ -42,7 +43,7 @@ let DesignStudioController = class DesignStudioController {
         return this.designStudioService.findByIdPublic(jobId);
     }
     async reprint(token, dto) {
-        return this.designStudioService.reprint(token, dto);
+        return (0, order_access_1.withOrderKey)(await this.designStudioService.reprint(token, dto));
     }
     async getTemplates() {
         return this.designStudioService.getTemplates();
@@ -90,6 +91,7 @@ __decorate([
     __metadata("design:returntype", Promise)
 ], DesignStudioController.prototype, "getByToken", null);
 __decorate([
+    (0, common_1.UseGuards)(order_access_1.OrderAccessGuard),
     (0, common_1.Get)('job/:jobId'),
     __param(0, (0, common_1.Param)('jobId')),
     __metadata("design:type", Function),

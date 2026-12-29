@@ -43,6 +43,8 @@ const common_1 = require("@nestjs/common");
 const fs = __importStar(require("fs"));
 const path = __importStar(require("path"));
 const helmet_1 = __importDefault(require("helmet"));
+const client_ip_1 = require("./v1/common/client-ip");
+const word_to_pdf_1 = require("./v1/modules/order/word-to-pdf");
 if (process.env.VERCEL) {
     global.DOMMatrix = class {
     };
@@ -76,6 +78,14 @@ async function bootstrap() {
     const app = await core_1.NestFactory.create(app_module_1.AppModule, {
         rawBody: true,
     });
+    app.set('trust proxy', (0, client_ip_1.trustProxySetting)(process.env.TRUST_PROXY));
+    app.use((req, res, next) => {
+        if (/%00/.test(req.url)) {
+            res.status(400).json({ statusCode: 400, code: 'BAD_REQUEST', message: 'Invalid address' });
+            return;
+        }
+        next();
+    });
     app.useBodyParser('json', { limit: '3mb' });
     app.use((0, helmet_1.default)());
     const allowedOrigins = [
@@ -95,7 +105,7 @@ async function bootstrap() {
                 callback(null, true);
             }
             else {
-                callback(new Error('Not allowed by CORS'));
+                callback(new common_1.ForbiddenException('Not allowed by CORS'), false);
             }
         },
         methods: 'GET,HEAD,PUT,PATCH,POST,DELETE,OPTIONS',
@@ -117,6 +127,7 @@ async function bootstrap() {
     if (!process.env.VERCEL) {
         await app.listen(port, '0.0.0.0');
         console.log(`🚀 Server running on http://localhost:${port}`);
+        (0, word_to_pdf_1.warmUpWordConverter)();
     }
     else {
         await app.init();
@@ -124,7 +135,7 @@ async function bootstrap() {
     }
 }
 if (!process.env.VERCEL) {
-    bootstrap();
+    void bootstrap();
 }
 let cachedServer;
 exports.default = async (req, res) => {

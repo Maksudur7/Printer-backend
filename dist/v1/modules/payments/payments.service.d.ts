@@ -7,6 +7,8 @@ export declare class PaymentsService {
     private readonly printGateway;
     private readonly storage?;
     private stripe;
+    private rechecking;
+    private readonly logger;
     private readonly appUrl;
     private readonly frontendUrl;
     constructor(prisma: PrismaService, printGateway: PrintGateway, storage?: StorageService | undefined);
@@ -43,7 +45,10 @@ export declare class PaymentsService {
         transactionId: any;
     }>;
     completeGatewayPayment(method: GatewayMethod, body: any): Promise<any>;
+    private orderOfSession;
     private completeGatewayPaymentInternal;
+    private commissionRate;
+    recheckOpenPayments(now?: number): Promise<number>;
     private markStripeSettled;
     paymentSuccess(payload: any): Promise<{
         message: string;
@@ -75,17 +80,29 @@ export declare class PaymentsService {
         success: boolean;
         alreadyPaid: boolean;
         dispatched: boolean;
+        awaitingPhoto?: undefined;
+    } | {
+        message: string;
+        orderId: string;
+        success: boolean;
+        alreadyPaid: boolean;
+        dispatched: boolean;
+        awaitingPhoto: boolean;
     }>;
     listCashPending(opts?: {
         kioskScope?: string;
         kioskId?: string;
         limit?: number;
+        fullPhone?: boolean;
         includeUnmarked?: boolean;
         maxAgeDays?: number;
     }): Promise<{
         success: boolean;
         count: number;
         orders: {
+            createdAt: Date;
+            ageSeconds: number;
+            userPhone?: any;
             orderId: any;
             id: any;
             orderNumber: any;
@@ -105,8 +122,6 @@ export declare class PaymentsService {
             paperSize: any;
             customerName: any;
             phoneLast4: string | null;
-            createdAt: Date;
-            ageSeconds: number;
         }[];
     }>;
     handleWebhook(rawBody: Buffer, signature: string): Promise<{
@@ -117,19 +132,21 @@ export declare class PaymentsService {
         method: import("@prisma/client").$Enums.PaymentMethod;
         amount: import("@prisma/client-runtime-utils").Decimal;
         status: import("@prisma/client").$Enums.PaymentState;
+        commissionRate: import("@prisma/client-runtime-utils").Decimal | null;
         id: string;
         createdAt: Date;
-        transactionId: string | null;
         settledAt: Date | null;
+        transactionId: string | null;
     }[]>;
     findOne(id: string): Promise<{
         orderId: string;
         method: import("@prisma/client").$Enums.PaymentMethod;
         amount: import("@prisma/client-runtime-utils").Decimal;
         status: import("@prisma/client").$Enums.PaymentState;
+        commissionRate: import("@prisma/client-runtime-utils").Decimal | null;
         id: string;
         createdAt: Date;
-        transactionId: string | null;
         settledAt: Date | null;
+        transactionId: string | null;
     }>;
 }

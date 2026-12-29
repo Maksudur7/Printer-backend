@@ -48,11 +48,11 @@ let KioskController = class KioskController {
     rotateSecret(deviceId) {
         return this.kioskService.rotateSecret(deviceId);
     }
-    findAll() {
-        return this.kioskService.findAll();
+    findAll(req) {
+        return this.kioskService.findAll(!!req.user);
     }
-    findOne(deviceId) {
-        return this.kioskService.findOne(deviceId);
+    findOne(deviceId, req) {
+        return this.kioskService.findOne(deviceId, !!req.user || req.kiosk?.deviceId === deviceId);
     }
     heartbeat(deviceId, body) {
         return this.kioskService.updateHeartbeat(deviceId, body);
@@ -130,16 +130,20 @@ __decorate([
     __metadata("design:returntype", void 0)
 ], KioskController.prototype, "rotateSecret", null);
 __decorate([
+    (0, common_1.UseGuards)(kiosk_auth_guard_1.OptionalShopGuard),
     (0, common_1.Get)('all'),
+    __param(0, (0, common_1.Req)()),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", []),
+    __metadata("design:paramtypes", [Object]),
     __metadata("design:returntype", void 0)
 ], KioskController.prototype, "findAll", null);
 __decorate([
+    (0, common_1.UseGuards)(kiosk_auth_guard_1.OptionalShopGuard),
     (0, common_1.Get)(':deviceId'),
     __param(0, (0, common_1.Param)('deviceId')),
+    __param(1, (0, common_1.Req)()),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [String]),
+    __metadata("design:paramtypes", [String, Object]),
     __metadata("design:returntype", void 0)
 ], KioskController.prototype, "findOne", null);
 __decorate([
@@ -201,7 +205,7 @@ let KiosksController = class KiosksController {
         return this.kioskService.shopActivity(deviceId, limit);
     }
     async detail(deviceId) {
-        const shop = await this.kioskService.findOne(deviceId);
+        const shop = await this.kioskService.findOne(deviceId, true);
         const [printers, usage] = await Promise.all([
             this.kioskService.listPrinters(deviceId),
             this.reports

@@ -24,9 +24,22 @@ export declare function designChargedTotal(serviceType: string, copyCount: numbe
     copyCount: number;
     totalAmount: number;
 };
-export declare function templateTotal(copyCount: number, isColor?: boolean, baseOverride?: number | null): {
+export interface TemplatePriceKey {
+    table: 'design' | 'document';
+    key: string;
+}
+export declare function templatePriceKey(template: {
+    category?: unknown;
+    subcategory?: unknown;
+}): TemplatePriceKey;
+export declare function templateTotal(template: {
+    category?: unknown;
+    subcategory?: unknown;
+}, copyCount: number, isColor: boolean | undefined, prices: {
+    designPrices: Record<string, number>;
+    documentPrices: Record<string, number>;
+}): {
     unitPrice: number;
-    pageCount: number;
     copyCount: number;
     totalAmount: number;
 };

@@ -83,11 +83,13 @@ let JobSearchService = JobSearchService_1 = class JobSearchService {
         if (!job)
             return job;
         const { customer, order, ...rest } = job;
+        const templateCategory = rest.templateSnapshot?.category;
         for (const k of Object.keys(rest)) {
             if (/Path$/.test(k) || ['designData', 'docData', 'values', 'templateSnapshot'].includes(k))
                 delete rest[k];
         }
         return { ...rest,
+            ...(templateCategory ? { templateCategory } : {}),
             order: order ? { id: order.id, orderNumber: order.orderNumber,
                 paymentStatus: order.paymentStatus, printStatus: order.printStatus,
                 totalAmount: order.totalAmount, copyCount: order.copyCount } : null };

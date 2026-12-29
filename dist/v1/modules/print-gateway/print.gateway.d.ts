@@ -1,8 +1,8 @@
-import { OnGatewayConnection, OnGatewayDisconnect } from '@nestjs/websockets';
+import { OnGatewayConnection, OnGatewayDisconnect, OnGatewayInit } from '@nestjs/websockets';
 import { Server, Socket } from 'socket.io';
 import { PrismaService } from '../../shared/prisma/prisma.service';
 import { StorageService } from '../../shared/storage/storage.service';
-export declare class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
+export declare class PrintGateway implements OnGatewayInit, OnGatewayConnection, OnGatewayDisconnect {
     private readonly prisma;
     private readonly storage?;
     server: Server;
@@ -10,7 +10,9 @@ export declare class PrintGateway implements OnGatewayConnection, OnGatewayDisco
     private kioskSockets;
     private pendingAcks;
     constructor(prisma: PrismaService, storage?: StorageService | undefined);
-    handleConnection(client: Socket): Promise<void>;
+    afterInit(server: Server): void;
+    private authenticate;
+    handleConnection(client: Socket): void;
     private safeRelPath;
     private ownedJob;
     private isDuplicate;
@@ -44,6 +46,7 @@ export declare class PrintGateway implements OnGatewayConnection, OnGatewayDisco
         success: boolean;
         duplicate: boolean;
     } | undefined>;
+    private textReady;
     handlePhotoJobProcessed(data: {
         jobId: string;
         token?: string;

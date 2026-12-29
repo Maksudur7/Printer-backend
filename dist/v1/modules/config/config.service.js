@@ -9,14 +9,16 @@ var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.ConfigService = void 0;
+exports.ConfigService = exports.SHOP_LOOKUP_TIMEOUT_MS = void 0;
 const common_1 = require("@nestjs/common");
 const pricing_1 = require("./pricing");
+const gateways_1 = require("../payments/gateways");
 const shop_config_1 = require("./shop-config");
 const app_config_1 = require("./app-config");
 const retention_1 = require("../../common/retention");
 const prisma_service_1 = require("../../shared/prisma/prisma.service");
 const money_1 = require("../../common/money");
+exports.SHOP_LOOKUP_TIMEOUT_MS = 10_000;
 let ConfigService = class ConfigService {
     prisma;
     constructor(prisma) {
@@ -43,10 +45,11 @@ let ConfigService = class ConfigService {
     }
     async pricing(kioskDeviceId) {
         const wanted = String(kioskDeviceId ?? '').trim();
-        const timeout = () => new Promise((resolve) => {
-            const timer = setTimeout(() => resolve(null), 2500);
+        const timeout = (ms = 2500, value = null) => new Promise((resolve) => {
+            const timer = setTimeout(() => resolve(value), ms);
             timer.unref?.();
         });
+        const SLOW = Symbol('slow');
         const [config, shop] = await Promise.all([
             Promise.race([
                 this.prisma.config.findFirst({ orderBy: { id: 'asc' } }).catch(() => null),
@@ -55,10 +58,16 @@ let ConfigService = class ConfigService {
             wanted
                 ? Promise.race([
                     (0, shop_config_1.loadShopSettings)(this.prisma, wanted),
-                    timeout(),
+                    timeout(exports.SHOP_LOOKUP_TIMEOUT_MS, SLOW),
                 ])
                 : Promise.resolve(null),
         ]);
+        if (shop === SLOW) {
+            throw new common_1.ServiceUnavailableException({
+                code: 'CONFIG_UNAVAILABLE',
+                message: 'Shop prices are loading slowly, please retry',
+            });
+        }
         if (wanted && !shop) {
             throw new common_1.NotFoundException({
                 code: 'KIOSK_NOT_FOUND',
@@ -70,6 +79,7 @@ let ConfigService = class ConfigService {
             paymentMethods: shop
                 ? shop.paymentMethods
                 : [...shop_config_1.DEFAULT_PAYMENT_METHODS],
+            availablePaymentMethods: (0, gateways_1.availableShopMethods)(shop ? shop.paymentMethods : shop_config_1.DEFAULT_PAYMENT_METHODS),
             priceOverrides: shop ? shop.priceOverrides : null,
             locks: shop ? shop.locks : null,
             shopLocked: shop ? shop.locks.shopLocked : false,
@@ -85,10 +95,12 @@ let ConfigService = class ConfigService {
                     locked: shop.locks.shopLocked,
                     lockedFeatures: shop.locks.lockedFeatures,
                     featureLocks: shop.locks.featureLocks,
+                    online: shop.online,
                     priceLocked: shop.locks.priceEditLocked,
                     paymentLocked: shop.locks.paymentEditLocked,
                     paymentMethods: shop.paymentMethods,
                     printerRoles: shop.printerRoles,
+                    printOptions: shop.printOptions,
                 }
                 : null,
         };

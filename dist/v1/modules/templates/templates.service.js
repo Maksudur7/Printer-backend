@@ -53,6 +53,7 @@ const common_1 = require("@nestjs/common");
 const crypto = __importStar(require("crypto"));
 const sharp_1 = __importDefault(require("sharp"));
 const storage_service_1 = require("../../shared/storage/storage.service");
+const design_pricing_1 = require("../design-studio/design-pricing");
 const template_asset_util_1 = require("./template-asset.util");
 const prisma_service_1 = require("../../shared/prisma/prisma.service");
 const templates_util_1 = require("./templates.util");
@@ -169,7 +170,10 @@ let TemplatesService = class TemplatesService {
         });
         if (!template)
             throw new common_1.NotFoundException(`Template "${slug}" not found`);
-        return this.withPreview(template);
+        return {
+            ...this.withPreview(template),
+            priceKey: (0, design_pricing_1.templatePriceKey)(template),
+        };
     }
     async getById(id) {
         const template = await this.templates.findUnique({ where: { id } });
@@ -262,7 +266,7 @@ let TemplatesService = class TemplatesService {
         return this.templates.create({ data: this.withDefaults(input, 'admin') });
     }
     async update(id, rawInput) {
-        const input = this.cleanMarkup(rawInput);
+        const input = this.cleanMarkup(Object.fromEntries(Object.entries(rawInput).filter(([, value]) => value !== undefined)));
         const existing = await this.templates.findUnique({ where: { id } });
         if (!existing)
             throw new common_1.NotFoundException(`Template ${id} not found`);
@@ -470,17 +474,21 @@ let TemplatesService = class TemplatesService {
         const existing = valid.length
             ? await this.templates.findMany({
                 where: { slug: { in: valid.map((t) => t.slug) } },
-                select: { slug: true },
+                select: { slug: true, active: true },
             })
             : [];
         const existingSlugs = new Set(existing.map((r) => r.slug));
+        const published = new Set(existing.filter((r) => r.active).map((r) => r.slug));
         let created = 0;
         let updated = 0;
         const CHUNK = 100;
         for (let i = 0; i < valid.length; i += CHUNK) {
             const chunk = valid.slice(i, i + CHUNK);
             await this.prisma.$transaction(chunk.map((input) => {
-                const data = this.withDefaults(input, 'admin');
+                const data = {
+                    ...this.withDefaults(input, 'admin'),
+                    active: published.has(input.slug) && input.active !== false,
+                };
                 return this.templates.upsert({
                     where: { slug: input.slug },
                     create: data,

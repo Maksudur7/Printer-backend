@@ -52,6 +52,7 @@ const common_1 = require("@nestjs/common");
 const core_1 = require("@nestjs/core");
 const jwt = __importStar(require("jsonwebtoken"));
 const prisma_service_1 = require("../prisma/prisma.service");
+const session_1 = require("./session");
 exports.ALLOW_UNAPPROVED_KEY = 'allowUnapproved';
 const AllowUnapproved = () => (0, common_1.SetMetadata)(exports.ALLOW_UNAPPROVED_KEY, true);
 exports.AllowUnapproved = AllowUnapproved;
@@ -99,18 +100,23 @@ let JwtAuthGuard = class JwtAuthGuard {
     }
     async canActivate(context) {
         const request = context.switchToHttp().getRequest();
-        const authHeader = request.headers.authorization;
-        if (!authHeader?.startsWith('Bearer ')) {
+        const found = (0, session_1.adminTokenFrom)(request);
+        if (!found) {
             throw new common_1.UnauthorizedException('Missing or invalid Authorization header');
         }
-        const token = authHeader.split(' ')[1];
+        const dropCookie = () => {
+            if (found.fromCookie) {
+                (0, session_1.writeSessionCookie)(request, context.switchToHttp().getResponse(), '');
+            }
+        };
         let decoded;
         try {
-            decoded = jwt.verify(token, jwtSecret(), {
+            decoded = jwt.verify(found.token, jwtSecret(), {
                 algorithms: ['HS256'],
             });
         }
         catch {
+            dropCookie();
             throw new common_1.UnauthorizedException('Invalid or expired token');
         }
         let identity;
@@ -121,6 +127,7 @@ let JwtAuthGuard = class JwtAuthGuard {
             throw new common_1.ServiceUnavailableException('Session check unavailable; please retry');
         }
         if (!identity) {
+            dropCookie();
             throw new common_1.UnauthorizedException('Session revoked; please log in again');
         }
         const allowUnapproved = this.reflector?.getAllAndOverride(exports.ALLOW_UNAPPROVED_KEY, [context.getHandler(), context.getClass()]);
@@ -146,10 +153,10 @@ let OptionalAdminGuard = class OptionalAdminGuard {
     }
     async canActivate(context) {
         const request = context.switchToHttp().getRequest();
-        const authHeader = request.headers?.authorization;
-        if (authHeader?.startsWith('Bearer ')) {
-            try {
-                const decoded = jwt.verify(authHeader.split(' ')[1], jwtSecret(), {
+        try {
+            const found = (0, session_1.adminTokenFrom)(request);
+            if (found) {
+                const decoded = jwt.verify(found.token, jwtSecret(), {
                     algorithms: ['HS256'],
                 });
                 const identity = await verifyTokenIdentity(this.prisma, decoded);
@@ -159,8 +166,8 @@ let OptionalAdminGuard = class OptionalAdminGuard {
                     request.user = identity;
                 }
             }
-            catch {
-            }
+        }
+        catch {
         }
         return true;
     }

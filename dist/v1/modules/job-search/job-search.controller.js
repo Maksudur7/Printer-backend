@@ -20,6 +20,7 @@ const otp_service_1 = require("./otp.service");
 const reprint_unified_dto_1 = require("./dto/reprint-unified.dto");
 const phone_util_1 = require("../../common/utils/phone.util");
 const idempotency_interceptor_1 = require("../../common/idempotency.interceptor");
+const order_access_1 = require("../../shared/guards/order-access");
 let JobSearchController = class JobSearchController {
     jobSearchService;
     otp;
@@ -44,11 +45,11 @@ let JobSearchController = class JobSearchController {
     async verifyOtp(body) {
         if (!body?.phone || !body?.code)
             throw new common_1.BadRequestException('Phone and code required');
-        const token = this.otp.verifyOtp((0, phone_util_1.normalizeBdPhoneNumber)(body.phone), body.code);
+        const token = await this.otp.verifyOtp((0, phone_util_1.normalizeBdPhoneNumber)(body.phone), body.code);
         return { success: true, searchToken: token, expiresInSeconds: 900 };
     }
     async reprint(dto) {
-        return this.jobSearchService.reprint(dto);
+        return (0, order_access_1.withOrderKey)(await this.jobSearchService.reprint(dto));
     }
 };
 exports.JobSearchController = JobSearchController;

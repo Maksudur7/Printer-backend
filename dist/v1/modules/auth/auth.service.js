@@ -294,9 +294,9 @@ let AuthService = class AuthService {
         const user = email
             ? await this.prisma.user.findUnique({ where: { email } }).catch(() => null)
             : null;
+        const webhook = (process.env.PASSWORD_RESET_WEBHOOK_URL || '').trim();
         if (user && (user.isApproved || user.role === 'SUPER_ADMIN')) {
             const { token, expiresAt } = await this.createResetToken(user.id);
-            const webhook = (process.env.PASSWORD_RESET_WEBHOOK_URL || '').trim();
             if (webhook) {
                 await fetch(webhook, {
                     method: 'POST',
@@ -313,6 +313,7 @@ let AuthService = class AuthService {
             });
         }
         return {
+            emailEnabled: Boolean(webhook),
             message: 'If this email has an approved account, a reset link will be sent. ' +
                 'Otherwise ask a super admin for a reset link.',
         };
