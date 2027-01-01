@@ -11,10 +11,17 @@ export declare class RefundsService {
     private delegate;
     private present;
     create(input: {
-        orderId: string;
+        orderId?: string;
+        orderNumber?: number | string;
         amount?: number;
         reason?: string;
+        onlineOnly?: boolean;
     }, adminId?: string): Promise<{
+        orderNumber?: any;
+        fileName?: any;
+        shopName?: any;
+        phone?: any;
+        transactionId?: any;
         id: any;
         orderId: any;
         paymentId: any;
@@ -33,6 +40,11 @@ export declare class RefundsService {
     }>;
     list(status?: string): Promise<any>;
     get(id: string): Promise<{
+        orderNumber?: any;
+        fileName?: any;
+        shopName?: any;
+        phone?: any;
+        transactionId?: any;
         id: any;
         orderId: any;
         paymentId: any;
@@ -51,6 +63,11 @@ export declare class RefundsService {
     }>;
     private transition;
     approve(id: string, adminId?: string): Promise<{
+        orderNumber?: any;
+        fileName?: any;
+        shopName?: any;
+        phone?: any;
+        transactionId?: any;
         id: any;
         orderId: any;
         paymentId: any;
@@ -74,6 +91,11 @@ export declare class RefundsService {
         note?: string;
         reference?: string;
     }, adminId?: string): Promise<{
+        orderNumber?: any;
+        fileName?: any;
+        shopName?: any;
+        phone?: any;
+        transactionId?: any;
         id: any;
         orderId: any;
         paymentId: any;
@@ -91,6 +113,11 @@ export declare class RefundsService {
         manual: boolean;
     }>;
     fail(id: string, note?: string): Promise<{
+        orderNumber?: any;
+        fileName?: any;
+        shopName?: any;
+        phone?: any;
+        transactionId?: any;
         id: any;
         orderId: any;
         paymentId: any;

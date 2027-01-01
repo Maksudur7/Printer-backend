@@ -42,6 +42,9 @@ export declare class TemplatesService {
     }>;
     getBySlug(slug: string): Promise<any>;
     getById(id: string): Promise<any>;
+    picks(kindId: string, language?: string): Promise<{
+        data: any[];
+    }>;
     setFeatured(id: string, featured: unknown): Promise<any>;
     private assertValid;
     private withDefaults;

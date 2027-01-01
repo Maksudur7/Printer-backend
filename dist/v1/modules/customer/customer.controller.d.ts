@@ -1,12 +1,29 @@
 import { CustomerService } from './customer.service';
+import { CustomerDataService } from './customer-data.service';
 import { CreateCustomerDto } from './dto/create-customer.dto';
 export declare class CustomerController {
     private readonly customerService;
-    constructor(customerService: CustomerService);
+    private readonly customerData;
+    constructor(customerService: CustomerService, customerData: CustomerDataService);
     create(dto: CreateCustomerDto): Promise<{
         id: string;
     }>;
     searchByPhone(phone: string): Promise<any>;
+    dataSummary(phone: string): Promise<{
+        id: string;
+        name: string | null;
+        maskedPhone: string;
+        orders: number;
+        files: number;
+        firstOrderAt: Date | null;
+        lastOrderAt: Date | null;
+        runningOrders: number[];
+    }>;
+    eraseData(id: string): Promise<{
+        success: boolean;
+        deletedFiles: number;
+        keptOrders: number;
+    }>;
     getCustomerJobs(id: string): Promise<{
         customerId: string;
         phone: string;
@@ -144,6 +161,7 @@ export declare class CustomerController {
             totalPhotoJobs: number;
             totalDesignJobs: number;
             totalDocumentJobs: number;
+            totalTemplateJobs: number;
             totalOrders: number;
         };
         jobs: {
@@ -169,6 +187,7 @@ export declare class CustomerController {
                 createdAt: Date;
                 reprintCount: number;
                 hasPrintFile: boolean;
+                details: import("@prisma/client/runtime/client").JsonValue;
             }[];
             documentJobs: {
                 token: string;
@@ -179,12 +198,25 @@ export declare class CustomerController {
                 createdAt: Date;
                 reprintCount: number;
                 hasOutputFile: boolean;
+                details: import("@prisma/client/runtime/client").JsonValue;
+            }[];
+            templateJobs: {
+                token: string;
+                templateTitle: string;
+                copyCount: number;
+                totalAmount: import("@prisma/client-runtime-utils").Decimal;
+                status: import("@prisma/client").$Enums.TemplateJobStatus;
+                createdAt: Date;
+                reprintCount: number;
+                hasOutputFile: boolean;
+                details: import("@prisma/client/runtime/client").JsonValue;
             }[];
         };
         orders: {
             id: string;
             orderNumber: number;
             serviceType: import("@prisma/client").$Enums.ServiceType;
+            fileName: string | null;
             totalAmount: import("@prisma/client-runtime-utils").Decimal | null;
             paidAmount: import("@prisma/client-runtime-utils").Decimal;
             paymentStatus: import("@prisma/client").$Enums.PaymentStatus;

@@ -13,6 +13,7 @@ const throttler_1 = require("@nestjs/throttler");
 const core_1 = require("@nestjs/core");
 const monitoring_interceptor_1 = require("./v1/common/monitoring.interceptor");
 const money_interceptor_1 = require("./v1/common/money.interceptor");
+const client_ip_1 = require("./v1/common/client-ip");
 const audit_interceptor_1 = require("./v1/common/audit.interceptor");
 const audit_module_1 = require("./v1/common/audit.module");
 const prisma_exception_filter_1 = require("./v1/common/prisma-exception.filter");
@@ -47,7 +48,7 @@ exports.AppModule = AppModule = __decorate([
             schedule_1.ScheduleModule.forRoot(),
             throttler_1.ThrottlerModule.forRoot([{
                     ttl: 60000,
-                    limit: 100,
+                    limit: (0, client_ip_1.ratePerMinute)(),
                 }]),
             prisma_module_1.PrismaModule,
             audit_module_1.AuditModule,

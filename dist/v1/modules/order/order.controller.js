@@ -59,6 +59,7 @@ const jwt_auth_guard_1 = require("../../shared/guards/jwt-auth.guard");
 const roles_guard_1 = require("../../shared/guards/roles.guard");
 const kiosk_auth_guard_1 = require("../../shared/guards/kiosk-auth.guard");
 const throttler_1 = require("@nestjs/throttler");
+const client_ip_1 = require("../../common/client-ip");
 const image_upload_util_1 = require("../../common/utils/image-upload.util");
 const idempotency_interceptor_1 = require("../../common/idempotency.interceptor");
 const print_document_1 = require("./print-document");
@@ -142,7 +143,7 @@ __decorate([
     __metadata("design:returntype", Promise)
 ], OrderController.prototype, "downloadFile", null);
 __decorate([
-    (0, throttler_1.Throttle)({ default: { limit: 20, ttl: 60000 } }),
+    (0, throttler_1.Throttle)(client_ip_1.CUSTOMER_STEP),
     (0, common_1.Post)('upload'),
     (0, common_1.UseInterceptors)((0, platform_express_1.FileFieldsInterceptor)([
         { name: 'file', maxCount: 1 },

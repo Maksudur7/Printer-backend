@@ -100,19 +100,32 @@ let RefundsService = class RefundsService {
             createdAt: row.createdAt,
             updatedAt: row.updatedAt,
             manual: row.status === 'MANUAL',
+            ...(row.order
+                ? {
+                    orderNumber: row.order.orderNumber,
+                    fileName: row.order.fileName ?? null,
+                    shopName: row.order.kiosk?.name ?? null,
+                    phone: row.order.customer?.phone ?? row.order.userPhone ?? null,
+                    transactionId: row.payment?.transactionId ?? null,
+                }
+                : {}),
         };
     }
     async create(input, adminId) {
-        if (!input?.orderId)
+        const orderNumber = Number(input?.orderNumber);
+        if (!input?.orderId && !(Number.isInteger(orderNumber) && orderNumber > 0)) {
             throw new common_1.BadRequestException('orderId is required');
+        }
         const order = await this.prisma.order.findUnique({
-            where: { id: input.orderId },
+            where: input.orderId ? { id: input.orderId } : { orderNumber },
             include: { payments: { orderBy: { createdAt: 'desc' } } },
         });
         if (!order)
-            throw new common_1.NotFoundException('Order not found');
+            throw new common_1.NotFoundException('এই নম্বরের কোনো অর্ডার নেই');
         if (!['COMPLETED', 'PARTIAL'].includes(order.paymentStatus)) {
-            throw new common_1.BadRequestException(`Order payment status is ${order.paymentStatus}; only a paid order can be refunded`);
+            throw new common_1.BadRequestException(order.paymentStatus === 'REFUNDED'
+                ? 'এই অর্ডারের টাকা আগেই ফেরত দেওয়া হয়েছে'
+                : 'এই অর্ডারের টাকা এখনো পাওয়া যায়নি, তাই ফেরত দেওয়ার কিছু নেই');
         }
         const paid = (0, money_1.money)(order.paidAmount) > 0
             ? (0, money_1.money)(order.paidAmount)
@@ -121,10 +134,14 @@ let RefundsService = class RefundsService {
             ? paid
             : (0, money_1.money)(input.amount);
         if (!Number.isFinite(amount) || amount <= 0 || (0, money_1.toPaisa)(amount) > (0, money_1.toPaisa)(paid) + 1) {
-            throw new common_1.BadRequestException(`Refund amount must be greater than 0 and at most the paid amount (${paid})`);
+            throw new common_1.BadRequestException(`ফেরতের টাকা ০-এর বেশি এবং সর্বোচ্চ ${paid} টাকা হতে পারবে`);
         }
         const payment = (order.payments || []).find((p) => Number(p.amount) > 0 &&
             !String(p.transactionId || '').startsWith('CASH-INTENT-'));
+        const method = payment?.method || 'CASH';
+        if (input.onlineOnly && method === 'CASH') {
+            throw new common_1.BadRequestException('এই অর্ডারের টাকা নগদে দোকানে দেওয়া হয়েছে। ফেরত দোকানই দেবে।');
+        }
         const delegate = this.delegate();
         const active = await delegate.findFirst({
             where: { orderId: order.id, status: { in: exports.ACTIVE_REFUND_STATUSES } },
@@ -133,7 +150,7 @@ let RefundsService = class RefundsService {
             throw new common_1.ConflictException({
                 code: 'REFUND_ALREADY_ACTIVE',
                 refundId: active.id,
-                message: 'An active refund already exists for this order',
+                message: 'এই অর্ডারের একটি ফেরত আগে থেকেই চলছে। নিচের তালিকায় দেখুন।',
             });
         }
         const row = await delegate.create({
@@ -141,7 +158,7 @@ let RefundsService = class RefundsService {
                 orderId: order.id,
                 paymentId: payment?.id ?? null,
                 amount,
-                method: payment?.method || 'CASH',
+                method,
                 status: 'REQUESTED',
                 reason: input.reason ? String(input.reason).slice(0, 500) : null,
                 requestedBy: adminId ?? null,
@@ -162,6 +179,16 @@ let RefundsService = class RefundsService {
             where: status ? { status: String(status).toUpperCase() } : {},
             orderBy: { createdAt: 'desc' },
             take: 100,
+            include: {
+                payment: { select: { transactionId: true } },
+                order: {
+                    select: {
+                        orderNumber: true, fileName: true, userPhone: true,
+                        customer: { select: { phone: true } },
+                        kiosk: { select: { name: true } },
+                    },
+                },
+            },
         });
         return rows.map((r) => this.present(r));
     }

@@ -21,6 +21,7 @@ const jwt_auth_guard_1 = require("../../shared/guards/jwt-auth.guard");
 const roles_guard_1 = require("../../shared/guards/roles.guard");
 const kiosk_auth_guard_1 = require("../../shared/guards/kiosk-auth.guard");
 const throttler_1 = require("@nestjs/throttler");
+const client_ip_1 = require("../../common/client-ip");
 const idempotency_interceptor_1 = require("../../common/idempotency.interceptor");
 const order_access_1 = require("../../shared/guards/order-access");
 let PaymentsController = class PaymentsController {
@@ -148,7 +149,7 @@ let PaymentsController = class PaymentsController {
 };
 exports.PaymentsController = PaymentsController;
 __decorate([
-    (0, throttler_1.Throttle)({ default: { limit: 20, ttl: 60000 } }),
+    (0, throttler_1.Throttle)(client_ip_1.CUSTOMER_STEP),
     (0, common_1.UseInterceptors)(idempotency_interceptor_1.IdempotencyInterceptor),
     (0, common_1.UseGuards)(order_access_1.OrderAccessGuard),
     (0, common_1.Post)('initiate'),
@@ -158,7 +159,7 @@ __decorate([
     __metadata("design:returntype", Promise)
 ], PaymentsController.prototype, "initiatePayment", null);
 __decorate([
-    (0, throttler_1.Throttle)({ default: { limit: 20, ttl: 60000 } }),
+    (0, throttler_1.Throttle)(client_ip_1.CUSTOMER_STEP),
     (0, common_1.UseInterceptors)(idempotency_interceptor_1.IdempotencyInterceptor),
     (0, common_1.UseGuards)(order_access_1.OrderAccessGuard),
     (0, common_1.Post)('init/:orderId'),
@@ -169,7 +170,7 @@ __decorate([
     __metadata("design:returntype", Promise)
 ], PaymentsController.prototype, "initPayment", null);
 __decorate([
-    (0, throttler_1.Throttle)({ default: { limit: 20, ttl: 60000 } }),
+    (0, throttler_1.Throttle)(client_ip_1.CUSTOMER_STEP),
     (0, common_1.UseInterceptors)(idempotency_interceptor_1.IdempotencyInterceptor),
     (0, common_1.UseGuards)(order_access_1.OrderAccessGuard),
     (0, common_1.Post)('cash-intent'),

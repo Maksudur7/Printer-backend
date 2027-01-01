@@ -78,6 +78,9 @@ async function bootstrap() {
     const app = await core_1.NestFactory.create(app_module_1.AppModule, {
         rawBody: true,
     });
+    if (process.env.NODE_ENV === 'production' && !(0, client_ip_1.trustProxySetting)(process.env.TRUST_PROXY)) {
+        console.warn('⚠️ TRUST_PROXY not set: behind a proxy all customers share one rate limit (see .env.example)');
+    }
     app.set('trust proxy', (0, client_ip_1.trustProxySetting)(process.env.TRUST_PROXY));
     app.use((req, res, next) => {
         if (/%00/.test(req.url)) {

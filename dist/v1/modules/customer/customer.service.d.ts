@@ -148,6 +148,7 @@ export declare class CustomerService {
             totalPhotoJobs: number;
             totalDesignJobs: number;
             totalDocumentJobs: number;
+            totalTemplateJobs: number;
             totalOrders: number;
         };
         jobs: {
@@ -173,6 +174,7 @@ export declare class CustomerService {
                 createdAt: Date;
                 reprintCount: number;
                 hasPrintFile: boolean;
+                details: import("@prisma/client/runtime/client").JsonValue;
             }[];
             documentJobs: {
                 token: string;
@@ -183,12 +185,25 @@ export declare class CustomerService {
                 createdAt: Date;
                 reprintCount: number;
                 hasOutputFile: boolean;
+                details: import("@prisma/client/runtime/client").JsonValue;
+            }[];
+            templateJobs: {
+                token: string;
+                templateTitle: string;
+                copyCount: number;
+                totalAmount: import("@prisma/client-runtime-utils").Decimal;
+                status: import("@prisma/client").$Enums.TemplateJobStatus;
+                createdAt: Date;
+                reprintCount: number;
+                hasOutputFile: boolean;
+                details: import("@prisma/client/runtime/client").JsonValue;
             }[];
         };
         orders: {
             id: string;
             orderNumber: number;
             serviceType: import("@prisma/client").$Enums.ServiceType;
+            fileName: string | null;
             totalAmount: import("@prisma/client-runtime-utils").Decimal | null;
             paidAmount: import("@prisma/client-runtime-utils").Decimal;
             paymentStatus: import("@prisma/client").$Enums.PaymentStatus;

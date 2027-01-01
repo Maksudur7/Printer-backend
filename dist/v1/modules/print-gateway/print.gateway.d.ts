@@ -19,6 +19,7 @@ export declare class PrintGateway implements OnGatewayInit, OnGatewayConnection,
     dispatchIfPaid(job: any, relPath: string, serviceType: string): Promise<void>;
     dispatchTemplateRender(jobId: string): Promise<boolean>;
     dispatchTemplateRenderByOrder(orderId: string): Promise<boolean>;
+    private endSessions;
     handleDisconnect(client: Socket): void;
     handleRegister(data: {
         deviceId: string;

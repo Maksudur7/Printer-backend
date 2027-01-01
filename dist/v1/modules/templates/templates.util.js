@@ -13,6 +13,7 @@ exports.buildTemplateWhere = buildTemplateWhere;
 exports.duplicateSlug = duplicateSlug;
 exports.toExportTemplate = toExportTemplate;
 exports.validateTemplateValues = validateTemplateValues;
+const template_kinds_1 = require("./template-kinds");
 function tryNormalizeBdPhoneNumber(raw) {
     const bn = '০১২৩৪৫৬৭৮৯';
     let digits = raw.replace(/[০-৯]/g, (d) => String(bn.indexOf(d))).replace(/\D/g, '');
@@ -283,6 +284,11 @@ function buildTemplateWhere(query, opts = {}) {
         const subs = subcategory.split(',').map((c) => c.trim()).filter(Boolean);
         where.subcategory = subs.length > 1 ? { in: subs } : subs[0];
     }
+    const kind = query.kind && Object.hasOwn(template_kinds_1.TEMPLATE_KINDS, query.kind)
+        ? template_kinds_1.TEMPLATE_KINDS[query.kind]
+        : undefined;
+    if (kind)
+        Object.assign(where, (0, template_kinds_1.kindWhere)(kind));
     const language = query.language?.trim().toLowerCase();
     if (language)
         where.language = language;

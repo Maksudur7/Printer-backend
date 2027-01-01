@@ -16,6 +16,7 @@ exports.DocumentStudioController = void 0;
 const common_1 = require("@nestjs/common");
 const platform_express_1 = require("@nestjs/platform-express");
 const throttler_1 = require("@nestjs/throttler");
+const client_ip_1 = require("../../common/client-ip");
 const kiosk_auth_guard_1 = require("../../shared/guards/kiosk-auth.guard");
 const document_studio_service_1 = require("./document-studio.service");
 const create_document_job_dto_1 = require("./dto/create-document-job.dto");
@@ -51,7 +52,7 @@ let DocumentStudioController = class DocumentStudioController {
 };
 exports.DocumentStudioController = DocumentStudioController;
 __decorate([
-    (0, throttler_1.Throttle)({ default: { limit: 20, ttl: 60000 } }),
+    (0, throttler_1.Throttle)(client_ip_1.CUSTOMER_STEP),
     (0, common_1.UseInterceptors)(idempotency_interceptor_1.IdempotencyInterceptor),
     (0, common_1.Post)('jobs'),
     (0, common_1.HttpCode)(common_1.HttpStatus.CREATED),

@@ -7,6 +7,7 @@ export declare class StorageService {
     private cleanKey;
     saveFile(relativeKey: string, buffer: Buffer, contentType?: string): Promise<string>;
     readFile(relativeKey: string): Promise<Buffer>;
+    deleteFile(relativeKey: string): Promise<void>;
     fileExists(relativeKey: string): boolean;
     localPath(relativeKey: string): string;
     getSignedUrl(relativeKey: string, ttlSeconds?: number, scopeKioskId?: string | null): string;

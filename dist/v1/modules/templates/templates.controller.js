@@ -16,6 +16,7 @@ exports.TemplatesController = void 0;
 const common_1 = require("@nestjs/common");
 const platform_express_1 = require("@nestjs/platform-express");
 const throttler_1 = require("@nestjs/throttler");
+const client_ip_1 = require("../../common/client-ip");
 const templates_service_1 = require("./templates.service");
 const template_dto_1 = require("./dto/template.dto");
 const jwt_auth_guard_1 = require("../../shared/guards/jwt-auth.guard");
@@ -26,9 +27,10 @@ let TemplatesController = class TemplatesController {
     constructor(templatesService) {
         this.templatesService = templatesService;
     }
-    list(req, category, subcategory, language, q, page, limit, includeInactive, active) {
+    list(req, category, subcategory, language, q, page, limit, includeInactive, active, kind) {
         const admin = this.assertAdminView(req, includeInactive, active);
         return this.templatesService.list({
+            kind,
             category,
             subcategory,
             language,
@@ -38,6 +40,9 @@ let TemplatesController = class TemplatesController {
             includeInactive: admin && (0, templates_util_1.parseBooleanQuery)(includeInactive),
             active: admin ? (0, templates_util_1.parseBooleanQuery)(active) : undefined,
         });
+    }
+    picks(kind, language) {
+        return this.templatesService.picks(String(kind ?? ''), language);
     }
     categories(req, includeInactive) {
         const admin = this.assertAdminView(req, includeInactive);
@@ -99,10 +104,20 @@ __decorate([
     __param(6, (0, common_1.Query)('limit')),
     __param(7, (0, common_1.Query)('includeInactive')),
     __param(8, (0, common_1.Query)('active')),
+    __param(9, (0, common_1.Query)('kind')),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [Object, String, String, String, String, String, String, String, String]),
+    __metadata("design:paramtypes", [Object, String, String, String, String, String, String, String, String, String]),
     __metadata("design:returntype", void 0)
 ], TemplatesController.prototype, "list", null);
+__decorate([
+    (0, common_1.Header)('Cache-Control', 'public, max-age=300, stale-while-revalidate=600'),
+    (0, common_1.Get)('picks'),
+    __param(0, (0, common_1.Query)('kind')),
+    __param(1, (0, common_1.Query)('language')),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String, String]),
+    __metadata("design:returntype", void 0)
+], TemplatesController.prototype, "picks", null);
 __decorate([
     (0, common_1.UseGuards)(jwt_auth_guard_1.OptionalAdminGuard),
     (0, common_1.Get)('categories'),
@@ -146,7 +161,7 @@ __decorate([
     __metadata("design:returntype", void 0)
 ], TemplatesController.prototype, "create", null);
 __decorate([
-    (0, throttler_1.Throttle)({ default: { limit: 20, ttl: 60_000 } }),
+    (0, throttler_1.Throttle)(client_ip_1.CUSTOMER_STEP),
     (0, common_1.Post)('photo'),
     (0, common_1.UseInterceptors)((0, platform_express_1.FileInterceptor)('file', { limits: { fileSize: 15 * 1024 * 1024 } })),
     __param(0, (0, common_1.UploadedFile)()),

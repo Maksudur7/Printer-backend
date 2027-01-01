@@ -57,6 +57,7 @@ export declare function paginationMeta(total: number, page: number, limit: numbe
     hasPrev: boolean;
 };
 export interface TemplateListQuery {
+    kind?: string;
     category?: string;
     subcategory?: string;
     language?: string;

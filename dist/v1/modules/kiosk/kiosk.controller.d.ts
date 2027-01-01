@@ -8,6 +8,8 @@ export declare class KioskController {
     constructor(kioskService: KioskService);
     create(createKioskDto: CreateKioskDto): Promise<{
         apiSecret: string;
+        serverUrl: string | null;
+        websiteUrl: string | null;
         status: import("@prisma/client").$Enums.KioskStatus;
         name: string;
         deviceId: string;
@@ -142,6 +144,8 @@ export declare class KioskController {
     }, "apiSecret" | "wifiPassword">>;
     rotateSecret(deviceId: string): Promise<{
         apiSecret: string;
+        serverUrl: string | null;
+        websiteUrl: string | null;
         status: import("@prisma/client").$Enums.KioskStatus;
         name: string;
         deviceId: string;

@@ -16,19 +16,28 @@ exports.CustomerController = void 0;
 const common_1 = require("@nestjs/common");
 const throttler_1 = require("@nestjs/throttler");
 const customer_service_1 = require("./customer.service");
+const customer_data_service_1 = require("./customer-data.service");
 const create_customer_dto_1 = require("./dto/create-customer.dto");
 const jwt_auth_guard_1 = require("../../shared/guards/jwt-auth.guard");
 const roles_guard_1 = require("../../shared/guards/roles.guard");
 let CustomerController = class CustomerController {
     customerService;
-    constructor(customerService) {
+    customerData;
+    constructor(customerService, customerData) {
         this.customerService = customerService;
+        this.customerData = customerData;
     }
     async create(dto) {
         return this.customerService.create(dto);
     }
     async searchByPhone(phone) {
         return this.customerService.searchByPhone(phone);
+    }
+    async dataSummary(phone) {
+        return this.customerData.summary(phone);
+    }
+    async eraseData(id) {
+        return this.customerData.erase(id);
     }
     async getCustomerJobs(id) {
         return this.customerService.getCustomerJobs(id);
@@ -67,6 +76,25 @@ __decorate([
     __metadata("design:paramtypes", [String]),
     __metadata("design:returntype", Promise)
 ], CustomerController.prototype, "searchByPhone", null);
+__decorate([
+    (0, common_1.UseGuards)(jwt_auth_guard_1.JwtAuthGuard, roles_guard_1.RolesGuard),
+    (0, roles_guard_1.Roles)('ADMIN', 'SUPER_ADMIN'),
+    (0, common_1.Get)('phone/:phone/summary'),
+    __param(0, (0, common_1.Param)('phone')),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String]),
+    __metadata("design:returntype", Promise)
+], CustomerController.prototype, "dataSummary", null);
+__decorate([
+    (0, common_1.UseGuards)(jwt_auth_guard_1.JwtAuthGuard, roles_guard_1.RolesGuard),
+    (0, roles_guard_1.Roles)('ADMIN', 'SUPER_ADMIN'),
+    (0, common_1.Post)(':id/erase'),
+    (0, common_1.HttpCode)(common_1.HttpStatus.OK),
+    __param(0, (0, common_1.Param)('id')),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String]),
+    __metadata("design:returntype", Promise)
+], CustomerController.prototype, "eraseData", null);
 __decorate([
     (0, common_1.UseGuards)(jwt_auth_guard_1.JwtAuthGuard, roles_guard_1.RolesGuard),
     (0, roles_guard_1.Roles)('ADMIN', 'SUPER_ADMIN'),
@@ -117,6 +145,7 @@ __decorate([
 ], CustomerController.prototype, "verifyPin", null);
 exports.CustomerController = CustomerController = __decorate([
     (0, common_1.Controller)('v1/customers'),
-    __metadata("design:paramtypes", [customer_service_1.CustomerService])
+    __metadata("design:paramtypes", [customer_service_1.CustomerService,
+        customer_data_service_1.CustomerDataService])
 ], CustomerController);
 //# sourceMappingURL=customer.controller.js.map

@@ -10,6 +10,8 @@ export declare class KioskService {
     constructor(prisma: PrismaService);
     create(createKioskDto: CreateKioskDto): Promise<{
         apiSecret: string;
+        serverUrl: string | null;
+        websiteUrl: string | null;
         status: import("@prisma/client").$Enums.KioskStatus;
         name: string;
         deviceId: string;
@@ -38,6 +40,7 @@ export declare class KioskService {
         createdAt: Date;
         updatedAt: Date;
     }>;
+    private static pcSetup;
     updateHeartbeat(deviceId: string, body?: any): Promise<Omit<any, "apiSecret" | "wifiPassword">>;
     updateNetwork(deviceId: string, networkDto: any): Promise<Omit<{
         status: import("@prisma/client").$Enums.KioskStatus;
@@ -300,6 +303,8 @@ export declare class KioskService {
     }, "apiSecret" | "wifiPassword">>;
     rotateSecret(deviceId: string): Promise<{
         apiSecret: string;
+        serverUrl: string | null;
+        websiteUrl: string | null;
         status: import("@prisma/client").$Enums.KioskStatus;
         name: string;
         deviceId: string;

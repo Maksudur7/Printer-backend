@@ -46,6 +46,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.BackupService = void 0;
 const common_1 = require("@nestjs/common");
 const schedule_1 = require("@nestjs/schedule");
+const client_1 = require("@prisma/client");
 const prisma_service_1 = require("../../shared/prisma/prisma.service");
 const child_process_1 = require("child_process");
 const fs = __importStar(require("fs"));
@@ -125,6 +126,9 @@ let BackupService = BackupService_1 = class BackupService {
         deletedFiles['documents/output'] = await this._deleteOldFiles('documents/output', (0, retention_1.retentionDays)('documents'), now);
         deletedFiles['documents/preview'] = await this._deleteOldFiles('documents/preview', (0, retention_1.retentionDays)('documents'), now);
         deletedFiles['photos/thumbnails'] = await this._deleteOldFiles('photos/thumbnails', (0, retention_1.retentionDays)('processed'), now);
+        deletedFiles['templates/output'] = await this._deleteOldFiles('templates/output', (0, retention_1.retentionDays)('documents'), now);
+        deletedFiles['templates/preview'] = await this._deleteOldFiles('templates/preview', (0, retention_1.retentionDays)('documents'), now);
+        deletedFiles['templates/photos'] = await this._deleteOldFiles('templates/photos', (0, retention_1.retentionDays)('originals'), now);
         deletedFiles['uploads-root'] = await this._deleteOldRootFiles((0, retention_1.retentionDays)('originals'), now);
         const updatedRecords = await this._nullifyExpiredPaths(now);
         const totalDeletedFiles = Object.values(deletedFiles).reduce((sum, n) => sum + n, 0);
@@ -450,6 +454,10 @@ let BackupService = BackupService_1 = class BackupService {
                 data: { [field]: {} },
             }).catch((err) => this.logger.error(`Could not erase old ${model} details: ${err.message}`));
         }
+        await this.prisma.$executeRaw?.(client_1.Prisma.sql `UPDATE "TemplateJob"
+      SET "templateSnapshot" = "templateSnapshot" - 'body'
+      WHERE "createdAt" < ${documentCutoff} AND jsonb_exists("templateSnapshot", 'body')`)
+            .catch((err) => this.logger.error(`Could not erase old template pages: ${err.message}`));
         await this.prisma.order.updateMany({
             where: {
                 serviceType: 'GENERAL_PRINT',

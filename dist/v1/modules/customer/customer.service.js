@@ -252,6 +252,9 @@ let CustomerService = CustomerService_1 = class CustomerService {
                 documentJobs: {
                     orderBy: { createdAt: 'desc' },
                 },
+                templateJobs: {
+                    orderBy: { createdAt: 'desc' },
+                },
                 orders: {
                     orderBy: { createdAt: 'desc' },
                     include: { payments: true },
@@ -279,6 +282,7 @@ let CustomerService = CustomerService_1 = class CustomerService {
                 totalPhotoJobs: customer.photoJobs.length,
                 totalDesignJobs: customer.designJobs.length,
                 totalDocumentJobs: customer.documentJobs.length,
+                totalTemplateJobs: customer.templateJobs.length,
                 totalOrders: customer.orders.length,
             },
             jobs: {
@@ -304,6 +308,7 @@ let CustomerService = CustomerService_1 = class CustomerService {
                     createdAt: j.createdAt,
                     reprintCount: j.reprintCount,
                     hasPrintFile: !!j.printFilePath,
+                    details: j.designData,
                 })),
                 documentJobs: customer.documentJobs.map((j) => ({
                     token: j.token,
@@ -314,12 +319,25 @@ let CustomerService = CustomerService_1 = class CustomerService {
                     createdAt: j.createdAt,
                     reprintCount: j.reprintCount,
                     hasOutputFile: !!j.outputFilePath,
+                    details: j.docData,
+                })),
+                templateJobs: customer.templateJobs.map((j) => ({
+                    token: j.token,
+                    templateTitle: j.templateTitle,
+                    copyCount: j.copyCount,
+                    totalAmount: j.totalAmount,
+                    status: j.status,
+                    createdAt: j.createdAt,
+                    reprintCount: j.reprintCount,
+                    hasOutputFile: !!j.outputFilePath,
+                    details: j.values,
                 })),
             },
             orders: customer.orders.map((o) => ({
                 id: o.id,
                 orderNumber: o.orderNumber,
                 serviceType: o.serviceType,
+                fileName: o.fileName,
                 totalAmount: o.totalAmount,
                 paidAmount: o.paidAmount,
                 paymentStatus: o.paymentStatus,

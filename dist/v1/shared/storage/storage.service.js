@@ -101,6 +101,18 @@ let StorageService = StorageService_1 = class StorageService {
         }
         return fs.promises.readFile(this.localPath(key));
     }
+    async deleteFile(relativeKey) {
+        const key = this.cleanKey(relativeKey);
+        if (!key)
+            throw new Error('Invalid storage key');
+        if (this.s3Configured()) {
+            const res = await fetch(this.presign('DELETE', key, 300), { method: 'DELETE' });
+            if (!res.ok && res.status !== 404)
+                throw new Error(`S3 delete failed: ${res.status}`);
+            return;
+        }
+        await fs.promises.rm(this.localPath(key), { force: true });
+    }
     fileExists(relativeKey) {
         if (this.s3Configured())
             return true;

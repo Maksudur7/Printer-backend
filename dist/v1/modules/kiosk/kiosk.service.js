@@ -52,6 +52,7 @@ const prisma_service_1 = require("../../shared/prisma/prisma.service");
 const QRCode = __importStar(require("qrcode"));
 const crypto = __importStar(require("crypto"));
 const money_1 = require("../../common/money");
+const shop_sessions_1 = require("../../common/shop-sessions");
 const shop_config_1 = require("../config/shop-config");
 const printer_sync_1 = require("./printer-sync");
 function publicKiosk(kiosk) {
@@ -119,7 +120,14 @@ let KioskService = KioskService_1 = class KioskService {
             ? await this.prisma.kiosk.update({ where: { deviceId },
                 data: { ...data, deletedAt: null, lastHeartbeat: null, paperLevel: null, inkLevel: null } })
             : await this.prisma.kiosk.create({ data });
-        return { ...publicKiosk(kiosk), apiSecret };
+        return { ...publicKiosk(kiosk), ...KioskService_1.pcSetup(apiSecret) };
+    }
+    static pcSetup(apiSecret) {
+        return {
+            apiSecret,
+            serverUrl: (process.env.BACKEND_URL || process.env.APP_URL || '').trim().replace(/\/$/, '') || null,
+            websiteUrl: (process.env.FRONTEND_URL || '').trim().replace(/\/$/, '') || null,
+        };
     }
     async updateHeartbeat(deviceId, body) {
         const kiosk = await this.kioskOr404(deviceId);
@@ -248,6 +256,7 @@ let KioskService = KioskService_1 = class KioskService {
             where: { deviceId },
             data: { deletedAt: new Date(), status: 'OFFLINE', apiSecret: null },
         });
+        (0, shop_sessions_1.endShopSessions)(deviceId);
         return {
             message: 'Shop removed. Its order and payment history is kept.' +
                 (unprintedPaidOrders
@@ -508,7 +517,8 @@ let KioskService = KioskService_1 = class KioskService {
         await this.kioskOr404(deviceId);
         const apiSecret = crypto.randomBytes(32).toString('hex');
         const kiosk = await this.prisma.kiosk.update({ where: { deviceId }, data: { apiSecret } });
-        return { ...publicKiosk(kiosk), apiSecret };
+        (0, shop_sessions_1.endShopSessions)(deviceId);
+        return { ...publicKiosk(kiosk), ...KioskService_1.pcSetup(apiSecret) };
     }
 };
 exports.KioskService = KioskService;

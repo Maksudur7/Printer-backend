@@ -42,8 +42,10 @@ function retentionCutoff(key, now = new Date(), env = process.env) {
     return new Date(now.getTime() - retentionDays(key, env) * 24 * 60 * 60 * 1000);
 }
 function detailsErased(details, createdAt, key) {
+    if (details?.erased === true)
+        return true;
     return new Date(createdAt) < retentionCutoff(key) &&
         Object.keys(details ?? {}).length === 0;
 }
-exports.DETAILS_ERASED_MESSAGE = 'পুরনো কাজ: আপনার লেখা তথ্য মুছে ফেলা হয়েছে। নতুন করে অর্ডার দিন।';
+exports.DETAILS_ERASED_MESSAGE = 'এই কাজের লেখা তথ্য মুছে ফেলা হয়েছে। নতুন করে অর্ডার দিন।';
 //# sourceMappingURL=retention.js.map

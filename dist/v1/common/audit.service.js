@@ -72,7 +72,7 @@ function deriveAuditAction(method, path) {
                 : method.toLowerCase();
     const last = words[words.length - 1];
     if (last &&
-        /^(logout|login|approve|reject|lock|unlock|cash-confirm|revoke-sessions|reset-link|change-password|forgot-password|reset-password|manual-confirm|duplicate|import|export|restore|reprint|retry|rotate)$/.test(last)) {
+        /^(logout|login|approve|reject|lock|unlock|cash-confirm|revoke-sessions|reset-link|change-password|forgot-password|reset-password|manual-confirm|duplicate|import|export|erase|restore|reprint|retry|rotate)$/.test(last)) {
         return [resource, ...words].join('.');
     }
     return [resource, ...words, verb].join('.');

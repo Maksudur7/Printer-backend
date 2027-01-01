@@ -53,13 +53,14 @@ const path = __importStar(require("path"));
 const fs = __importStar(require("fs"));
 const photo_studio_service_1 = require("./photo-studio.service");
 const throttler_1 = require("@nestjs/throttler");
+const client_ip_1 = require("../../common/client-ip");
 const create_photo_job_dto_1 = require("./dto/create-photo-job.dto");
 const reprint_photo_job_dto_1 = require("./dto/reprint-photo-job.dto");
 const update_settings_dto_1 = require("./dto/update-settings.dto");
 const kiosk_auth_guard_1 = require("../../shared/guards/kiosk-auth.guard");
 const image_upload_util_1 = require("../../common/utils/image-upload.util");
 const idempotency_interceptor_1 = require("../../common/idempotency.interceptor");
-const client_ip_1 = require("../../common/client-ip");
+const client_ip_2 = require("../../common/client-ip");
 const order_access_1 = require("../../shared/guards/order-access");
 const photoFileFilter = (req, file, cb) => {
     if (!(0, image_upload_util_1.isAcceptedPhotoUpload)(file)) {
@@ -151,7 +152,7 @@ let PhotoStudioController = class PhotoStudioController {
 };
 exports.PhotoStudioController = PhotoStudioController;
 __decorate([
-    (0, throttler_1.Throttle)({ default: { limit: 10, ttl: 60000 } }),
+    (0, throttler_1.Throttle)(client_ip_1.CUSTOMER_STEP),
     (0, common_1.Post)('upload'),
     (0, common_1.HttpCode)(common_1.HttpStatus.CREATED),
     (0, common_1.UseInterceptors)((0, platform_express_1.FileInterceptor)('image', {
@@ -288,7 +289,7 @@ __decorate([
     __metadata("design:returntype", Promise)
 ], PhotoStudioController.prototype, "aiHealth", null);
 __decorate([
-    (0, throttler_1.Throttle)({ default: { limit: () => (0, client_ip_1.aiRatePerMinute)(), ttl: 60000 } }),
+    (0, throttler_1.Throttle)({ default: { limit: () => (0, client_ip_2.aiRatePerMinute)(), ttl: 60000 } }),
     (0, common_1.Post)('ai-process'),
     (0, common_1.HttpCode)(common_1.HttpStatus.OK),
     (0, common_1.UseInterceptors)((0, platform_express_1.FileInterceptor)('file', {

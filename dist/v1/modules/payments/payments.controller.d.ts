@@ -128,11 +128,12 @@ export declare class PaymentsController {
             phoneLast4: string | null;
         }[];
     }>;
-    createRefund(body: {
-        orderId: string;
-        amount?: number;
-        reason?: string;
-    }, req: any): Promise<{
+    createRefund(body: Parameters<RefundsService['create']>[0], req: any): Promise<{
+        orderNumber?: any;
+        fileName?: any;
+        shopName?: any;
+        phone?: any;
+        transactionId?: any;
         id: any;
         orderId: any;
         paymentId: any;
@@ -151,6 +152,11 @@ export declare class PaymentsController {
     }>;
     listRefunds(status?: string): Promise<any>;
     getRefund(id: string): Promise<{
+        orderNumber?: any;
+        fileName?: any;
+        shopName?: any;
+        phone?: any;
+        transactionId?: any;
         id: any;
         orderId: any;
         paymentId: any;
@@ -168,6 +174,11 @@ export declare class PaymentsController {
         manual: boolean;
     }>;
     approveRefund(id: string, req: any): Promise<{
+        orderNumber?: any;
+        fileName?: any;
+        shopName?: any;
+        phone?: any;
+        transactionId?: any;
         id: any;
         orderId: any;
         paymentId: any;
@@ -189,6 +200,11 @@ export declare class PaymentsController {
         note?: string;
         reference?: string;
     }, req: any): Promise<{
+        orderNumber?: any;
+        fileName?: any;
+        shopName?: any;
+        phone?: any;
+        transactionId?: any;
         id: any;
         orderId: any;
         paymentId: any;
@@ -208,6 +224,11 @@ export declare class PaymentsController {
     failRefund(id: string, body?: {
         note?: string;
     }): Promise<{
+        orderNumber?: any;
+        fileName?: any;
+        shopName?: any;
+        phone?: any;
+        transactionId?: any;
         id: any;
         orderId: any;
         paymentId: any;

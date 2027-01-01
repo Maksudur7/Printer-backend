@@ -57,6 +57,7 @@ const design_pricing_1 = require("../design-studio/design-pricing");
 const template_asset_util_1 = require("./template-asset.util");
 const prisma_service_1 = require("../../shared/prisma/prisma.service");
 const templates_util_1 = require("./templates.util");
+const template_kinds_1 = require("./template-kinds");
 const LIST_SELECT = {
     id: true,
     slug: true,
@@ -180,6 +181,35 @@ let TemplatesService = class TemplatesService {
         if (!template)
             throw new common_1.NotFoundException(`Template ${id} not found`);
         return this.withPreview(template);
+    }
+    async picks(kindId, language) {
+        const kind = Object.hasOwn(template_kinds_1.TEMPLATE_KINDS, kindId)
+            ? template_kinds_1.TEMPLATE_KINDS[kindId]
+            : undefined;
+        if (!kind)
+            throw new common_1.NotFoundException(`Template kind "${kindId}" not found`);
+        const lang = language === 'en' ? 'en' : 'bn';
+        const slugs = (0, template_kinds_1.kindPicks)(kind, lang);
+        const where = { active: true, language: lang, ...(0, template_kinds_1.kindWhere)(kind) };
+        const find = (extra) => this.templates.findMany({
+            where: { ...where, ...extra },
+            select: LIST_SELECT,
+            orderBy: [{ subcategory: 'asc' }, { title: 'asc' }],
+            take: template_kinds_1.PICKS_SHOWN,
+        });
+        const [starred, ours] = await Promise.all([
+            find({ featured: true }),
+            find({ featured: false, slug: { in: slugs } }),
+        ]);
+        ours.sort((a, b) => slugs.indexOf(a.slug) - slugs.indexOf(b.slug));
+        let rows = [...starred, ...ours].slice(0, template_kinds_1.PICKS_SHOWN);
+        if (rows.length < template_kinds_1.PICKS_SHOWN) {
+            const others = await find({
+                slug: { notIn: rows.map((r) => r.slug) },
+            });
+            rows = [...rows, ...others].slice(0, template_kinds_1.PICKS_SHOWN);
+        }
+        return { data: rows.map((row) => this.withPreview(row)) };
     }
     async setFeatured(id, featured) {
         if (typeof featured !== 'boolean') {

@@ -3,7 +3,7 @@ import { CreateTemplateDto, FeaturedTemplateDto, ImportTemplatesDto, UpdateTempl
 export declare class TemplatesController {
     private readonly templatesService;
     constructor(templatesService: TemplatesService);
-    list(req: any, category?: string, subcategory?: string, language?: string, q?: string, page?: string, limit?: string, includeInactive?: string, active?: string): Promise<{
+    list(req: any, category?: string, subcategory?: string, language?: string, q?: string, page?: string, limit?: string, includeInactive?: string, active?: string, kind?: string): Promise<{
         counts: {
             total: number;
             byCategory: Record<string, number>;
@@ -14,6 +14,9 @@ export declare class TemplatesController {
         totalPages: number;
         hasNext: boolean;
         hasPrev: boolean;
+        data: any[];
+    }>;
+    picks(kind?: string, language?: string): Promise<{
         data: any[];
     }>;
     categories(req: any, includeInactive?: string): Promise<{

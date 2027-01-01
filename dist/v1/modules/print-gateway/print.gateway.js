@@ -47,6 +47,7 @@ var __param = (this && this.__param) || function (paramIndex, decorator) {
 var PrintGateway_1;
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.PrintGateway = void 0;
+const shop_sessions_1 = require("../../common/shop-sessions");
 const websockets_1 = require("@nestjs/websockets");
 const socket_io_1 = require("socket.io");
 const QRCode = __importStar(require("qrcode"));
@@ -73,6 +74,7 @@ let PrintGateway = PrintGateway_1 = class PrintGateway {
         this.storage = storage;
     }
     afterInit(server) {
+        (0, shop_sessions_1.onShopSessionsEnd)((deviceId) => void this.endSessions(deviceId));
         server.use((client, next) => {
             this.authenticate(client)
                 .then((reason) => {
@@ -210,6 +212,17 @@ let PrintGateway = PrintGateway_1 = class PrintGateway {
             ?.findUnique({ where: { orderId }, select: { id: true } })
             .catch(() => null);
         return job ? this.dispatchTemplateRender(job.id) : false;
+    }
+    async endSessions(deviceId) {
+        try {
+            for (const socket of await this.server.fetchSockets()) {
+                if (socket.data.deviceId === deviceId)
+                    socket.disconnect(true);
+            }
+        }
+        catch (err) {
+            this.logger.error(`Could not disconnect ${deviceId}: ${err.message}`);
+        }
     }
     handleDisconnect(client) {
         for (const [deviceId, socketId] of this.kioskSockets.entries()) {
