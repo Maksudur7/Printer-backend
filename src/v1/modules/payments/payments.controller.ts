@@ -188,7 +188,7 @@ export class PaymentsController {
 
 
   // ── Admin refunds ────────────────────────────────────────────────
-  // POST /v1/payments/refunds { orderId, amount?, reason? }
+  // POST /v1/payments/refunds { orderId | orderNumber, amount?, reason?, onlineOnly? }
   //   -> REQUESTED (409 if an active refund exists for the order)
   // POST /v1/payments/refunds/:id/approve
   //   -> gateway refund when configured+verified, otherwise MANUAL
@@ -201,7 +201,7 @@ export class PaymentsController {
   @Roles('ADMIN', 'SUPER_ADMIN')
   @Post('refunds')
   async createRefund(
-    @Body() body: { orderId: string; amount?: number; reason?: string },
+    @Body() body: Parameters<RefundsService['create']>[0],
     @Req() req: any,
   ) {
     return this.refundsService.create(body, req.user?.id || req.user?.email);

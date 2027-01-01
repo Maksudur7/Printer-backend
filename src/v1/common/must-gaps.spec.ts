@@ -430,6 +430,19 @@ describe('6. refund state machine (no merchant keys)', () => {
     await expect(svc.fail(created.id)).rejects.toMatchObject({ status: 409 });
   });
 
+  it('the refund screen takes an order number, and leaves cash to the shop', async () => {
+    const { prisma, state } = mockPrisma();
+    const svc = new RefundsService(prisma);
+    for (const orderNumber of [undefined, '', 0, 1.5, 'x']) {
+      await expect(svc.create({ orderNumber, onlineOnly: true })).rejects.toMatchObject({ status: 400 });
+    }
+    const made = await svc.create({ orderNumber: 7, onlineOnly: true });
+    expect(made.status).toBe('REQUESTED');
+    await svc.fail(made.id);
+    state.order.payments[0].method = 'CASH';
+    await expect(svc.create({ orderNumber: 7, onlineOnly: true })).rejects.toMatchObject({ status: 400 });
+  });
+
   it('partial refund reduces paidAmount, keeps COMPLETED', async () => {
     const { prisma, state } = mockPrisma();
     state.order.payments[0].method = 'CASH';
