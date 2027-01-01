@@ -18,7 +18,7 @@ export function trustProxySetting(raw?: string): false | number | string {
   return value;
 }
 
-export const DEFAULT_AI_RATE_PER_MINUTE = 12;
+export const DEFAULT_AI_RATE_PER_MINUTE = 30;
 
 /** AI previews allowed per customer IP per minute (a shop's Wi-Fi shares one). */
 export function aiRatePerMinute(env: NodeJS.ProcessEnv = process.env): number {
