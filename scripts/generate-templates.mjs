@@ -70,6 +70,7 @@ const F = {
   advance_amount: ['Advance / security (BDT)', 'অগ্রিম / জামানত (টাকা)', 'number', false, '36000', '৩৬০০০'],
   witness_1: ['Witness 1 (name & signature)', 'সাক্ষী ১ (নাম ও স্বাক্ষর)', 'text', false, 'Name, NID, signature', 'নাম, এনআইডি, স্বাক্ষর'],
   witness_2: ['Witness 2 (name & signature)', 'সাক্ষী ২ (নাম ও স্বাক্ষর)', 'text', false, 'Name, NID, signature', 'নাম, এনআইডি, স্বাক্ষর'],
+  photo: ['Your photo (passport size)', 'আপনার ছবি (পাসপোর্ট সাইজ)', 'image', false, '', ''],
   objective: ['Career objective', 'ক্যারিয়ারের লক্ষ্য', 'textarea', true, 'Write your career objective in 2-3 lines', '২-৩ লাইনে আপনার লক্ষ্য লিখুন'],
   education: ['Education', 'শিক্ষাগত যোগ্যতা', 'textarea', true, 'Degree, institution, year, result — one per line', 'ডিগ্রি, প্রতিষ্ঠান, বছর, ফলাফল — প্রতি লাইনে একটি'],
   experience: ['Work experience', 'কাজের অভিজ্ঞতা', 'textarea', false, 'Post, organisation, period, duties — one per line', 'পদ, প্রতিষ্ঠান, সময়কাল, দায়িত্ব — প্রতি লাইনে একটি'],
@@ -257,7 +258,7 @@ function buildCv(spec, lang, styleKey, focusKey) {
   const t = L[lang];
   const isBiodata = slug === 'marriage-biodata';
   const section = {
-    skills: `<h2>${t.skills}</h2><p>${nl2br('skills')}</p><p class="muted">${esc(lang === 'bn' ? skillsBn : skillsEn)}</p>`,
+    skills: `<h2>${t.skills}</h2><p>${nl2br('skills')}</p>`,
     experience: `<h2>${t.experience}</h2><p>${nl2br('experience')}</p>`,
     education: `<h2>${t.education}</h2><p>${nl2br('education')}</p>`,
   };
@@ -267,9 +268,10 @@ function buildCv(spec, lang, styleKey, focusKey) {
     [t.blood, 'blood_group'], [t.present, 'present_address'], [t.permanent, 'permanent_address'],
   ].map(([label, key]) => `<tr><th style="width:34%">${label}</th><td>${ph(key)}</td></tr>`).join('');
   const body = `<div class="tpl tpl-${styleKey}">
+<img class="cv-photo" src="${ph('photo')}" alt=""/>
 <h1>${ph('full_name')}</h1>
 <p style="text-align:center" class="muted">${ph('present_address')} | ${t.phone}: ${ph('phone')} | ${t.email}: ${ph('email')}</p>
-<h2>${t.objective}</h2><p>${ph('objective')}</p><p class="muted">${esc(lang === 'bn' ? objBn : objEn)}</p>
+<h2>${t.objective}</h2><p>${nl2br('objective')}</p>
 ${CV_FOCUS[focusKey].order.map((s) => section[s]).join('\n')}
 <h2>${t.training}</h2><p>${nl2br('training')}</p>
 <h2>${t.languages}</h2><p>${ph('languages')}</p>
@@ -278,11 +280,16 @@ ${particularsTable(lang, extra)}
 ${isBiodata ? '' : `<h2>${t.declaration}</h2><p>${t.declarationText}</p>`}
 <p class="sign">${t.signature}: ______________________<br/>${ph('full_name')}<br/>${t.date}: ${ph('date')}</p>
 </div>`;
-  const keys = ['full_name', 'present_address', 'phone', 'email', 'objective', 'skills', 'experience',
+  const keys = ['full_name', 'photo', 'present_address', 'phone', 'email', 'objective', 'skills', 'experience',
     'education', 'training', 'languages', ...extra, 'father_name', 'mother_name', 'date_of_birth',
     'nid_number', 'religion', 'marital_status', 'blood_group', 'permanent_address', 'date'];
-  return { body, keys };
+  // Wording that suits the job, filled in for the customer to keep or change.
+  // It used to be printed as it stood, claiming skills they may not have.
+  const suggested = lang === 'bn' ? { objective: objBn, skills: skillsBn } : { objective: objEn, skills: skillsEn };
+  return { body, keys, suggested, css: CV_PHOTO_CSS };
 }
+// No photo given: no empty box on the page.
+const CV_PHOTO_CSS = '.tpl .cv-photo{float:right;width:35mm;height:45mm;object-fit:cover;margin:0 0 4mm 6mm}.tpl .cv-photo[src=""]{display:none}.tpl h1{display:flow-root}';
 
 // ============================================================== APPLICATION
 // [slug, titleEn, titleBn, bodySentenceEn, bodySentenceBn, extraFieldKeys]
@@ -764,9 +771,9 @@ function docTemplate({ category, spec, lang, styleKey, variantKey, built, paper 
     description: lang === 'bn'
       ? `${baseTitle}ের পেশাদার ${styleLabel} ফরম্যাট (${variantLabel})। ${paper} কাগজে ছাপার উপযোগী, তথ্য বসালেই প্রস্তুত।`
       : `Professional ${DOC_STYLES[styleKey].en.toLowerCase()} ${titleEn.toLowerCase()} format (${CV_FOCUS[variantKey]?.en || VARIANTS[variantKey].en}). Ready to print on ${paper} after filling the fields.`,
-    fields: fieldsFor(lang, built.keys),
+    fields: fieldsFor(lang, built.keys).map((f) => (built.suggested?.[f.key] ? { ...f, defaultValue: built.suggested[f.key] } : f)),
     body: built.body,
-    style: pageStyle(DOC_STYLES[styleKey].css(`'${font}'`), paper, orientation, m, `'${font}'`),
+    style: pageStyle(DOC_STYLES[styleKey].css(`'${font}'`) + (built.css ?? ''), paper, orientation, m, `'${font}'`),
     paper, orientation, margins: m, font,
     active: true, version: 1, source: 'builtin',
   });
@@ -823,8 +830,10 @@ const slugs = new Set(); const bodies = new Set(); const titles = new Set();
 for (const tpl of templates) {
   if (slugs.has(tpl.slug)) errors.push(`duplicate slug ${tpl.slug}`);
   slugs.add(tpl.slug);
-  if (bodies.has(tpl.body)) errors.push(`duplicate body ${tpl.slug}`);
-  bodies.add(tpl.body);
+  // Job CVs may share a layout; what differs is the wording they start with.
+  const content = tpl.body + tpl.fields.map((f) => f.defaultValue ?? '').join('|');
+  if (bodies.has(content)) errors.push(`duplicate body ${tpl.slug}`);
+  bodies.add(content);
   const titleKey = `${tpl.language}|${tpl.title}`;
   if (titles.has(titleKey)) errors.push(`duplicate title ${titleKey}`);
   titles.add(titleKey);
