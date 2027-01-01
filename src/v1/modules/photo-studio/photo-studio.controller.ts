@@ -21,6 +21,7 @@ import * as path from 'path';
 import * as fs from 'fs';
 import { PhotoStudioService } from './photo-studio.service';
 import { Throttle } from '@nestjs/throttler';
+import { CUSTOMER_STEP } from '../../common/client-ip';
 import { CreatePhotoJobDto } from './dto/create-photo-job.dto';
 import { ReprintPhotoJobDto } from './dto/reprint-photo-job.dto';
 import { UpdateSettingsDto } from './dto/update-settings.dto';
@@ -52,7 +53,7 @@ fs.mkdirSync(stagingUploadDir, { recursive: true });
 export class PhotoStudioController {
   constructor(private readonly photoStudioService: PhotoStudioService) {}
 
-  @Throttle({ default: { limit: 20, ttl: 60000 } })
+  @Throttle(CUSTOMER_STEP)
   @Post('upload')
   @HttpCode(HttpStatus.CREATED)
   @UseInterceptors(

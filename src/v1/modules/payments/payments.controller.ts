@@ -8,6 +8,7 @@ import { RolesGuard, Roles } from '../../shared/guards/roles.guard';
 import { KioskAuthGuard, KioskOrAdminGuard } from '../../shared/guards/kiosk-auth.guard';
 import type { Request } from 'express';
 import { Throttle } from '@nestjs/throttler';
+import { CUSTOMER_STEP } from '../../common/client-ip';
 import { IdempotencyInterceptor } from '../../common/idempotency.interceptor';
 import { OrderAccessGuard } from '../../shared/guards/order-access';
 
@@ -18,7 +19,7 @@ export class PaymentsController {
     private readonly refundsService: RefundsService,
   ) { }
 
-  @Throttle({ default: { limit: 20, ttl: 60000 } })
+  @Throttle(CUSTOMER_STEP)
   @UseInterceptors(IdempotencyInterceptor)
   @UseGuards(OrderAccessGuard)
   @Post('initiate')
@@ -29,7 +30,7 @@ export class PaymentsController {
     return this.paymentsService.initPayment(body.orderId, body.method);
   }
 
-  @Throttle({ default: { limit: 20, ttl: 60000 } })
+  @Throttle(CUSTOMER_STEP)
   @UseInterceptors(IdempotencyInterceptor)
   @UseGuards(OrderAccessGuard)
   @Post('init/:orderId')
@@ -38,7 +39,7 @@ export class PaymentsController {
   }
 
   // Cash payment INTENT only: never marks paid/queued, never dispatches.
-  @Throttle({ default: { limit: 20, ttl: 60000 } })
+  @Throttle(CUSTOMER_STEP)
   @UseInterceptors(IdempotencyInterceptor)
   @UseGuards(OrderAccessGuard)
   @Post('cash-intent')

@@ -11,6 +11,7 @@ import { JwtAuthGuard } from '../../shared/guards/jwt-auth.guard';
 import { RolesGuard, Roles } from '../../shared/guards/roles.guard';
 import { KioskAuthGuard, KioskOrAdminGuard } from '../../shared/guards/kiosk-auth.guard';
 import { Throttle } from '@nestjs/throttler';
+import { CUSTOMER_STEP } from '../../common/client-ip';
 import { isAcceptedPrintUpload } from '../../common/utils/image-upload.util';
 import { IdempotencyInterceptor } from '../../common/idempotency.interceptor';
 import { MAX_ORDER_FILES } from './print-document';
@@ -68,7 +69,7 @@ export class OrderController {
 
   // Customer print upload (anonymous, QR-bound): throttled; HEIC/HEIF
   // accepted here and converted to JPEG in the service before storage.
-  @Throttle({ default: { limit: 20, ttl: 60000 } })
+  @Throttle(CUSTOMER_STEP)
   @Post('upload')
   @UseInterceptors(FileFieldsInterceptor([
     // `file` is the document; `files` holds any others for the same order.

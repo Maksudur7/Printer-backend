@@ -13,6 +13,7 @@ import {
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { Throttle } from '@nestjs/throttler';
+import { CUSTOMER_STEP } from '../../common/client-ip';
 import { KioskOrAdminGuard } from '../../shared/guards/kiosk-auth.guard';
 import { TemplateStudioService } from './template-studio.service';
 import {
@@ -26,7 +27,7 @@ import { OrderAccessGuard, withOrderKey } from '../../shared/guards/order-access
 export class TemplateStudioController {
   constructor(private readonly templateStudioService: TemplateStudioService) {}
 
-  @Throttle({ default: { limit: 20, ttl: 60000 } })
+  @Throttle(CUSTOMER_STEP)
   @UseInterceptors(IdempotencyInterceptor)
   @Post('jobs')
   @HttpCode(HttpStatus.CREATED)

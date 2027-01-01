@@ -3,6 +3,8 @@ import type { AddressInfo } from 'net';
 import {
   aiRatePerMinute,
   DEFAULT_AI_RATE_PER_MINUTE,
+  DEFAULT_RATE_PER_MINUTE,
+  ratePerMinute,
   trustProxySetting,
 } from './client-ip';
 
@@ -45,5 +47,12 @@ describe('client IP behind proxies', () => {
     expect(
       aiRatePerMinute({ AI_RATE_LIMIT_PER_MINUTE: '30' } as NodeJS.ProcessEnv),
     ).toBe(30);
+  });
+
+  it('takes the general limit from the environment, or a default that fits a crowd', () => {
+    expect(ratePerMinute({ RATE_LIMIT_PER_MINUTE: '900' } as any)).toBe(900);
+    for (const bad of [undefined, '0', 'x']) {
+      expect(ratePerMinute({ RATE_LIMIT_PER_MINUTE: bad } as any)).toBe(DEFAULT_RATE_PER_MINUTE);
+    }
   });
 });

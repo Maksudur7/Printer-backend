@@ -52,6 +52,9 @@ async function bootstrap() {
   });
 
   // Rate limits are per customer only when the real IP is visible.
+  if (process.env.NODE_ENV === 'production' && !trustProxySetting(process.env.TRUST_PROXY)) {
+    console.warn('⚠️ TRUST_PROXY not set: behind a proxy all customers share one rate limit (see .env.example)');
+  }
   app.set('trust proxy', trustProxySetting(process.env.TRUST_PROXY));
 
   // PostgreSQL can not store a NUL character: refuse it at the door instead

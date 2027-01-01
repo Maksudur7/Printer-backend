@@ -4,6 +4,7 @@ import { ThrottlerModule, ThrottlerGuard } from '@nestjs/throttler';
 import { APP_FILTER, APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { MonitoringInterceptor } from './v1/common/monitoring.interceptor';
 import { MoneyInterceptor } from './v1/common/money.interceptor';
+import { ratePerMinute } from './v1/common/client-ip';
 import { AuditInterceptor } from './v1/common/audit.interceptor';
 import { AuditModule } from './v1/common/audit.module';
 import { PrismaExceptionFilter } from './v1/common/prisma-exception.filter';
@@ -35,7 +36,7 @@ import { StorageModule } from './v1/shared/storage/storage.module';
     ScheduleModule.forRoot(),
     ThrottlerModule.forRoot([{
       ttl: 60000,  // 1 minute window
-      limit: 100,  // 100 requests per minute default
+      limit: ratePerMinute(),
     }]),
     PrismaModule,
     AuditModule,
