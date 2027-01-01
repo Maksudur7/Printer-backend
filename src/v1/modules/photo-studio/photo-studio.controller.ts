@@ -52,7 +52,7 @@ fs.mkdirSync(stagingUploadDir, { recursive: true });
 export class PhotoStudioController {
   constructor(private readonly photoStudioService: PhotoStudioService) {}
 
-  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  @Throttle({ default: { limit: 20, ttl: 60000 } })
   @Post('upload')
   @HttpCode(HttpStatus.CREATED)
   @UseInterceptors(
