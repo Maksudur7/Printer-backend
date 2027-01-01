@@ -21,6 +21,7 @@ model Kiosk {
   deviceId       String      @unique // Hardware serial ba unique ID
   name           String      // Kiosk-er ekta naam (e.g. "Library-01")
   location       String?
+  contactPhone   String?     // The shopkeeper's number; admins only
   status         KioskStatus @default(OFFLINE)
   qrCodeUrl      String?     // Backend theke generate kora QR link
   paperLevel     Int?        // Percentage (0-100); null until the shop PC reports

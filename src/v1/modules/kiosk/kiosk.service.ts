@@ -7,7 +7,9 @@ import { KioskStatus } from '@prisma/client';
 import * as crypto from 'crypto';
 import { money } from '../../common/money';
 import { endShopSessions } from '../../common/shop-sessions';
+import { normalizeBdPhoneNumber } from '../../common/utils/phone.util';
 import {
+  liveStatus,
   parsePaymentMethods,
   parsePriceOverrides,
   parseShopLocks,
@@ -33,6 +35,7 @@ export function publicKiosk<T extends Record<string, any>>(kiosk: T): Omit<T, 'a
   const locks = parseShopLocks(rest);
   return {
     ...rest,
+    status: liveStatus(rest),
     priceOverrides: Object.keys(overrides).length ? overrides : null,
     paymentMethods: parsePaymentMethods(rest.paymentMethods),
     softwareVersion: rest.softwareVersion ?? null,
@@ -98,7 +101,9 @@ export class KioskService {
     const softwareVersion = sanitizeSoftwareVersion(
       (createKioskDto as any).softwareVersion,
     );
-    const data: any = { name, deviceId, location, qrCodeUrl: qrCodeImage, status: 'OFFLINE', apiSecret, ...(commissionRate !== undefined ? { commissionRate } : {}), ...(softwareVersion ? { softwareVersion } : {}) };
+    const contactPhone = createKioskDto.contactPhone?.trim()
+      ? normalizeBdPhoneNumber(createKioskDto.contactPhone) : undefined;
+    const data: any = { name, deviceId, location, ...(contactPhone ? { contactPhone } : {}), qrCodeUrl: qrCodeImage, status: 'OFFLINE', apiSecret, ...(commissionRate !== undefined ? { commissionRate } : {}), ...(softwareVersion ? { softwareVersion } : {}) };
     // A removed shop comes back with its history and settings.
     const kiosk = existing
       ? await this.prisma.kiosk.update({ where: { deviceId },
@@ -224,7 +229,7 @@ export class KioskService {
   // Admin Dashboard Statistics
   async getDashboardStats() {
     const all: any[] = await this.prisma.kiosk.findMany();
-    const kiosks = all.filter(k => !k.deletedAt);
+    const kiosks = all.filter(k => !k.deletedAt).map(publicKiosk);
     const online = kiosks.filter(k => k.status === 'ONLINE').length;
     const errors = kiosks.filter(k => ['OUT_OF_PAPER', 'OUT_OF_INK', 'SYSTEM_ERROR'].includes(k.status)).length;
     // What customers paid and kept paid; a removed shop's orders count too.
@@ -237,7 +242,7 @@ export class KioskService {
         onlineCount: online,
         errorCount: errors,
         totalRevenue: money(paid._sum.paidAmount ?? 0),
-        devices: kiosks.map(publicKiosk)
+        devices: kiosks
     };
   }
 
@@ -587,11 +592,11 @@ export class KioskService {
     };
   }
 
-  async updateInfo(deviceId: string, data: { name?: string; location?: string; commissionRate?: number }) {
+  async updateInfo(deviceId: string, data: { name?: string; location?: string; contactPhone?: string; commissionRate?: number }) {
     await this.kioskOr404(deviceId);
     // Whitelist: body is untyped, so apiSecret/status/totalRevenue/
     // wifiPassword must never be mass-assignable through this route.
-    const safe: { name?: string; location?: string; commissionRate?: number } = {};
+    const safe: { name?: string; location?: string; contactPhone?: string | null; commissionRate?: number } = {};
     if ((data as any)?.commissionRate !== undefined) {
       safe.commissionRate =
         KioskService.parseCommissionRate((data as any).commissionRate);
@@ -601,6 +606,9 @@ export class KioskService {
     }
     if (typeof data?.location === 'string') {
       safe.location = data.location.slice(0, 200);
+    }
+    if (typeof data?.contactPhone === 'string') {
+      safe.contactPhone = data.contactPhone.trim() ? normalizeBdPhoneNumber(data.contactPhone) : null;
     }
     return publicKiosk(await this.prisma.kiosk.update({
       where: { deviceId },

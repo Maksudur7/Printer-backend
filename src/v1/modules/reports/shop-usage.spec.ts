@@ -59,7 +59,7 @@ function mockPrisma() {
             deviceId: 'shop-1',
             name: 'Shop One',
             status: 'ONLINE',
-            lastHeartbeat: at('2026-12-18T09:00:00Z'),
+            lastHeartbeat: new Date(), // heard from just now
             softwareVersion: '1.2.0',
             priceOverrides: { bwPrice: 6 },
             paymentMethods: ['CASH', 'BKASH'],

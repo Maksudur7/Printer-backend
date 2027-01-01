@@ -13,6 +13,11 @@ export class CreateKioskDto {
     @IsOptional()
     location?: string;
 
+    // The shopkeeper's mobile number, for admins to call.
+    @IsString()
+    @IsOptional()
+    contactPhone?: string;
+
     // Platform commission percent for this shop (default 15).
     @IsNumber()
     @Min(0)

@@ -4,6 +4,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { PrintStatus } from '@prisma/client';
 import { PrismaService } from '../../shared/prisma/prisma.service';
 import { normalizeBdPhoneNumber } from '../../common/utils/phone.util';
 import {
@@ -13,9 +14,11 @@ import {
   estimateWaitMinutes,
   mergeDayEnd,
   round2,
+  stuckOrders,
   summarizeDayEnd,
 } from './reports.util';
 import {
+  liveStatus,
   parsePaymentMethods,
   parsePriceOverrides,
   parseShopLocks,
@@ -103,7 +106,7 @@ export class ReportsService {
       },
       include: {
         order: {
-          select: { kioskId: true, serviceType: true, paymentStatus: true },
+          select: { kioskId: true, serviceType: true, paymentStatus: true, paidAmount: true },
         },
       },
       orderBy: { settledAt: 'asc' },
@@ -134,7 +137,8 @@ export class ReportsService {
       const key = p.order?.kioskId || 'unknown';
       const list = byKioskPayments.get(key) || [];
       list.push({
-        amount: p.amount,
+        // A part refund lowers paidAmount and leaves the payment as it was.
+        amount: Number(p.order?.paidAmount) > 0 ? p.order.paidAmount : p.amount,
         method: p.method,
         orderId: p.orderId,
         kioskId: key,
@@ -180,7 +184,8 @@ export class ReportsService {
   }
 
   /**
-   * GET /v1/jobs/history?token=&phone=&date=&from=&to=&kioskId=&page=&limit=
+   * GET /v1/jobs/history?token=&phone=&fileName=&status=&date=&from=&to=&kioskId=&page=&limit=
+   * status is a print status, or STUCK: paid but not printed.
    * Unified order history for the shop desk (admin/kiosk scoped).
    */
   async jobHistory(req: any, query: Record<string, string | undefined>) {
@@ -196,6 +201,14 @@ export class ReportsService {
     const where: any = {};
     if (kioskId) where.kioskId = kioskId;
     if (query.serviceType) where.serviceType = query.serviceType;
+    const fileName = query.fileName?.trim();
+    if (fileName) where.fileName = { contains: fileName, mode: 'insensitive' };
+    if (query.status === 'STUCK') {
+      where.AND = [stuckOrders()];
+    } else if (query.status) {
+      if (!Object.values<string>(PrintStatus).includes(query.status)) throw new BadRequestException('Unknown status');
+      where.printStatus = query.status;
+    }
 
     // Date filters are Asia/Dhaka calendar days, inclusive.
     try {
@@ -258,6 +271,7 @@ export class ReportsService {
         take: limit,
         include: {
           customer: { select: { name: true, phone: true } },
+          kiosk: { select: { name: true, contactPhone: true } },
           photoJob: { select: { token: true, status: true } },
           designJob: { select: { token: true, status: true } },
           documentJob: { select: { token: true, status: true } },
@@ -274,6 +288,9 @@ export class ReportsService {
         jobStatus: job?.status ?? null,
         serviceType: o.serviceType,
         kioskId: o.kioskId,
+        kioskName: o.kiosk?.name ?? null,
+        kioskPhone: o.kiosk?.contactPhone ?? null,
+        fileName: o.fileName ?? null,
         customerName: o.customer?.name ?? null,
         phone: o.customer?.phone ?? o.userPhone ?? null,
         totalAmount: o.totalAmount,
@@ -420,7 +437,7 @@ export class ReportsService {
       shops.set(k.deviceId, {
         deviceId: k.deviceId,
         name: k.name ?? null,
-        status: k.status,
+        status: liveStatus(k),
         lastHeartbeat: k.lastHeartbeat ?? null,
         softwareVersion: k.softwareVersion ?? null,
         priceOverrides: Object.keys(overrides).length ? overrides : null,

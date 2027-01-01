@@ -1,6 +1,8 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../shared/prisma/prisma.service';
 import { addMoney, money, percentOf, subMoney } from '../../common/money';
+import { dhakaDayRange, dhakaMonthRange, dhakaToday, mergeDayEnd, stuckOrders } from './reports.util';
 
 export interface TakenRow {
   kioskId: string;
@@ -36,21 +38,65 @@ export function shopAccount(taken: TakenRow[], settled: SettledRow[]) {
 export class ShopAccountsService {
   constructor(private readonly prisma: PrismaService) {}
 
-  /** Money still held by an order (partial refunds are already off it). */
-  private taken(): Promise<TakenRow[]> {
+  /**
+   * Money still held by an order (partial refunds are already off it),
+   * counted when it was paid. Without a range: since the beginning.
+   */
+  private taken(range?: { start: Date; end: Date }): Promise<TakenRow[]> {
+    const when = range
+      ? Prisma.sql`WHERE t.at >= ${range.start} AND t.at < ${range.end}`
+      : Prisma.empty;
     return this.prisma.$queryRaw`
       SELECT t."kioskId", t.cash, t.rate, SUM(t.amount) AS amount, COUNT(*)::int AS orders
       FROM (
         SELECT DISTINCT ON (o.id) o."kioskId", (p.method = 'CASH') AS cash,
                COALESCE(p."commissionRate", k."commissionRate") AS rate,
-               o."paidAmount" AS amount
+               o."paidAmount" AS amount,
+               COALESCE(p."settledAt", p."createdAt") AS at
         FROM "Order" o
         JOIN "Payment" p ON p."orderId" = o.id AND p.status = 'SETTLED' AND p.amount > 0
         JOIN "Kiosk" k ON k."deviceId" = o."kioskId"
         WHERE o."paymentStatus" = 'COMPLETED'
         ORDER BY o.id, p."settledAt"
       ) t
+      ${when}
       GROUP BY 1, 2, 3`;
+  }
+
+  /** One calendar month, shop by shop, in the shape of the day-end report. */
+  async month(monthRaw?: string, kioskId?: string) {
+    const month = monthRaw?.trim() || dhakaToday().slice(0, 7);
+    let range: { start: Date; end: Date };
+    try {
+      range = dhakaMonthRange(month);
+    } catch (err) {
+      throw new BadRequestException((err as Error).message);
+    }
+    const [shops, taken] = await Promise.all([
+      this.prisma.kiosk.findMany({
+        where: kioskId ? { deviceId: kioskId } : {},
+        select: { deviceId: true, name: true, deletedAt: true },
+        orderBy: { createdAt: 'asc' },
+      }),
+      this.taken(range),
+    ]);
+    const perKiosk = shops
+      .map((shop) => {
+        const a = shopAccount(taken.filter((r) => r.kioskId === shop.deviceId), []);
+        const total = addMoney(a.cash, a.online);
+        return {
+          kioskId: shop.deviceId, kioskName: shop.name, removed: !!shop.deletedAt,
+          commissionRate: null, ordersPaid: a.orders, paymentsCount: a.orders,
+          cashCollected: a.cash, gatewayCollected: a.online, grossCollected: total,
+          byMethod: {}, byService: {},
+          commissionAmount: a.commission, shopShare: subMoney(total, a.commission),
+          netSettlement: a.balance,
+          shopDue: Math.max(0, a.balance), platformDueToShop: Math.max(0, -a.balance),
+        };
+      })
+      // A removed shop shows only in the months it sold something.
+      .filter((shop) => !shop.removed || shop.ordersPaid > 0);
+    return { month, timezone: 'Asia/Dhaka', currency: 'BDT', ...mergeDayEnd(perKiosk), perKiosk };
   }
 
   /** Every shop's account; a removed shop stays until it is settled. */
@@ -109,18 +155,16 @@ export class ShopAccountsService {
   /** Is the product working? The last `days` days, platform-wide. */
   async insights(daysRaw?: string) {
     const days = Math.min(365, Math.max(1, Math.floor(Number(daysRaw)) || 30));
-    const createdAt = { gte: new Date(Date.now() - days * 86_400_000) };
+    // Whole Dhaka days, so the history page can show exactly these orders.
+    const from = dhakaToday(new Date(Date.now() - days * 86_400_000));
+    const createdAt = { gte: dhakaDayRange(from).start };
     const paid = { createdAt, paymentStatus: 'COMPLETED' as const };
-    const anHourAgo = new Date(Date.now() - 3_600_000);
-    const [created, paidOrders, printed, stuck, money_, openIssues, issues, customers, returning] =
+    const [created, paidOrders, printed, stuck, money_, openIssues, issues, customers, returning, taken] =
       await Promise.all([
         this.prisma.order.count({ where: { createdAt } }),
         this.prisma.order.count({ where: paid }),
         this.prisma.order.count({ where: { ...paid, printStatus: 'COMPLETED' } }),
-        this.prisma.order.count({ where: { ...paid, OR: [
-          { printStatus: 'FAILED' },
-          { printStatus: { in: ['QUEUED', 'PRINTING'] }, updatedAt: { lt: anHourAgo } },
-        ] } }),
+        this.prisma.order.count({ where: { createdAt, ...stuckOrders() } }),
         this.prisma.order.aggregate({ where: paid, _sum: { paidAmount: true } }),
         this.prisma.orderIssue.count({ where: { status: 'OPEN' } }),
         this.prisma.orderIssue.count({ where: { createdAt } }),
@@ -134,10 +178,13 @@ export class ShopAccountsService {
             HAVING MAX(o."createdAt") >= ${createdAt.gte}
                AND COUNT(DISTINCT DATE(o."createdAt" + INTERVAL '6 hours')) > 1
           ) c`,
+        this.taken(),
       ]);
     return {
-      days, created, paid: paidOrders, printed, stuck,
-      income: money(money_._sum.paidAmount ?? 0),
+      days, from, created, paid: paidOrders, printed, stuck,
+      sales: money(money_._sum.paidAmount ?? 0),
+      // What the platform itself has earned since the beginning.
+      commission: shopAccount(taken, []).commission,
       openIssues, issues, customers, returning: returning[0]?.n ?? 0,
     };
   }

@@ -36,6 +36,25 @@ export function dhakaDayRange(date: string): { start: Date; end: Date } {
   };
 }
 
+/** UTC [start, end) range for one Asia/Dhaka calendar month (YYYY-MM). */
+export function dhakaMonthRange(month: string): { start: Date; end: Date } {
+  const m = /^(\d{4})-(0[1-9]|1[0-2])$/.exec(month);
+  if (!m) throw new Error('month must be YYYY-MM');
+  return {
+    start: new Date(Date.UTC(+m[1], +m[2] - 1, 1) - DHAKA_OFFSET_MS),
+    end: new Date(Date.UTC(+m[1], +m[2], 1) - DHAKA_OFFSET_MS),
+  };
+}
+
+/** Paid orders nobody printed: failed, or untouched for an hour. */
+export const stuckOrders = (now = Date.now()) => ({
+  paymentStatus: 'COMPLETED' as const,
+  OR: [
+    { printStatus: 'FAILED' as const },
+    { printStatus: { in: ['QUEUED' as const, 'PRINTING' as const] }, updatedAt: { lt: new Date(now - 3_600_000) } },
+  ],
+});
+
 export const round2 = (n: MoneyInput) => money(n);
 
 export interface DayEndPayment {
@@ -143,8 +162,9 @@ export function mergeDayEnd(rows: DayEndSummary[]): DayEndSummary {
     commissionAmount: sum('commissionAmount'),
     shopShare: sum('shopShare'),
     netSettlement: net,
-    shopDue: Math.max(0, net),
-    platformDueToShop: Math.max(0, -net),
+    // Shops settle one by one: what one owes never cancels another's.
+    shopDue: sum('shopDue'),
+    platformDueToShop: sum('platformDueToShop'),
   };
 }
 

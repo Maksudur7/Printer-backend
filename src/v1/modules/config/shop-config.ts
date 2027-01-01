@@ -625,6 +625,16 @@ const SHOP_SETTINGS_SELECT = {
 /** The agent reports every 30 s; allow several to be lost. */
 const SHOP_SILENT_AFTER_MS = 3 * 60_000;
 
+/**
+ * The status to show. A shop PC that is switched off cannot say so, so a
+ * shop not heard from lately is off, whatever it last reported.
+ */
+export function liveStatus(kiosk: { status: string; lastHeartbeat?: Date | string | null }): string {
+  if (kiosk.status === 'OFFLINE' || kiosk.status === 'MAINTENANCE') return kiosk.status;
+  const heard = kiosk.lastHeartbeat ? new Date(kiosk.lastHeartbeat).getTime() : 0;
+  return Date.now() - heard < SHOP_SILENT_AFTER_MS ? kiosk.status : 'OFFLINE';
+}
+
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -697,9 +707,7 @@ async function loadShopSettingsInternal(
     printerRoles,
     printOptions,
     neverConnected: kiosk.lastHeartbeat === null,
-    online: kiosk.status !== 'OFFLINE' && kiosk.status !== 'MAINTENANCE' &&
-      !!kiosk.lastHeartbeat &&
-      Date.now() - new Date(kiosk.lastHeartbeat).getTime() < SHOP_SILENT_AFTER_MS,
+    online: !['OFFLINE', 'MAINTENANCE'].includes(liveStatus(kiosk)),
   };
 }
 

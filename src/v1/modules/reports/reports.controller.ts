@@ -43,6 +43,13 @@ export class ReportsController {
     return this.accounts.record(body, req.user?.email);
   }
 
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('ADMIN', 'SUPER_ADMIN')
+  @Get('month')
+  month(@Query('month') month?: string, @Query('kioskId') kioskId?: string) {
+    return this.accounts.month(month, kioskId);
+  }
+
   @UseGuards(KioskOrAdminGuard)
   @Get('day-end')
   dayEnd(
@@ -67,7 +74,7 @@ export class ReportsController {
 export class JobsController {
   constructor(private readonly reports: ReportsService) {}
 
-  // Shop-desk history: ?token=&phone=&date=YYYY-MM-DD&from=&to=
+  // Shop-desk history: ?token=&phone=&fileName=&status=&date=YYYY-MM-DD&from=&to=
   // &kioskId=&serviceType=&page=&limit=
   @UseGuards(KioskOrAdminGuard)
   @Get('history')
