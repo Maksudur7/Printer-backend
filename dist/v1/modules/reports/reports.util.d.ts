@@ -5,6 +5,24 @@ export declare function dhakaDayRange(date: string): {
     start: Date;
     end: Date;
 };
+export declare function dhakaMonthRange(month: string): {
+    start: Date;
+    end: Date;
+};
+export declare const stuckOrders: (now?: number) => {
+    paymentStatus: "COMPLETED";
+    OR: ({
+        printStatus: "FAILED";
+        updatedAt?: undefined;
+    } | {
+        printStatus: {
+            in: ("QUEUED" | "PRINTING")[];
+        };
+        updatedAt: {
+            lt: Date;
+        };
+    })[];
+};
 export declare const round2: (n: MoneyInput) => number;
 export interface DayEndPayment {
     amount: MoneyInput;

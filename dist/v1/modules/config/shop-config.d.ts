@@ -62,6 +62,10 @@ interface KioskPrismaLike {
         findMany(args: any): Promise<any[]>;
     };
 }
+export declare function liveStatus(kiosk: {
+    status: string;
+    lastHeartbeat?: Date | string | null;
+}): string;
 export declare function configUnavailable(): ServiceUnavailableException;
 export declare function loadShopSettings(prisma: KioskPrismaLike, kioskDeviceId?: string | null): Promise<ShopSettings | null>;
 export declare function loadShopSettingsStrict(prisma: KioskPrismaLike, kioskDeviceId?: string | null): Promise<ShopSettings | null>;

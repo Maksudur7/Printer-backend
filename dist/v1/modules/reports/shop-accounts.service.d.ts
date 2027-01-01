@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../shared/prisma/prisma.service';
 export interface TakenRow {
     kioskId: string;
@@ -24,6 +25,43 @@ export declare class ShopAccountsService {
     private readonly prisma;
     constructor(prisma: PrismaService);
     private taken;
+    month(monthRaw?: string, kioskId?: string): Promise<{
+        perKiosk: {
+            kioskId: string;
+            kioskName: string;
+            removed: boolean;
+            commissionRate: null;
+            ordersPaid: number;
+            paymentsCount: number;
+            cashCollected: number;
+            gatewayCollected: number;
+            grossCollected: number;
+            byMethod: {};
+            byService: {};
+            commissionAmount: number;
+            shopShare: number;
+            netSettlement: number;
+            shopDue: number;
+            platformDueToShop: number;
+        }[];
+        kioskId: string | null;
+        commissionRate: number | null;
+        ordersPaid: number;
+        paymentsCount: number;
+        cashCollected: number;
+        gatewayCollected: number;
+        grossCollected: number;
+        byMethod: Record<string, number>;
+        byService: Record<string, number>;
+        commissionAmount: number;
+        shopShare: number;
+        netSettlement: number;
+        shopDue: number;
+        platformDueToShop: number;
+        month: string;
+        timezone: string;
+        currency: string;
+    }>;
     all(): Promise<{
         orders: number;
         cash: number;
@@ -34,13 +72,13 @@ export declare class ShopAccountsService {
         balance: number;
         kioskId: string;
         name: string;
-        commissionRate: import("@prisma/client-runtime-utils").Decimal;
+        commissionRate: Prisma.Decimal;
         removed: boolean;
     }[]>;
-    settlements(kioskId?: string): import("@prisma/client").Prisma.PrismaPromise<{
+    settlements(kioskId?: string): Prisma.PrismaPromise<{
         kioskId: string;
         method: string;
-        amount: import("@prisma/client-runtime-utils").Decimal;
+        amount: Prisma.Decimal;
         id: string;
         createdAt: Date;
         direction: string;
@@ -51,7 +89,7 @@ export declare class ShopAccountsService {
     record(body: any, recordedBy?: string): Promise<{
         kioskId: string;
         method: string;
-        amount: import("@prisma/client-runtime-utils").Decimal;
+        amount: Prisma.Decimal;
         id: string;
         createdAt: Date;
         direction: string;
@@ -61,11 +99,13 @@ export declare class ShopAccountsService {
     }>;
     insights(daysRaw?: string): Promise<{
         days: number;
+        from: string;
         created: number;
         paid: number;
         printed: number;
         stuck: number;
-        income: number;
+        sales: number;
+        commission: number;
         openIssues: number;
         issues: number;
         customers: number;

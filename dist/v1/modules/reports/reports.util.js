@@ -1,8 +1,9 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.round2 = exports.DHAKA_OFFSET_MS = void 0;
+exports.round2 = exports.stuckOrders = exports.DHAKA_OFFSET_MS = void 0;
 exports.dhakaToday = dhakaToday;
 exports.dhakaDayRange = dhakaDayRange;
+exports.dhakaMonthRange = dhakaMonthRange;
 exports.summarizeDayEnd = summarizeDayEnd;
 exports.mergeDayEnd = mergeDayEnd;
 exports.estimateWaitMinutes = estimateWaitMinutes;
@@ -27,6 +28,23 @@ function dhakaDayRange(date) {
         end: new Date(startUtc + 24 * 3600 * 1000),
     };
 }
+function dhakaMonthRange(month) {
+    const m = /^(\d{4})-(0[1-9]|1[0-2])$/.exec(month);
+    if (!m)
+        throw new Error('month must be YYYY-MM');
+    return {
+        start: new Date(Date.UTC(+m[1], +m[2] - 1, 1) - exports.DHAKA_OFFSET_MS),
+        end: new Date(Date.UTC(+m[1], +m[2], 1) - exports.DHAKA_OFFSET_MS),
+    };
+}
+const stuckOrders = (now = Date.now()) => ({
+    paymentStatus: 'COMPLETED',
+    OR: [
+        { printStatus: 'FAILED' },
+        { printStatus: { in: ['QUEUED', 'PRINTING'] }, updatedAt: { lt: new Date(now - 3_600_000) } },
+    ],
+});
+exports.stuckOrders = stuckOrders;
 const round2 = (n) => (0, money_1.money)(n);
 exports.round2 = round2;
 function summarizeDayEnd(payments, commissionRate, kioskId) {
@@ -94,8 +112,8 @@ function mergeDayEnd(rows) {
         commissionAmount: sum('commissionAmount'),
         shopShare: sum('shopShare'),
         netSettlement: net,
-        shopDue: Math.max(0, net),
-        platformDueToShop: Math.max(0, -net),
+        shopDue: sum('shopDue'),
+        platformDueToShop: sum('platformDueToShop'),
     };
 }
 function estimateWaitMinutes(jobsAhead, pagesAhead) {

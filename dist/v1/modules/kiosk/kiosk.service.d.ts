@@ -16,6 +16,7 @@ export declare class KioskService {
         name: string;
         deviceId: string;
         location: string | null;
+        contactPhone: string | null;
         commissionRate: import("@prisma/client-runtime-utils").Decimal;
         softwareVersion: string | null;
         paperLevel: number | null;
@@ -47,6 +48,7 @@ export declare class KioskService {
         name: string;
         deviceId: string;
         location: string | null;
+        contactPhone: string | null;
         commissionRate: import("@prisma/client-runtime-utils").Decimal;
         softwareVersion: string | null;
         paperLevel: number | null;
@@ -78,6 +80,7 @@ export declare class KioskService {
         name: string;
         deviceId: string;
         location: string | null;
+        contactPhone: string | null;
         commissionRate: import("@prisma/client-runtime-utils").Decimal;
         softwareVersion: string | null;
         paperLevel: number | null;
@@ -109,6 +112,7 @@ export declare class KioskService {
         name: string;
         deviceId: string;
         location: string | null;
+        contactPhone: string | null;
         commissionRate: import("@prisma/client-runtime-utils").Decimal;
         softwareVersion: string | null;
         paperLevel: number | null;
@@ -156,6 +160,7 @@ export declare class KioskService {
         name: string;
         deviceId: string;
         location: string | null;
+        contactPhone: string | null;
         commissionRate: import("@prisma/client-runtime-utils").Decimal;
         softwareVersion: string | null;
         paperLevel: number | null;
@@ -189,6 +194,7 @@ export declare class KioskService {
         name: string;
         deviceId: string;
         location: string | null;
+        contactPhone: string | null;
         commissionRate: import("@prisma/client-runtime-utils").Decimal;
         softwareVersion: string | null;
         paperLevel: number | null;
@@ -220,6 +226,7 @@ export declare class KioskService {
         name: string;
         deviceId: string;
         location: string | null;
+        contactPhone: string | null;
         commissionRate: import("@prisma/client-runtime-utils").Decimal;
         softwareVersion: string | null;
         paperLevel: number | null;
@@ -269,12 +276,14 @@ export declare class KioskService {
     updateInfo(deviceId: string, data: {
         name?: string;
         location?: string;
+        contactPhone?: string;
         commissionRate?: number;
     }): Promise<Omit<{
         status: import("@prisma/client").$Enums.KioskStatus;
         name: string;
         deviceId: string;
         location: string | null;
+        contactPhone: string | null;
         commissionRate: import("@prisma/client-runtime-utils").Decimal;
         softwareVersion: string | null;
         paperLevel: number | null;
@@ -309,6 +318,7 @@ export declare class KioskService {
         name: string;
         deviceId: string;
         location: string | null;
+        contactPhone: string | null;
         commissionRate: import("@prisma/client-runtime-utils").Decimal;
         softwareVersion: string | null;
         paperLevel: number | null;

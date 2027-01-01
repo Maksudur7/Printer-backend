@@ -11,6 +11,7 @@ var __metadata = (this && this.__metadata) || function (k, v) {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.ReportsService = void 0;
 const common_1 = require("@nestjs/common");
+const client_1 = require("@prisma/client");
 const prisma_service_1 = require("../../shared/prisma/prisma.service");
 const phone_util_1 = require("../../common/utils/phone.util");
 const reports_util_1 = require("./reports.util");
@@ -74,7 +75,7 @@ let ReportsService = class ReportsService {
             },
             include: {
                 order: {
-                    select: { kioskId: true, serviceType: true, paymentStatus: true },
+                    select: { kioskId: true, serviceType: true, paymentStatus: true, paidAmount: true },
                 },
             },
             orderBy: { settledAt: 'asc' },
@@ -104,7 +105,7 @@ let ReportsService = class ReportsService {
             const key = p.order?.kioskId || 'unknown';
             const list = byKioskPayments.get(key) || [];
             list.push({
-                amount: p.amount,
+                amount: Number(p.order?.paidAmount) > 0 ? p.order.paidAmount : p.amount,
                 method: p.method,
                 orderId: p.orderId,
                 kioskId: key,
@@ -151,6 +152,17 @@ let ReportsService = class ReportsService {
             where.kioskId = kioskId;
         if (query.serviceType)
             where.serviceType = query.serviceType;
+        const fileName = query.fileName?.trim();
+        if (fileName)
+            where.fileName = { contains: fileName, mode: 'insensitive' };
+        if (query.status === 'STUCK') {
+            where.AND = [(0, reports_util_1.stuckOrders)()];
+        }
+        else if (query.status) {
+            if (!Object.values(client_1.PrintStatus).includes(query.status))
+                throw new common_1.BadRequestException('Unknown status');
+            where.printStatus = query.status;
+        }
         try {
             if (query.date) {
                 const { start, end } = (0, reports_util_1.dhakaDayRange)(query.date);
@@ -211,6 +223,7 @@ let ReportsService = class ReportsService {
                 take: limit,
                 include: {
                     customer: { select: { name: true, phone: true } },
+                    kiosk: { select: { name: true, contactPhone: true } },
                     photoJob: { select: { token: true, status: true } },
                     designJob: { select: { token: true, status: true } },
                     documentJob: { select: { token: true, status: true } },
@@ -227,6 +240,9 @@ let ReportsService = class ReportsService {
                 jobStatus: job?.status ?? null,
                 serviceType: o.serviceType,
                 kioskId: o.kioskId,
+                kioskName: o.kiosk?.name ?? null,
+                kioskPhone: o.kiosk?.contactPhone ?? null,
+                fileName: o.fileName ?? null,
                 customerName: o.customer?.name ?? null,
                 phone: o.customer?.phone ?? o.userPhone ?? null,
                 totalAmount: o.totalAmount,
@@ -337,7 +353,7 @@ let ReportsService = class ReportsService {
             shops.set(k.deviceId, {
                 deviceId: k.deviceId,
                 name: k.name ?? null,
-                status: k.status,
+                status: (0, shop_config_1.liveStatus)(k),
                 lastHeartbeat: k.lastHeartbeat ?? null,
                 softwareVersion: k.softwareVersion ?? null,
                 priceOverrides: Object.keys(overrides).length ? overrides : null,

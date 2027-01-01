@@ -6,11 +6,13 @@ export declare class ReportsController {
     constructor(reports: ReportsService, accounts: ShopAccountsService);
     insights(days?: string): Promise<{
         days: number;
+        from: string;
         created: number;
         paid: number;
         printed: number;
         stuck: number;
-        income: number;
+        sales: number;
+        commission: number;
         openIssues: number;
         issues: number;
         customers: number;
@@ -50,6 +52,43 @@ export declare class ReportsController {
         reference: string | null;
         note: string | null;
         recordedBy: string | null;
+    }>;
+    month(month?: string, kioskId?: string): Promise<{
+        perKiosk: {
+            kioskId: string;
+            kioskName: string;
+            removed: boolean;
+            commissionRate: null;
+            ordersPaid: number;
+            paymentsCount: number;
+            cashCollected: number;
+            gatewayCollected: number;
+            grossCollected: number;
+            byMethod: {};
+            byService: {};
+            commissionAmount: number;
+            shopShare: number;
+            netSettlement: number;
+            shopDue: number;
+            platformDueToShop: number;
+        }[];
+        kioskId: string | null;
+        commissionRate: number | null;
+        ordersPaid: number;
+        paymentsCount: number;
+        cashCollected: number;
+        gatewayCollected: number;
+        grossCollected: number;
+        byMethod: Record<string, number>;
+        byService: Record<string, number>;
+        commissionAmount: number;
+        shopShare: number;
+        netSettlement: number;
+        shopDue: number;
+        platformDueToShop: number;
+        month: string;
+        timezone: string;
+        currency: string;
     }>;
     dayEnd(req: any, date?: string, kioskId?: string): Promise<{
         kioskId: string | null;

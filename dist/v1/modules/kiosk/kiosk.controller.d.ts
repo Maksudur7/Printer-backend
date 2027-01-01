@@ -14,6 +14,7 @@ export declare class KioskController {
         name: string;
         deviceId: string;
         location: string | null;
+        contactPhone: string | null;
         commissionRate: import("@prisma/client-runtime-utils").Decimal;
         softwareVersion: string | null;
         paperLevel: number | null;
@@ -50,6 +51,7 @@ export declare class KioskController {
         name: string;
         deviceId: string;
         location: string | null;
+        contactPhone: string | null;
         commissionRate: import("@prisma/client-runtime-utils").Decimal;
         softwareVersion: string | null;
         paperLevel: number | null;
@@ -85,6 +87,7 @@ export declare class KioskController {
         name: string;
         deviceId: string;
         location: string | null;
+        contactPhone: string | null;
         commissionRate: import("@prisma/client-runtime-utils").Decimal;
         softwareVersion: string | null;
         paperLevel: number | null;
@@ -116,6 +119,7 @@ export declare class KioskController {
         name: string;
         deviceId: string;
         location: string | null;
+        contactPhone: string | null;
         commissionRate: import("@prisma/client-runtime-utils").Decimal;
         softwareVersion: string | null;
         paperLevel: number | null;
@@ -150,6 +154,7 @@ export declare class KioskController {
         name: string;
         deviceId: string;
         location: string | null;
+        contactPhone: string | null;
         commissionRate: import("@prisma/client-runtime-utils").Decimal;
         softwareVersion: string | null;
         paperLevel: number | null;
@@ -182,6 +187,7 @@ export declare class KioskController {
         name: string;
         deviceId: string;
         location: string | null;
+        contactPhone: string | null;
         commissionRate: import("@prisma/client-runtime-utils").Decimal;
         softwareVersion: string | null;
         paperLevel: number | null;
@@ -213,6 +219,7 @@ export declare class KioskController {
         name: string;
         deviceId: string;
         location: string | null;
+        contactPhone: string | null;
         commissionRate: import("@prisma/client-runtime-utils").Decimal;
         softwareVersion: string | null;
         paperLevel: number | null;
@@ -249,6 +256,7 @@ export declare class KiosksController {
         name: string;
         deviceId: string;
         location: string | null;
+        contactPhone: string | null;
         commissionRate: import("@prisma/client-runtime-utils").Decimal;
         softwareVersion: string | null;
         paperLevel: number | null;
@@ -280,6 +288,7 @@ export declare class KiosksController {
         name: string;
         deviceId: string;
         location: string | null;
+        contactPhone: string | null;
         commissionRate: import("@prisma/client-runtime-utils").Decimal;
         softwareVersion: string | null;
         paperLevel: number | null;

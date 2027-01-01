@@ -64,13 +64,13 @@ export declare class DocumentStudioService {
             pageCount: number | null;
             copyCount: number;
             totalAmount: import("@prisma/client-runtime-utils").Decimal | null;
+            fileName: string | null;
             userPhone: string | null;
             customerId: string | null;
             userId: string | null;
             userEmail: string | null;
             filePath: string | null;
             fileUrl: string | null;
-            fileName: string | null;
             isColor: boolean;
             isDuplex: boolean;
             orientation: string;

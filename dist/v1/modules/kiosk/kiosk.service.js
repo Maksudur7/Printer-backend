@@ -53,6 +53,7 @@ const QRCode = __importStar(require("qrcode"));
 const crypto = __importStar(require("crypto"));
 const money_1 = require("../../common/money");
 const shop_sessions_1 = require("../../common/shop-sessions");
+const phone_util_1 = require("../../common/utils/phone.util");
 const shop_config_1 = require("../config/shop-config");
 const printer_sync_1 = require("./printer-sync");
 function publicKiosk(kiosk) {
@@ -63,6 +64,7 @@ function publicKiosk(kiosk) {
     const locks = (0, shop_config_1.parseShopLocks)(rest);
     return {
         ...rest,
+        status: (0, shop_config_1.liveStatus)(rest),
         priceOverrides: Object.keys(overrides).length ? overrides : null,
         paymentMethods: (0, shop_config_1.parsePaymentMethods)(rest.paymentMethods),
         softwareVersion: rest.softwareVersion ?? null,
@@ -115,7 +117,9 @@ let KioskService = KioskService_1 = class KioskService {
         }
         const apiSecret = crypto.randomBytes(32).toString('hex');
         const softwareVersion = (0, shop_config_1.sanitizeSoftwareVersion)(createKioskDto.softwareVersion);
-        const data = { name, deviceId, location, qrCodeUrl: qrCodeImage, status: 'OFFLINE', apiSecret, ...(commissionRate !== undefined ? { commissionRate } : {}), ...(softwareVersion ? { softwareVersion } : {}) };
+        const contactPhone = createKioskDto.contactPhone?.trim()
+            ? (0, phone_util_1.normalizeBdPhoneNumber)(createKioskDto.contactPhone) : undefined;
+        const data = { name, deviceId, location, ...(contactPhone ? { contactPhone } : {}), qrCodeUrl: qrCodeImage, status: 'OFFLINE', apiSecret, ...(commissionRate !== undefined ? { commissionRate } : {}), ...(softwareVersion ? { softwareVersion } : {}) };
         const kiosk = existing
             ? await this.prisma.kiosk.update({ where: { deviceId },
                 data: { ...data, deletedAt: null, lastHeartbeat: null, paperLevel: null, inkLevel: null } })
@@ -210,7 +214,7 @@ let KioskService = KioskService_1 = class KioskService {
     }
     async getDashboardStats() {
         const all = await this.prisma.kiosk.findMany();
-        const kiosks = all.filter(k => !k.deletedAt);
+        const kiosks = all.filter(k => !k.deletedAt).map(publicKiosk);
         const online = kiosks.filter(k => k.status === 'ONLINE').length;
         const errors = kiosks.filter(k => ['OUT_OF_PAPER', 'OUT_OF_INK', 'SYSTEM_ERROR'].includes(k.status)).length;
         const paid = await this.prisma.order.aggregate({
@@ -221,7 +225,7 @@ let KioskService = KioskService_1 = class KioskService {
             onlineCount: online,
             errorCount: errors,
             totalRevenue: (0, money_1.money)(paid._sum.paidAmount ?? 0),
-            devices: kiosks.map(publicKiosk)
+            devices: kiosks
         };
     }
     shopView(kiosk, full) {
@@ -507,6 +511,9 @@ let KioskService = KioskService_1 = class KioskService {
         }
         if (typeof data?.location === 'string') {
             safe.location = data.location.slice(0, 200);
+        }
+        if (typeof data?.contactPhone === 'string') {
+            safe.contactPhone = data.contactPhone.trim() ? (0, phone_util_1.normalizeBdPhoneNumber)(data.contactPhone) : null;
         }
         return publicKiosk(await this.prisma.kiosk.update({
             where: { deviceId },

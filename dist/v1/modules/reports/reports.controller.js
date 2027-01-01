@@ -40,6 +40,9 @@ let ReportsController = class ReportsController {
     recordSettlement(req, body) {
         return this.accounts.record(body, req.user?.email);
     }
+    month(month, kioskId) {
+        return this.accounts.month(month, kioskId);
+    }
     dayEnd(req, date, kioskId) {
         return this.reports.dayEnd(req, date, kioskId);
     }
@@ -84,6 +87,16 @@ __decorate([
     __metadata("design:paramtypes", [Object, Object]),
     __metadata("design:returntype", void 0)
 ], ReportsController.prototype, "recordSettlement", null);
+__decorate([
+    (0, common_1.UseGuards)(jwt_auth_guard_1.JwtAuthGuard, roles_guard_1.RolesGuard),
+    (0, roles_guard_1.Roles)('ADMIN', 'SUPER_ADMIN'),
+    (0, common_1.Get)('month'),
+    __param(0, (0, common_1.Query)('month')),
+    __param(1, (0, common_1.Query)('kioskId')),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String, String]),
+    __metadata("design:returntype", void 0)
+], ReportsController.prototype, "month", null);
 __decorate([
     (0, common_1.UseGuards)(kiosk_auth_guard_1.KioskOrAdminGuard),
     (0, common_1.Get)('day-end'),

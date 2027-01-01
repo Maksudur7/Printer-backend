@@ -15,6 +15,7 @@ class CreateKioskDto {
     name;
     deviceId;
     location;
+    contactPhone;
     commissionRate;
     softwareVersion;
 }
@@ -34,6 +35,11 @@ __decorate([
     (0, class_validator_1.IsOptional)(),
     __metadata("design:type", String)
 ], CreateKioskDto.prototype, "location", void 0);
+__decorate([
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.IsOptional)(),
+    __metadata("design:type", String)
+], CreateKioskDto.prototype, "contactPhone", void 0);
 __decorate([
     (0, class_validator_1.IsNumber)(),
     (0, class_validator_1.Min)(0),

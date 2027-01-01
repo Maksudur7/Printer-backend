@@ -19,6 +19,7 @@ exports.assertShopNotLocked = assertShopNotLocked;
 exports.assertFeatureNotLocked = assertFeatureNotLocked;
 exports.validatePrinterRole = validatePrinterRole;
 exports.selectPrinterForRole = selectPrinterForRole;
+exports.liveStatus = liveStatus;
 exports.configUnavailable = configUnavailable;
 exports.loadShopSettings = loadShopSettings;
 exports.loadShopSettingsStrict = loadShopSettingsStrict;
@@ -417,6 +418,12 @@ const SHOP_SETTINGS_SELECT = {
     lastHeartbeat: true,
 };
 const SHOP_SILENT_AFTER_MS = 3 * 60_000;
+function liveStatus(kiosk) {
+    if (kiosk.status === 'OFFLINE' || kiosk.status === 'MAINTENANCE')
+        return kiosk.status;
+    const heard = kiosk.lastHeartbeat ? new Date(kiosk.lastHeartbeat).getTime() : 0;
+    return Date.now() - heard < SHOP_SILENT_AFTER_MS ? kiosk.status : 'OFFLINE';
+}
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function configUnavailable() {
     return new common_1.ServiceUnavailableException({
@@ -482,9 +489,7 @@ async function loadShopSettingsInternal(prisma, kioskDeviceId, strict) {
         printerRoles,
         printOptions,
         neverConnected: kiosk.lastHeartbeat === null,
-        online: kiosk.status !== 'OFFLINE' && kiosk.status !== 'MAINTENANCE' &&
-            !!kiosk.lastHeartbeat &&
-            Date.now() - new Date(kiosk.lastHeartbeat).getTime() < SHOP_SILENT_AFTER_MS,
+        online: !['OFFLINE', 'MAINTENANCE'].includes(liveStatus(kiosk)),
     };
 }
 async function loadShopSettings(prisma, kioskDeviceId) {

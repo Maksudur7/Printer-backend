@@ -12,8 +12,10 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.ShopAccountsService = void 0;
 exports.shopAccount = shopAccount;
 const common_1 = require("@nestjs/common");
+const client_1 = require("@prisma/client");
 const prisma_service_1 = require("../../shared/prisma/prisma.service");
 const money_1 = require("../../common/money");
+const reports_util_1 = require("./reports.util");
 function shopAccount(taken, settled) {
     const total = (rows) => (0, money_1.addMoney)(...rows.map((r) => r.amount));
     const cash = total(taken.filter((r) => r.cash));
@@ -33,20 +35,59 @@ let ShopAccountsService = class ShopAccountsService {
     constructor(prisma) {
         this.prisma = prisma;
     }
-    taken() {
+    taken(range) {
+        const when = range
+            ? client_1.Prisma.sql `WHERE t.at >= ${range.start} AND t.at < ${range.end}`
+            : client_1.Prisma.empty;
         return this.prisma.$queryRaw `
       SELECT t."kioskId", t.cash, t.rate, SUM(t.amount) AS amount, COUNT(*)::int AS orders
       FROM (
         SELECT DISTINCT ON (o.id) o."kioskId", (p.method = 'CASH') AS cash,
                COALESCE(p."commissionRate", k."commissionRate") AS rate,
-               o."paidAmount" AS amount
+               o."paidAmount" AS amount,
+               COALESCE(p."settledAt", p."createdAt") AS at
         FROM "Order" o
         JOIN "Payment" p ON p."orderId" = o.id AND p.status = 'SETTLED' AND p.amount > 0
         JOIN "Kiosk" k ON k."deviceId" = o."kioskId"
         WHERE o."paymentStatus" = 'COMPLETED'
         ORDER BY o.id, p."settledAt"
       ) t
+      ${when}
       GROUP BY 1, 2, 3`;
+    }
+    async month(monthRaw, kioskId) {
+        const month = monthRaw?.trim() || (0, reports_util_1.dhakaToday)().slice(0, 7);
+        let range;
+        try {
+            range = (0, reports_util_1.dhakaMonthRange)(month);
+        }
+        catch (err) {
+            throw new common_1.BadRequestException(err.message);
+        }
+        const [shops, taken] = await Promise.all([
+            this.prisma.kiosk.findMany({
+                where: kioskId ? { deviceId: kioskId } : {},
+                select: { deviceId: true, name: true, deletedAt: true },
+                orderBy: { createdAt: 'asc' },
+            }),
+            this.taken(range),
+        ]);
+        const perKiosk = shops
+            .map((shop) => {
+            const a = shopAccount(taken.filter((r) => r.kioskId === shop.deviceId), []);
+            const total = (0, money_1.addMoney)(a.cash, a.online);
+            return {
+                kioskId: shop.deviceId, kioskName: shop.name, removed: !!shop.deletedAt,
+                commissionRate: null, ordersPaid: a.orders, paymentsCount: a.orders,
+                cashCollected: a.cash, gatewayCollected: a.online, grossCollected: total,
+                byMethod: {}, byService: {},
+                commissionAmount: a.commission, shopShare: (0, money_1.subMoney)(total, a.commission),
+                netSettlement: a.balance,
+                shopDue: Math.max(0, a.balance), platformDueToShop: Math.max(0, -a.balance),
+            };
+        })
+            .filter((shop) => !shop.removed || shop.ordersPaid > 0);
+        return { month, timezone: 'Asia/Dhaka', currency: 'BDT', ...(0, reports_util_1.mergeDayEnd)(perKiosk), perKiosk };
     }
     async all() {
         const [shops, taken, settled] = await Promise.all([
@@ -96,17 +137,14 @@ let ShopAccountsService = class ShopAccountsService {
     }
     async insights(daysRaw) {
         const days = Math.min(365, Math.max(1, Math.floor(Number(daysRaw)) || 30));
-        const createdAt = { gte: new Date(Date.now() - days * 86_400_000) };
+        const from = (0, reports_util_1.dhakaToday)(new Date(Date.now() - days * 86_400_000));
+        const createdAt = { gte: (0, reports_util_1.dhakaDayRange)(from).start };
         const paid = { createdAt, paymentStatus: 'COMPLETED' };
-        const anHourAgo = new Date(Date.now() - 3_600_000);
-        const [created, paidOrders, printed, stuck, money_, openIssues, issues, customers, returning] = await Promise.all([
+        const [created, paidOrders, printed, stuck, money_, openIssues, issues, customers, returning, taken] = await Promise.all([
             this.prisma.order.count({ where: { createdAt } }),
             this.prisma.order.count({ where: paid }),
             this.prisma.order.count({ where: { ...paid, printStatus: 'COMPLETED' } }),
-            this.prisma.order.count({ where: { ...paid, OR: [
-                        { printStatus: 'FAILED' },
-                        { printStatus: { in: ['QUEUED', 'PRINTING'] }, updatedAt: { lt: anHourAgo } },
-                    ] } }),
+            this.prisma.order.count({ where: { createdAt, ...(0, reports_util_1.stuckOrders)() } }),
             this.prisma.order.aggregate({ where: paid, _sum: { paidAmount: true } }),
             this.prisma.orderIssue.count({ where: { status: 'OPEN' } }),
             this.prisma.orderIssue.count({ where: { createdAt } }),
@@ -119,10 +157,12 @@ let ShopAccountsService = class ShopAccountsService {
             HAVING MAX(o."createdAt") >= ${createdAt.gte}
                AND COUNT(DISTINCT DATE(o."createdAt" + INTERVAL '6 hours')) > 1
           ) c`,
+            this.taken(),
         ]);
         return {
-            days, created, paid: paidOrders, printed, stuck,
-            income: (0, money_1.money)(money_._sum.paidAmount ?? 0),
+            days, from, created, paid: paidOrders, printed, stuck,
+            sales: (0, money_1.money)(money_._sum.paidAmount ?? 0),
+            commission: shopAccount(taken, []).commission,
             openIssues, issues, customers, returning: returning[0]?.n ?? 0,
         };
     }
