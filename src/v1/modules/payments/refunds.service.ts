@@ -169,10 +169,12 @@ export class RefundsService {
       where: input.orderId ? { id: input.orderId } : { orderNumber },
       include: { payments: { orderBy: { createdAt: 'desc' } } },
     });
-    if (!order) throw new NotFoundException('Order not found');
+    if (!order) throw new NotFoundException('এই নম্বরের কোনো অর্ডার নেই');
     if (!['COMPLETED', 'PARTIAL'].includes(order.paymentStatus)) {
       throw new BadRequestException(
-        `Order payment status is ${order.paymentStatus}; only a paid order can be refunded`,
+        order.paymentStatus === 'REFUNDED'
+          ? 'এই অর্ডারের টাকা আগেই ফেরত দেওয়া হয়েছে'
+          : 'এই অর্ডারের টাকা এখনো পাওয়া যায়নি, তাই ফেরত দেওয়ার কিছু নেই',
       );
     }
     const paid = money(order.paidAmount) > 0
@@ -184,7 +186,7 @@ export class RefundsService {
         : money(input.amount);
     if (!Number.isFinite(amount) || amount <= 0 || toPaisa(amount) > toPaisa(paid) + 1) {
       throw new BadRequestException(
-        `Refund amount must be greater than 0 and at most the paid amount (${paid})`,
+        `ফেরতের টাকা ০-এর বেশি এবং সর্বোচ্চ ${paid} টাকা হতে পারবে`,
       );
     }
     // Settled payment = latest non-marker payment row.
@@ -207,7 +209,7 @@ export class RefundsService {
       throw new ConflictException({
         code: 'REFUND_ALREADY_ACTIVE',
         refundId: active.id,
-        message: 'An active refund already exists for this order',
+        message: 'এই অর্ডারের একটি ফেরত আগে থেকেই চলছে। নিচের তালিকায় দেখুন।',
       });
     }
     const row = await delegate.create({
