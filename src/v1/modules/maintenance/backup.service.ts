@@ -1,5 +1,6 @@
 import { Injectable, Logger, NotFoundException, BadRequestException } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../shared/prisma/prisma.service';
 import { spawn } from 'child_process';
 import * as fs from 'fs';
@@ -116,6 +117,12 @@ export class BackupService {
     deletedFiles['documents/output'] = await this._deleteOldFiles('documents/output', retentionDays('documents'), now);
     deletedFiles['documents/preview'] = await this._deleteOldFiles('documents/preview', retentionDays('documents'), now);
     deletedFiles['photos/thumbnails'] = await this._deleteOldFiles('photos/thumbnails', retentionDays('processed'), now);
+    // CVs, cards and applications: the finished pages, and the photo a
+    // customer put on one (already copied into the order when it is placed).
+    // templates/assets is our own artwork and stays.
+    deletedFiles['templates/output'] = await this._deleteOldFiles('templates/output', retentionDays('documents'), now);
+    deletedFiles['templates/preview'] = await this._deleteOldFiles('templates/preview', retentionDays('documents'), now);
+    deletedFiles['templates/photos'] = await this._deleteOldFiles('templates/photos', retentionDays('originals'), now);
     // General-print uploads are stored directly under uploads/ root
     // (order/upload) — previously never deleted, so customer files
     // outlived the 7d originals policy forever.
@@ -510,6 +517,13 @@ export class BackupService {
       }).catch((err: any) =>
         this.logger.error(`Could not erase old ${model} details: ${err.message}`));
     }
+
+    // The customer's photo is frozen inside the page of a template order.
+    await (this.prisma as any).$executeRaw?.(Prisma.sql`UPDATE "TemplateJob"
+      SET "templateSnapshot" = "templateSnapshot" - 'body'
+      WHERE "createdAt" < ${documentCutoff} AND jsonb_exists("templateSnapshot", 'body')`)
+      .catch((err: any) =>
+        this.logger.error(`Could not erase old template pages: ${err.message}`));
 
     // General-print order file paths expire with the originals window.
     await this.prisma.order.updateMany({

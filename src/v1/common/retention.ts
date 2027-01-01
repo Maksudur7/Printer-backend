@@ -66,14 +66,15 @@ export function retentionCutoff(
   );
 }
 
-/** True once cleanup has erased what the customer typed into an old job. */
+/** True once cleanup, or the customer's own request, has erased a job's details. */
 export function detailsErased(
   details: unknown, createdAt: Date | string, key: RetentionKey,
 ): boolean {
+  if ((details as any)?.erased === true) return true;
   return new Date(createdAt) < retentionCutoff(key) &&
     Object.keys((details as object) ?? {}).length === 0;
 }
 
 export const DETAILS_ERASED_MESSAGE =
-  'পুরনো কাজ: আপনার লেখা তথ্য মুছে ফেলা হয়েছে। নতুন করে অর্ডার দিন।';
+  'এই কাজের লেখা তথ্য মুছে ফেলা হয়েছে। নতুন করে অর্ডার দিন।';
 
