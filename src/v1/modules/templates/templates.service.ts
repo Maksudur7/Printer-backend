@@ -31,6 +31,12 @@ import {
   validateFields,
   validateTemplateInput,
 } from './templates.util';
+import {
+  kindPicks,
+  kindWhere,
+  PICKS_SHOWN,
+  TEMPLATE_KINDS,
+} from './template-kinds';
 
 // The generated Prisma client in this environment predates the Template
 // model (prisma generate needs network), so access the delegate through a
@@ -211,6 +217,39 @@ export class TemplatesService {
     const template = await this.templates.findUnique({ where: { id } });
     if (!template) throw new NotFoundException(`Template ${id} not found`);
     return this.withPreview(template as any);
+  }
+
+  /** The few designs shown first for what the customer needs: ones an admin
+   *  starred, then our own picks, then anything else of that kind (so a
+   *  library the admin replaced still fills the page). */
+  async picks(kindId: string, language?: string) {
+    const kind = Object.hasOwn(TEMPLATE_KINDS, kindId)
+      ? TEMPLATE_KINDS[kindId]
+      : undefined;
+    if (!kind) throw new NotFoundException(`Template kind "${kindId}" not found`);
+    const lang = language === 'en' ? 'en' : 'bn';
+    const slugs = kindPicks(kind, lang);
+    const where = { active: true, language: lang, ...kindWhere(kind) };
+    const find = (extra: Record<string, unknown>) =>
+      this.templates.findMany({
+        where: { ...where, ...extra },
+        select: LIST_SELECT,
+        orderBy: [{ subcategory: 'asc' }, { title: 'asc' }],
+        take: PICKS_SHOWN,
+      });
+    const [starred, ours] = await Promise.all([
+      find({ featured: true }),
+      find({ featured: false, slug: { in: slugs } }),
+    ]);
+    ours.sort((a: any, b: any) => slugs.indexOf(a.slug) - slugs.indexOf(b.slug));
+    let rows = [...starred, ...ours].slice(0, PICKS_SHOWN);
+    if (rows.length < PICKS_SHOWN) {
+      const others = await find({
+        slug: { notIn: rows.map((r: any) => r.slug) },
+      });
+      rows = [...rows, ...others].slice(0, PICKS_SHOWN);
+    }
+    return { data: rows.map((row: any) => this.withPreview(row)) };
   }
 
   /** Admin pin/unpin: featured templates list first everywhere. */

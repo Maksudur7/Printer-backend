@@ -55,9 +55,11 @@ export class TemplatesController {
     @Query('limit') limit?: string,
     @Query('includeInactive') includeInactive?: string,
     @Query('active') active?: string,
+    @Query('kind') kind?: string,
   ) {
     const admin = this.assertAdminView(req, includeInactive, active);
     return this.templatesService.list({
+      kind,
       category,
       subcategory,
       language,
@@ -67,6 +69,12 @@ export class TemplatesController {
       includeInactive: admin && parseBooleanQuery(includeInactive),
       active: admin ? parseBooleanQuery(active) : undefined,
     });
+  }
+
+  @Header('Cache-Control', 'public, max-age=300, stale-while-revalidate=600')
+  @Get('picks')
+  picks(@Query('kind') kind?: string, @Query('language') language?: string) {
+    return this.templatesService.picks(String(kind ?? ''), language);
   }
 
   @UseGuards(OptionalAdminGuard)

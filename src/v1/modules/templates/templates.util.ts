@@ -1,3 +1,4 @@
+import { kindWhere, TEMPLATE_KINDS } from './template-kinds';
 // Pure template-library logic: validation, placeholder extraction, search
 // filter construction and pagination. No Nest/Prisma imports so it is unit
 // testable without a database (see templates.util.spec.ts).
@@ -355,6 +356,8 @@ export function paginationMeta(total: number, page: number, limit: number) {
 }
 
 export interface TemplateListQuery {
+  /** A customer's need (template-kinds.ts), e.g. "leave". */
+  kind?: string;
   category?: string;
   subcategory?: string;
   language?: string;
@@ -399,6 +402,11 @@ export function buildTemplateWhere(
     const subs = subcategory.split(',').map((c) => c.trim()).filter(Boolean);
     where.subcategory = subs.length > 1 ? { in: subs } : subs[0];
   }
+  const kind =
+    query.kind && Object.hasOwn(TEMPLATE_KINDS, query.kind)
+      ? TEMPLATE_KINDS[query.kind]
+      : undefined;
+  if (kind) Object.assign(where, kindWhere(kind));
   const language = query.language?.trim().toLowerCase();
   if (language) where.language = language;
   const q = query.q?.trim();
