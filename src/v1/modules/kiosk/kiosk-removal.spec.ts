@@ -5,6 +5,7 @@ jest.mock('../../shared/prisma/prisma.service', () => ({
 }));
 
 import { KioskService } from './kiosk.service';
+import { onShopSessionsEnd } from '../../common/shop-sessions';
 import { assertShopNotLocked, parseShopLocks } from '../config/shop-config';
 
 const shop = (over: Record<string, unknown> = {}) => ({
@@ -104,5 +105,27 @@ describe('removing a shop', () => {
     expect(data).toMatchObject({ deletedAt: null, name: 'New name' });
     expect(data.apiSecret).toHaveLength(64);
     expect(result.apiSecret).toBe(data.apiSecret);
+  });
+});
+
+describe('the secret a shop PC logs in with', () => {
+  it('is new each time, is shown with the addresses, and ends old sessions', async () => {
+    const before = { b: process.env.BACKEND_URL, f: process.env.FRONTEND_URL };
+    process.env.BACKEND_URL = 'https://api.example.com/';
+    process.env.FRONTEND_URL = 'https://print.example.com';
+    const ended: string[] = [];
+    onShopSessionsEnd((id) => ended.push(id));
+    try {
+      const { service } = setup();
+      const made: any = await service.rotateSecret('SHOP-1');
+      expect(made).toMatchObject({ serverUrl: 'https://api.example.com', websiteUrl: 'https://print.example.com' });
+      expect(made.apiSecret).toMatch(/^[0-9a-f]{64}$/);
+      await service.remove('SHOP-1');
+      expect(ended).toEqual(['SHOP-1', 'SHOP-1']);
+    } finally {
+      for (const [k, v] of [['BACKEND_URL', before.b], ['FRONTEND_URL', before.f]] as const) {
+        if (v === undefined) delete process.env[k]; else process.env[k] = v;
+      }
+    }
   });
 });

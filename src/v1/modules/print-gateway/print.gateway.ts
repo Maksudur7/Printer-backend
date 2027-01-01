@@ -1,3 +1,4 @@
+import { onShopSessionsEnd } from '../../common/shop-sessions';
 import {
   WebSocketGateway,
   WebSocketServer,
@@ -54,6 +55,7 @@ export class PrintGateway implements OnGatewayInit, OnGatewayConnection, OnGatew
    *  `kiosk:register`, which arrived while the DB lookup was still pending
    *  and was rejected as a deviceId mismatch. */
   afterInit(server: Server) {
+    onShopSessionsEnd((deviceId) => void this.endSessions(deviceId));
     server.use((client, next) => {
       this.authenticate(client)
         .then((reason) => {
@@ -218,6 +220,16 @@ export class PrintGateway implements OnGatewayInit, OnGatewayConnection, OnGatew
       ?.findUnique({ where: { orderId }, select: { id: true } })
       .catch(() => null);
     return job ? this.dispatchTemplateRender(job.id) : false;
+  }
+
+  private async endSessions(deviceId: string) {
+    try {
+      for (const socket of await this.server.fetchSockets()) {
+        if (socket.data.deviceId === deviceId) socket.disconnect(true);
+      }
+    } catch (err) {
+      this.logger.error(`Could not disconnect ${deviceId}: ${(err as Error).message}`);
+    }
   }
 
   handleDisconnect(client: Socket) {

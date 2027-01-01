@@ -6,6 +6,7 @@ import * as QRCode from 'qrcode';
 import { KioskStatus } from '@prisma/client';
 import * as crypto from 'crypto';
 import { money } from '../../common/money';
+import { endShopSessions } from '../../common/shop-sessions';
 import {
   parsePaymentMethods,
   parsePriceOverrides,
@@ -104,7 +105,16 @@ export class KioskService {
           data: { ...data, deletedAt: null, lastHeartbeat: null, paperLevel: null, inkLevel: null } })
       : await this.prisma.kiosk.create({ data });
     // apiSecret returned exactly once, at provisioning time.
-    return { ...publicKiosk(kiosk), apiSecret };
+    return { ...publicKiosk(kiosk), ...KioskService.pcSetup(apiSecret) };
+  }
+
+  /** What the shop PC's first setup asks for. */
+  private static pcSetup(apiSecret: string) {
+    return {
+      apiSecret,
+      serverUrl: (process.env.BACKEND_URL || process.env.APP_URL || '').trim().replace(/\/$/, '') || null,
+      websiteUrl: (process.env.FRONTEND_URL || '').trim().replace(/\/$/, '') || null,
+    };
   }
 
   // ২. Heartbeat Update. Agent may report { softwareVersion,
@@ -273,6 +283,7 @@ export class KioskService {
       where: { deviceId },
       data: { deletedAt: new Date(), status: 'OFFLINE', apiSecret: null } as any,
     });
+    endShopSessions(deviceId);
     return {
       message: 'Shop removed. Its order and payment history is kept.' +
         (unprintedPaidOrders
@@ -602,6 +613,8 @@ export class KioskService {
     await this.kioskOr404(deviceId);
     const apiSecret = crypto.randomBytes(32).toString('hex');
     const kiosk = await this.prisma.kiosk.update({ where: { deviceId }, data: { apiSecret } });
-    return { ...publicKiosk(kiosk), apiSecret };
+    // Whoever is connected with the old secret is out at once.
+    endShopSessions(deviceId);
+    return { ...publicKiosk(kiosk), ...KioskService.pcSetup(apiSecret) };
   }
 };
