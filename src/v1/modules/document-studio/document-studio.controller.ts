@@ -13,22 +13,24 @@ import {
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { Throttle } from '@nestjs/throttler';
+import { CUSTOMER_STEP } from '../../common/client-ip';
 import { KioskAuthGuard, KioskOrAdminGuard } from '../../shared/guards/kiosk-auth.guard';
 import { DocumentStudioService } from './document-studio.service';
 import { CreateDocumentJobDto } from './dto/create-document-job.dto';
 import { ReprintDocumentJobDto } from './dto/reprint-document-job.dto';
 import { IdempotencyInterceptor } from '../../common/idempotency.interceptor';
+import { OrderAccessGuard, withOrderKey } from '../../shared/guards/order-access';
 
 @Controller('v1/document-studio')
 export class DocumentStudioController {
   constructor(private readonly documentStudioService: DocumentStudioService) {}
 
-  @Throttle({ default: { limit: 20, ttl: 60000 } })
+  @Throttle(CUSTOMER_STEP)
   @UseInterceptors(IdempotencyInterceptor)
   @Post('jobs')
   @HttpCode(HttpStatus.CREATED)
   async createJob(@Body() dto: CreateDocumentJobDto) {
-    return this.documentStudioService.createDocumentJob(dto);
+    return withOrderKey(await this.documentStudioService.createDocumentJob(dto));
   }
 
   // Agent -> backend rendered output upload (no shared filesystem).
@@ -57,6 +59,7 @@ export class DocumentStudioController {
     return this.documentStudioService.findByToken(token);
   }
 
+  @UseGuards(OrderAccessGuard)
   @Get('job/:jobId')
   async getById(@Param('jobId') jobId: string) {
     return this.documentStudioService.findByIdPublic(jobId);
@@ -70,7 +73,7 @@ export class DocumentStudioController {
     @Param('token') token: string,
     @Body() dto: ReprintDocumentJobDto,
   ) {
-    return this.documentStudioService.reprint(token, dto);
+    return withOrderKey(await this.documentStudioService.reprint(token, dto));
   }
 
   @Get('types')

@@ -1,13 +1,16 @@
+import { onShopSessionsEnd } from '../../common/shop-sessions';
 import {
   WebSocketGateway,
   WebSocketServer,
   SubscribeMessage,
   OnGatewayConnection,
   OnGatewayDisconnect,
+  OnGatewayInit,
   MessageBody,
   ConnectedSocket,
 } from '@nestjs/websockets';
 import { Server, Socket } from 'socket.io';
+import * as QRCode from 'qrcode';
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { PrismaService } from '../../shared/prisma/prisma.service';
 import { timingSafeEqualStr } from '../../shared/guards/kiosk-auth.guard';
@@ -17,6 +20,7 @@ import { normalizeBdPhoneNumber } from '../../common/utils/phone.util';
 import { sanitizeSoftwareVersion } from '../config/shop-config';
 import { syncPrinters } from '../kiosk/printer-sync';
 import { isDuplicateSocketEvent } from '../../common/socket-dedupe';
+import { sendSms, smsConfigured } from '../../shared/sms/sms';
 import { decimalsToNumbers, money } from '../../common/money';
 
 @Injectable()
@@ -33,7 +37,7 @@ import { decimalsToNumbers, money } from '../../common/money';
   },
   namespace: '/kiosk',
 })
-export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
+export class PrintGateway implements OnGatewayInit, OnGatewayConnection, OnGatewayDisconnect {
   @WebSocketServer()
   server: Server;
 
@@ -46,27 +50,47 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
               @Optional() private readonly storage?: StorageService) { }
 
   // ─── Connection Events (with Authentication) ─────────────────────────────
-  async handleConnection(client: Socket) {
+  /** Auth runs as namespace middleware, so it finishes BEFORE the socket
+   *  is connected. In handleConnection it raced the kiosk's immediate
+   *  `kiosk:register`, which arrived while the DB lookup was still pending
+   *  and was rejected as a deviceId mismatch. */
+  afterInit(server: Server) {
+    onShopSessionsEnd((deviceId) => void this.endSessions(deviceId));
+    server.use((client, next) => {
+      this.authenticate(client)
+        .then((reason) => {
+          if (!reason) return next();
+          this.logger.warn(`Kiosk WS rejected (${reason}): ${client.id}`);
+          next(new Error(reason));
+        })
+        .catch((e) => {
+          this.logger.error(`Kiosk WS auth failed: ${e?.message ?? e}`);
+          next(new Error('kiosk auth unavailable'));
+        });
+    });
+  }
+
+  /** Returns the rejection reason, or null after setting client.data.deviceId.
+   *  Kiosk auth is REQUIRED: deviceId + matching per-device apiSecret. */
+  private async authenticate(client: Socket): Promise<string | null> {
     const token = client.handshake.auth?.token ||
       client.handshake.headers?.['x-kiosk-token'];
     const deviceId = client.handshake.auth?.deviceId ||
       client.handshake.query?.deviceId;
 
-    // Kiosk auth is REQUIRED: deviceId + matching per-device apiSecret.
-    const reject = (reason: string) => {
-      this.logger.warn(`Kiosk WS rejected (${reason}): ${client.id}`);
-      client.emit('auth_error', { success: false, error: reason });
-      client.disconnect(true);
-    };
-    if (!deviceId) return reject('deviceId is required');
-    if (!token) return reject('kiosk token is required');
+    if (!deviceId) return 'deviceId is required';
+    if (!token) return 'kiosk token is required';
     const kiosk = await this.prisma.kiosk.findUnique({ where: { deviceId: String(deviceId) } });
-    if (!kiosk) return reject('unknown kiosk');
-    if (!kiosk.apiSecret) return reject('kiosk secret not provisioned; admin must rotate/provision it');
-    if (!timingSafeEqualStr(String(token), kiosk.apiSecret)) return reject('invalid kiosk token');
+    if (!kiosk) return 'unknown kiosk';
+    if (!kiosk.apiSecret) return 'kiosk secret not provisioned; admin must rotate/provision it';
+    if (!timingSafeEqualStr(String(token), kiosk.apiSecret)) return 'invalid kiosk token';
 
     client.data.deviceId = String(deviceId);
-    this.logger.log(`Kiosk connected: ${client.id} (device: ${deviceId})`);
+    return null;
+  }
+
+  handleConnection(client: Socket) {
+    this.logger.log(`Kiosk connected: ${client.id} (device: ${client.data.deviceId})`);
   }
 
 
@@ -198,6 +222,16 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
     return job ? this.dispatchTemplateRender(job.id) : false;
   }
 
+  private async endSessions(deviceId: string) {
+    try {
+      for (const socket of await this.server.fetchSockets()) {
+        if (socket.data.deviceId === deviceId) socket.disconnect(true);
+      }
+    } catch (err) {
+      this.logger.error(`Could not disconnect ${deviceId}: ${(err as Error).message}`);
+    }
+  }
+
   handleDisconnect(client: Socket) {
     for (const [deviceId, socketId] of this.kioskSockets.entries()) {
       if (socketId === client.id) {
@@ -222,14 +256,15 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
       return;
     }
     this.kioskSockets.set(deviceId, client.id);
-    client.join(deviceId);
+    void client.join(deviceId);
 
     try {
       // QR Code URL Generate koro (Frontend link)
       // Vercel-e deploy korle oboshoy FRONTEND_URL environment variable set korte hobe
       const frontendUrl = (process.env.FRONTEND_URL || 'http://localhost:3000').trim();
-      const scanUrl = `${frontendUrl.replace(/\/$/, '')}/upload?deviceId=${encodeURIComponent(deviceId)}`;
-      const qrCodeUrl = `https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=${encodeURIComponent(scanUrl)}`;
+      const scanUrl = `${frontendUrl.replace(/\/$/, '')}/?kiosk=${encodeURIComponent(deviceId)}`;
+      // Made here: no outside service learns which shops exist.
+      const qrCodeUrl = await QRCode.toDataURL(scanUrl);
 
       this.logger.log(`Generated QR for Kiosk ${deviceId}: ${scanUrl}`);
 
@@ -247,8 +282,7 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
           name: name || `Kiosk ${deviceId}`,
           status: 'ONLINE',
           qrCodeUrl,
-          paperLevel: 100,
-          inkLevel: 100,
+          lastHeartbeat: new Date(),
           ...(softwareVersion ? { softwareVersion } : {}),
         } as any,
       });
@@ -350,7 +384,8 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
       return { success: true, duplicate: true };
     }
     const order = await this.prisma.order.findUnique({
-      where: { id: data.orderId }, select: { kioskId: true, paymentStatus: true, printStatus: true } }).catch(() => null);
+      where: { id: data.orderId }, select: { kioskId: true, paymentStatus: true, printStatus: true,
+        orderNumber: true, userPhone: true, customer: { select: { phone: true } } } }).catch(() => null);
     if (!order || order.kioskId !== client?.data?.deviceId) {
       this.logger.warn(`print:status rejected for order ${data?.orderId}`);
       return;
@@ -382,11 +417,46 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
           data: { status: data.status },
         }).catch(() => null);
       }
+      // The shop PC's print queue reports the order only, so finish the
+      // order's photo, design or document job here too; otherwise the
+      // customer's history keeps saying it is still being made.
+      if (data.status === 'COMPLETED') {
+        const done = { status: 'COMPLETED' };
+        await (this.prisma as any).photoJob?.updateMany({
+          where: { orderId: data.orderId,
+                   status: { notIn: ['NEEDS_REVIEW', 'REJECTED', 'COMPLETED'] } },
+          data: done,
+        }).catch(() => null);
+        for (const model of ['designJob', 'documentJob']) {
+          await (this.prisma as any)[model]?.updateMany({
+            where: { orderId: data.orderId, status: { notIn: ['COMPLETED'] } },
+            data: done,
+          }).catch(() => null);
+        }
+      }
       this.server.to(client.data.deviceId)
         .emit(`order:${data.orderId}:status`, { status: data.status });
+      if (data.status === 'COMPLETED' && order.printStatus !== 'COMPLETED') {
+        this.textReady(order);
+      }
     } catch (error) {
       this.logger.error(`Failed to update order status: ${error.message}`);
     }
+  }
+
+  /** "Come and collect it." Off unless SMS_READY_ENABLED=true: each text
+   *  costs money. Never holds up or fails the print. */
+  private textReady(order: {
+    orderNumber: number; userPhone: string | null; customer: { phone: string } | null;
+  }) {
+    if (process.env.SMS_READY_ENABLED !== 'true' || !smsConfigured()) return;
+    let phone: string;
+    try {
+      phone = normalizeBdPhoneNumber(order.customer?.phone ?? order.userPhone ?? '');
+    } catch {
+      return; // no usable number was given
+    }
+    void sendSms(phone, `SmartPrint: order #${order.orderNumber} is printed. Please collect it from the shop.`);
   }
 
   // ─── Photo Job Events ─────────────────────────────────────────────────────
@@ -413,7 +483,9 @@ export class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
     if (['REJECTED', 'COMPLETED'].includes(existing.status)) return;
     // Quality gate: an AI/agent-flagged photo is NOT print-ready and
     // must not be auto-dispatched; an operator has to approve it first.
-    const needsReview =
+    // previewFlagged: the AI flagged what the customer approved, and the
+    // shop PC prints that as it is, so it cannot notice by itself.
+    const needsReview = existing.previewFlagged === true ||
       data.needsReview === true || data.status === 'NEEDS_REVIEW';
     const reviewReasons = Array.isArray(data.reviewReasons)
       ? data.reviewReasons.filter((r) => typeof r === 'string').slice(0, 20)

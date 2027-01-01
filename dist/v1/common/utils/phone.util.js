@@ -33,11 +33,17 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.BD_PHONE_PATTERN = void 0;
 exports.convertBanglaDigitsToEnglish = convertBanglaDigitsToEnglish;
 exports.normalizeBdPhoneNumber = normalizeBdPhoneNumber;
 exports.maskPhoneNumber = maskPhoneNumber;
 exports.hashCustomerPin = hashCustomerPin;
 exports.verifyCustomerPin = verifyCustomerPin;
+exports.tryNormalizeBdPhoneNumber = tryNormalizeBdPhoneNumber;
+exports.isBdPhone = isBdPhone;
+exports.transformBdPhone = transformBdPhone;
+exports.normalizePin = normalizePin;
+exports.transformPin = transformPin;
 const common_1 = require("@nestjs/common");
 const bcrypt = __importStar(require("bcrypt"));
 const BANGLA_TO_ENGLISH_DIGITS = {
@@ -61,7 +67,10 @@ function normalizeBdPhoneNumber(rawPhone) {
     }
     const englishDigits = convertBanglaDigitsToEnglish(rawPhone.trim());
     let digits = englishDigits.replace(/\D/g, '');
-    if (digits.startsWith('880')) {
+    if (digits.startsWith('00880')) {
+        digits = digits.slice(4);
+    }
+    else if (digits.startsWith('880')) {
         digits = digits.slice(2);
     }
     else if (digits.startsWith('88')) {
@@ -72,7 +81,7 @@ function normalizeBdPhoneNumber(rawPhone) {
     }
     const BD_PHONE_REGEX = /^01[3-9]\d{8}$/;
     if (!BD_PHONE_REGEX.test(digits)) {
-        throw new common_1.BadRequestException(`ভুল মোবাইল নম্বর (${rawPhone})। সঠিক ১১ ডিজিটের নম্বর দিন।`);
+        throw new common_1.BadRequestException('ভুল মোবাইল নম্বর। সঠিক ১১ ডিজিটের নম্বর দিন।');
     }
     return digits;
 }
@@ -82,12 +91,42 @@ function maskPhoneNumber(phone) {
     return `${phone.slice(0, 3)}****${phone.slice(7)}`;
 }
 async function hashCustomerPin(rawPin) {
+    rawPin = normalizePin(rawPin);
     if (!/^\d{4}$/.test(rawPin)) {
         throw new common_1.BadRequestException('পিন অবশ্যই ৪ সংখ্যার হতে হবে');
     }
     return bcrypt.hash(rawPin, 10);
 }
 async function verifyCustomerPin(rawPin, hash) {
-    return bcrypt.compare(rawPin, hash);
+    return bcrypt.compare(normalizePin(rawPin), hash);
+}
+function tryNormalizeBdPhoneNumber(raw) {
+    if (raw === undefined || raw === null || String(raw).trim() === '')
+        return null;
+    try {
+        return normalizeBdPhoneNumber(String(raw));
+    }
+    catch {
+        return null;
+    }
+}
+function isBdPhone(raw) {
+    return tryNormalizeBdPhoneNumber(raw) !== null;
+}
+exports.BD_PHONE_PATTERN = /^01[3-9]\d{8}$/;
+function transformBdPhone({ value }) {
+    if (value === undefined || value === null || String(value).trim() === '') {
+        return undefined;
+    }
+    return tryNormalizeBdPhoneNumber(value) ?? String(value).trim();
+}
+function normalizePin(raw) {
+    return convertBanglaDigitsToEnglish(String(raw ?? '')).replace(/\D/g, '');
+}
+function transformPin({ value }) {
+    if (value === undefined || value === null || String(value).trim() === '') {
+        return undefined;
+    }
+    return normalizePin(value);
 }
 //# sourceMappingURL=phone.util.js.map

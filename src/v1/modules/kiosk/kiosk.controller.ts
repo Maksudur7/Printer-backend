@@ -6,7 +6,7 @@ import { UpdateKioskStatusDto } from './dto/update-kiosk.dto';
 import { KioskStatus } from '@prisma/client';
 import { JwtAuthGuard } from '../../shared/guards/jwt-auth.guard';
 import { RolesGuard, Roles } from '../../shared/guards/roles.guard';
-import { KioskAuthGuard, KioskOrAdminGuard, KioskRegistrationGuard } from '../../shared/guards/kiosk-auth.guard';
+import { KioskAuthGuard, KioskOrAdminGuard, KioskRegistrationGuard, OptionalShopGuard } from '../../shared/guards/kiosk-auth.guard';
 
 @Controller('v1/kiosk')
 export class KioskController {
@@ -63,14 +63,19 @@ export class KioskController {
     return this.kioskService.rotateSecret(deviceId);
   }
 
+  // Anyone may look a shop up; only admins (and the shop's own PC,
+  // for its own record) see more than the customer-facing fields.
+  @UseGuards(OptionalShopGuard)
   @Get('all')
-  findAll() {
-    return this.kioskService.findAll();
+  findAll(@Req() req: any) {
+    return this.kioskService.findAll(!!req.user);
   }
 
+  @UseGuards(OptionalShopGuard)
   @Get(':deviceId')
-  findOne(@Param('deviceId') deviceId: string) {
-    return this.kioskService.findOne(deviceId);
+  findOne(@Param('deviceId') deviceId: string, @Req() req: any) {
+    return this.kioskService.findOne(
+      deviceId, !!req.user || req.kiosk?.deviceId === deviceId);
   }
 
   @UseGuards(KioskAuthGuard)
@@ -186,7 +191,7 @@ export class KiosksController {
   @Roles('ADMIN', 'SUPER_ADMIN')
   @Get(':deviceId/detail')
   async detail(@Param('deviceId') deviceId: string) {
-    const shop: any = await this.kioskService.findOne(deviceId);
+    const shop: any = await this.kioskService.findOne(deviceId, true);
     const [printers, usage] = await Promise.all([
       this.kioskService.listPrinters(deviceId),
       this.reports

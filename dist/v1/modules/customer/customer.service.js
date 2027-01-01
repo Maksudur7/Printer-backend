@@ -12,6 +12,7 @@ var CustomerService_1;
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.CustomerService = void 0;
 const common_1 = require("@nestjs/common");
+const money_1 = require("../../common/money");
 const prisma_service_1 = require("../../shared/prisma/prisma.service");
 const phone_util_1 = require("../../common/utils/phone.util");
 let CustomerService = CustomerService_1 = class CustomerService {
@@ -46,7 +47,12 @@ let CustomerService = CustomerService_1 = class CustomerService {
         return publicCustomer;
     }
     async create(dto) {
-        return this.findOrCreate(dto.phone, dto.name, dto.email, dto.pin);
+        const phone = (0, phone_util_1.normalizeBdPhoneNumber)(dto.phone);
+        const existing = await this.prisma.customer.findUnique({ where: { phone } });
+        if (existing)
+            return { id: existing.id };
+        const { id } = await this.findOrCreate(dto.phone, dto.name, dto.email, dto.pin);
+        return { id };
     }
     async searchByPhone(rawPhone) {
         const normalized = (0, phone_util_1.normalizeBdPhoneNumber)(rawPhone);
@@ -246,6 +252,9 @@ let CustomerService = CustomerService_1 = class CustomerService {
                 documentJobs: {
                     orderBy: { createdAt: 'desc' },
                 },
+                templateJobs: {
+                    orderBy: { createdAt: 'desc' },
+                },
                 orders: {
                     orderBy: { createdAt: 'desc' },
                     include: { payments: true },
@@ -264,7 +273,8 @@ let CustomerService = CustomerService_1 = class CustomerService {
                 name: customer.name,
                 email: customer.email,
                 totalJobs: customer.totalJobs,
-                totalSpent: customer.totalSpent,
+                totalSpent: (0, money_1.addMoney)(...customer.orders
+                    .filter((o) => o.paymentStatus === 'COMPLETED').map((o) => o.paidAmount)),
                 lastVisitAt: customer.lastVisitAt,
                 createdAt: customer.createdAt,
             },
@@ -272,6 +282,7 @@ let CustomerService = CustomerService_1 = class CustomerService {
                 totalPhotoJobs: customer.photoJobs.length,
                 totalDesignJobs: customer.designJobs.length,
                 totalDocumentJobs: customer.documentJobs.length,
+                totalTemplateJobs: customer.templateJobs.length,
                 totalOrders: customer.orders.length,
             },
             jobs: {
@@ -297,6 +308,7 @@ let CustomerService = CustomerService_1 = class CustomerService {
                     createdAt: j.createdAt,
                     reprintCount: j.reprintCount,
                     hasPrintFile: !!j.printFilePath,
+                    details: j.designData,
                 })),
                 documentJobs: customer.documentJobs.map((j) => ({
                     token: j.token,
@@ -307,12 +319,25 @@ let CustomerService = CustomerService_1 = class CustomerService {
                     createdAt: j.createdAt,
                     reprintCount: j.reprintCount,
                     hasOutputFile: !!j.outputFilePath,
+                    details: j.docData,
+                })),
+                templateJobs: customer.templateJobs.map((j) => ({
+                    token: j.token,
+                    templateTitle: j.templateTitle,
+                    copyCount: j.copyCount,
+                    totalAmount: j.totalAmount,
+                    status: j.status,
+                    createdAt: j.createdAt,
+                    reprintCount: j.reprintCount,
+                    hasOutputFile: !!j.outputFilePath,
+                    details: j.values,
                 })),
             },
             orders: customer.orders.map((o) => ({
                 id: o.id,
                 orderNumber: o.orderNumber,
                 serviceType: o.serviceType,
+                fileName: o.fileName,
                 totalAmount: o.totalAmount,
                 paidAmount: o.paidAmount,
                 paymentStatus: o.paymentStatus,

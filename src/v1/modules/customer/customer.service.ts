@@ -1,10 +1,10 @@
 import {
   Injectable,
   NotFoundException,
-  BadRequestException,
   UnauthorizedException,
   Logger,
 } from '@nestjs/common';
+import { addMoney } from '../../common/money';
 import { PrismaService } from '../../shared/prisma/prisma.service';
 import { CreateCustomerDto } from './dto/create-customer.dto';
 import {
@@ -62,10 +62,15 @@ export class CustomerService {
   }
 
   /**
-   * Register a new customer or update existing details
+   * Public registration. Anyone can type any phone number here, so the
+   * answer is only an id and an existing record is left untouched.
    */
-  async create(dto: CreateCustomerDto) {
-    return this.findOrCreate(dto.phone, dto.name, dto.email, dto.pin);
+  async create(dto: CreateCustomerDto): Promise<{ id: string }> {
+    const phone = normalizeBdPhoneNumber(dto.phone);
+    const existing = await this.prisma.customer.findUnique({ where: { phone } });
+    if (existing) return { id: existing.id };
+    const { id } = await this.findOrCreate(dto.phone, dto.name, dto.email, dto.pin);
+    return { id };
   }
 
   /**
@@ -308,6 +313,9 @@ export class CustomerService {
         documentJobs: {
           orderBy: { createdAt: 'desc' },
         },
+        templateJobs: {
+          orderBy: { createdAt: 'desc' },
+        },
         orders: {
           orderBy: { createdAt: 'desc' },
           include: { payments: true },
@@ -328,7 +336,8 @@ export class CustomerService {
         name: customer.name,
         email: customer.email,
         totalJobs: customer.totalJobs,
-        totalSpent: customer.totalSpent,
+        totalSpent: addMoney(...customer.orders
+          .filter((o) => o.paymentStatus === 'COMPLETED').map((o) => o.paidAmount)),
         lastVisitAt: customer.lastVisitAt,
         createdAt: customer.createdAt,
       },
@@ -336,6 +345,7 @@ export class CustomerService {
         totalPhotoJobs: customer.photoJobs.length,
         totalDesignJobs: customer.designJobs.length,
         totalDocumentJobs: customer.documentJobs.length,
+        totalTemplateJobs: customer.templateJobs.length,
         totalOrders: customer.orders.length,
       },
       jobs: {
@@ -361,6 +371,7 @@ export class CustomerService {
           createdAt: j.createdAt,
           reprintCount: j.reprintCount,
           hasPrintFile: !!j.printFilePath,
+          details: j.designData,
         })),
         documentJobs: customer.documentJobs.map((j) => ({
           token: j.token,
@@ -371,12 +382,25 @@ export class CustomerService {
           createdAt: j.createdAt,
           reprintCount: j.reprintCount,
           hasOutputFile: !!j.outputFilePath,
+          details: j.docData,
+        })),
+        templateJobs: customer.templateJobs.map((j) => ({
+          token: j.token,
+          templateTitle: j.templateTitle,
+          copyCount: j.copyCount,
+          totalAmount: j.totalAmount,
+          status: j.status,
+          createdAt: j.createdAt,
+          reprintCount: j.reprintCount,
+          hasOutputFile: !!j.outputFilePath,
+          details: j.values,
         })),
       },
       orders: customer.orders.map((o) => ({
         id: o.id,
         orderNumber: o.orderNumber,
         serviceType: o.serviceType,
+        fileName: o.fileName,
         totalAmount: o.totalAmount,
         paidAmount: o.paidAmount,
         paymentStatus: o.paymentStatus,

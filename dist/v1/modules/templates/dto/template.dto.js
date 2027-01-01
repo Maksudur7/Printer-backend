@@ -9,7 +9,7 @@ var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.ImportTemplatesDto = exports.UpdateTemplateDto = exports.CreateTemplateDto = void 0;
+exports.ImportTemplatesDto = exports.FeaturedTemplateDto = exports.UpdateTemplateDto = exports.CreateTemplateDto = void 0;
 const class_validator_1 = require("class-validator");
 class CreateTemplateDto {
     slug;
@@ -26,6 +26,7 @@ class CreateTemplateDto {
     margins;
     font;
     active;
+    featured;
     version;
     source;
 }
@@ -99,6 +100,11 @@ __decorate([
 ], CreateTemplateDto.prototype, "active", void 0);
 __decorate([
     (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsBoolean)(),
+    __metadata("design:type", Boolean)
+], CreateTemplateDto.prototype, "featured", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
     (0, class_validator_1.IsInt)(),
     (0, class_validator_1.Min)(1),
     __metadata("design:type", Number)
@@ -123,6 +129,7 @@ class UpdateTemplateDto {
     margins;
     font;
     active;
+    featured;
     version;
     source;
 }
@@ -202,6 +209,11 @@ __decorate([
 ], UpdateTemplateDto.prototype, "active", void 0);
 __decorate([
     (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsBoolean)(),
+    __metadata("design:type", Boolean)
+], UpdateTemplateDto.prototype, "featured", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
     (0, class_validator_1.IsInt)(),
     (0, class_validator_1.Min)(1),
     __metadata("design:type", Number)
@@ -211,6 +223,14 @@ __decorate([
     (0, class_validator_1.IsString)(),
     __metadata("design:type", String)
 ], UpdateTemplateDto.prototype, "source", void 0);
+class FeaturedTemplateDto {
+    featured;
+}
+exports.FeaturedTemplateDto = FeaturedTemplateDto;
+__decorate([
+    (0, class_validator_1.IsBoolean)(),
+    __metadata("design:type", Boolean)
+], FeaturedTemplateDto.prototype, "featured", void 0);
 class ImportTemplatesDto {
     templates;
 }

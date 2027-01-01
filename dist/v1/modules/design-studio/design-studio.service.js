@@ -57,6 +57,8 @@ const fs = __importStar(require("fs"));
 const path = __importStar(require("path"));
 const storage_service_1 = require("../../shared/storage/storage.service");
 const design_pricing_1 = require("./design-pricing");
+const app_config_1 = require("../config/app-config");
+const retention_1 = require("../../common/retention");
 let DesignStudioService = DesignStudioService_1 = class DesignStudioService {
     prisma;
     printGateway;
@@ -92,7 +94,7 @@ let DesignStudioService = DesignStudioService_1 = class DesignStudioService {
             if (/Path$/.test(k))
                 delete rest[k];
         return { ...rest,
-            customer: customer ? { id: customer.id, name: customer.name ?? null } : null,
+            customer: customer ? { id: customer.id } : null,
             order: order ? { id: order.id, orderNumber: order.orderNumber,
                 paymentStatus: order.paymentStatus, printStatus: order.printStatus,
                 totalAmount: order.totalAmount } : null };
@@ -116,6 +118,7 @@ let DesignStudioService = DesignStudioService_1 = class DesignStudioService {
         }
     }
     async createDesignJob(dto) {
+        const appConfig = await (0, app_config_1.assertServiceEnabled)(this.prisma, 'design', dto.kioskId);
         this.assertDataSize(dto.designData);
         const d = dto.designData;
         if (!String(d.companyName || d.instituteName || d.shopName || '').trim() &&
@@ -147,7 +150,7 @@ let DesignStudioService = DesignStudioService_1 = class DesignStudioService {
             });
             return !!exists;
         });
-        const priced = (0, design_pricing_1.designTotal)(dto.serviceType, Number(dto.copyCount) || minQty, paperSize, dto.isDoubleSide);
+        const priced = (0, design_pricing_1.designTotal)(dto.serviceType, Number(dto.copyCount) || minQty, paperSize, dto.isDoubleSide, appConfig.designPrices[String(dto.serviceType).toUpperCase()]);
         const copyCount = priced.copyCount;
         const unitPrice = priced.unitPrice;
         const totalAmount = priced.totalAmount;
@@ -200,7 +203,7 @@ let DesignStudioService = DesignStudioService_1 = class DesignStudioService {
             jobId: designJob.id,
             token: designJob.token,
             orderId: order.id,
-            customer,
+            customer: customer ? { id: customer.id } : null,
             totalAmount,
             renderQueued,
             job: this.sanitize(designJob),
@@ -208,6 +211,9 @@ let DesignStudioService = DesignStudioService_1 = class DesignStudioService {
     }
     async triggerRender(jobId) {
         const job = await this.findById(jobId);
+        if ((0, retention_1.detailsErased)(job.designData, job.createdAt, 'designs')) {
+            throw new common_1.BadRequestException(retention_1.DETAILS_ERASED_MESSAGE);
+        }
         const kiosk = await this.resolveKiosk(job.kioskId);
         await this.prisma.designJob.update({
             where: { id: jobId },
@@ -238,7 +244,7 @@ let DesignStudioService = DesignStudioService_1 = class DesignStudioService {
     }
     async findByTokenRaw(token) {
         const job = await this.prisma.designJob.findUnique({
-            where: { token: token.trim().toUpperCase() },
+            where: { token: (0, token_util_1.normalizeServiceToken)(token) },
             include: {
                 customer: {
                     select: { id: true, phone: true, name: true, totalJobs: true },
@@ -275,6 +281,7 @@ let DesignStudioService = DesignStudioService_1 = class DesignStudioService {
             throw new common_1.BadRequestException(`Job is ${job.status}; it cannot be reprinted`);
         }
         const kiosk = await this.resolveKiosk(dto.kioskId || job.kioskId);
+        await (0, app_config_1.assertShopOrderAllowed)(this.prisma, kiosk.deviceId, 'reprint');
         const relativePrintPath = job.printFilePath;
         if (!relativePrintPath) {
             throw new common_1.BadRequestException('ডিজাইনটি এখনও রেন্ডার সম্পন্ন হয়নি বা প্রিন্ট ফাইল অনুপস্থিত');
@@ -282,7 +289,12 @@ let DesignStudioService = DesignStudioService_1 = class DesignStudioService {
         if (!this.fileAvailable(relativePrintPath)) {
             throw new common_1.BadRequestException('প্রিন্ট PDF সার্ভারে খুঁজে পাওয়া যায়নি। পুনরায় রেন্ডার করতে হবে।');
         }
-        const priced = (0, design_pricing_1.designTotal)(job.serviceType, Number(dto.copyCount) || job.copyCount || 100, job.paperSize, job.isDoubleSide);
+        const minQty = Math.min((0, design_pricing_1.designMinQuantity)(job.serviceType), job.copyCount || Infinity);
+        if ((Number(dto.copyCount) || minQty) < minQty) {
+            throw new common_1.BadRequestException(`সর্বনিম্ন অর্ডার ${minQty} কপি`);
+        }
+        const appConfig = await (0, app_config_1.loadAppConfigStrict)(this.prisma, kiosk.deviceId);
+        const priced = (0, design_pricing_1.designTotal)(job.serviceType, Number(dto.copyCount) || job.copyCount || 100, job.paperSize, job.isDoubleSide, appConfig.designPrices[String(job.serviceType).toUpperCase()]);
         const copyCount = priced.copyCount;
         const reprintAmount = priced.totalAmount;
         const updatedJob = await this.prisma.designJob.update({
@@ -470,11 +482,12 @@ let DesignStudioService = DesignStudioService_1 = class DesignStudioService {
                 ],
             },
         ];
+        const appConfig = await (0, app_config_1.loadAppConfig)(this.prisma);
         return templates.map((t) => ({
             ...t,
             minQuantity: (0, design_pricing_1.designMinQuantity)(t.serviceType),
-            unitPrice: (0, design_pricing_1.designChargedUnitPrice)(t.serviceType),
-            defaultPrice: (0, design_pricing_1.designChargedTotal)(t.serviceType, (0, design_pricing_1.designMinQuantity)(t.serviceType)).totalAmount,
+            unitPrice: (0, design_pricing_1.designChargedUnitPrice)(t.serviceType, false, appConfig.designPrices[String(t.serviceType).toUpperCase()]),
+            defaultPrice: (0, design_pricing_1.designChargedTotal)(t.serviceType, (0, design_pricing_1.designMinQuantity)(t.serviceType), false, appConfig.designPrices[String(t.serviceType).toUpperCase()]).totalAmount,
         }));
     }
 };

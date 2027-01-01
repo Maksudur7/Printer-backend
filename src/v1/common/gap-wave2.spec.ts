@@ -184,6 +184,22 @@ describe('gap wave-2: JWT revocation', () => {
     expect(known.message).toBe(unknown.message);
     expect(known.resetToken).toBeUndefined();
   });
+
+  it('forgot password says when no mail can be sent at all', async () => {
+    const { prisma, users } = userStore();
+    await seedAdmin(prisma, users);
+    const svc = new AuthService(prisma);
+    const before = process.env.PASSWORD_RESET_WEBHOOK_URL;
+    delete process.env.PASSWORD_RESET_WEBHOOK_URL;
+    try {
+      const known: any = await svc.forgotPassword('admin@shop.local');
+      const unknown: any = await svc.forgotPassword('nobody@shop.local');
+      expect(known.emailEnabled).toBe(false);
+      expect(unknown).toEqual(known);
+    } finally {
+      if (before !== undefined) process.env.PASSWORD_RESET_WEBHOOK_URL = before;
+    }
+  });
 });
 
 describe('gap wave-2: admin audit log', () => {

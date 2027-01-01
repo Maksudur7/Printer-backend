@@ -1,4 +1,5 @@
-import { Controller, Get, Post, Body, Patch, Param, Query, UseGuards, Req, Optional } from '@nestjs/common';
+import { Controller, Get, Post, Body, Patch, Param, Query, UseGuards, Req, Res, Optional } from '@nestjs/common';
+import { isWebApp, writeSessionCookie } from '../../shared/guards/session';
 import { Throttle } from '@nestjs/throttler';
 import { AuthService } from './auth.service';
 import { RegisterDto, LoginDto, ChangePasswordDto, ForgotPasswordDto, ResetPasswordDto } from './dto/auth.dto';
@@ -20,24 +21,38 @@ export class AuthController {
   // POST /v1/auth/login → returns { user, token } (Rate-limited: 5 attempts per min)
   @Throttle({ default: { limit: 5, ttl: 60000 } })
   @Post('login')
-  login(@Body() dto: LoginDto) {
-    return this.authService.login(dto);
+  async login(@Body() dto: LoginDto, @Req() req: any,
+              @Res({ passthrough: true }) res: any) {
+    return this.signedIn(await this.authService.login(dto), req, res);
+  }
+
+  /** The token goes into an HttpOnly cookie. Our web app never gets it in
+   *  the answer, so page scripts cannot read it; API clients still do. */
+  private signedIn<T extends { token?: string }>(result: T, req: any, res: any) {
+    if (!result?.token) return result;
+    writeSessionCookie(req, res, result.token);
+    const { token, ...rest } = result;
+    return isWebApp(req) ? rest : result;
   }
 
   // POST /v1/auth/logout -> revoke ALL sessions (tokenVersion bump).
   @UseGuards(JwtAuthGuard)
   @AllowUnapproved()
   @Post('logout')
-  logout(@Req() req: any) {
-    return this.authService.logout(req.user);
+  async logout(@Req() req: any, @Res({ passthrough: true }) res: any) {
+    const result = await this.authService.logout(req.user);
+    writeSessionCookie(req, res, '');
+    return result;
   }
 
   // POST /v1/auth/change-password -> fresh token, others revoked.
   @Throttle({ default: { limit: 5, ttl: 60000 } })
   @UseGuards(JwtAuthGuard)
   @Post('change-password')
-  changePassword(@Req() req: any, @Body() dto: ChangePasswordDto) {
-    return this.authService.changePassword(req.user, dto.currentPassword, dto.newPassword);
+  async changePassword(@Req() req: any, @Body() dto: ChangePasswordDto,
+                       @Res({ passthrough: true }) res: any) {
+    return this.signedIn(await this.authService.changePassword(
+      req.user, dto.currentPassword, dto.newPassword), req, res);
   }
 
   // POST /v1/auth/forgot-password -> generic answer; token via

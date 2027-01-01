@@ -6,7 +6,9 @@ import {
   Optional,
 } from '@nestjs/common';
 import * as crypto from 'crypto';
+import sharp from 'sharp';
 import { StorageService } from '../../shared/storage/storage.service';
+import { templatePriceKey } from '../design-studio/design-pricing';
 import {
   ASSET_CONTENT_TYPES,
   AssetValidation,
@@ -16,6 +18,7 @@ import {
 } from './template-asset.util';
 import { PrismaService } from '../../shared/prisma/prisma.service';
 import {
+  TEMPLATE_BODY_MAX,
   TemplateInput,
   TemplateListQuery,
   buildTemplateWhere,
@@ -28,11 +31,17 @@ import {
   validateFields,
   validateTemplateInput,
 } from './templates.util';
+import {
+  kindPicks,
+  kindWhere,
+  PICKS_SHOWN,
+  TEMPLATE_KINDS,
+} from './template-kinds';
 
 // The generated Prisma client in this environment predates the Template
 // model (prisma generate needs network), so access the delegate through a
 // narrow local type. After `prisma generate` this stays correct.
-interface TemplateRow {
+export interface TemplateRow {
   id: string;
   slug: string;
   title: string;
@@ -195,7 +204,11 @@ export class TemplatesService {
       where: { slug, active: true },
     });
     if (!template) throw new NotFoundException(`Template "${slug}" not found`);
-    return this.withPreview(template as any);
+    return {
+      ...this.withPreview(template as any),
+      // The GET /v1/pricing row an order for this template is charged at.
+      priceKey: templatePriceKey(template as any),
+    };
   }
 
   /** Admin-only full row by id, inactive drafts included (the public
@@ -204,6 +217,39 @@ export class TemplatesService {
     const template = await this.templates.findUnique({ where: { id } });
     if (!template) throw new NotFoundException(`Template ${id} not found`);
     return this.withPreview(template as any);
+  }
+
+  /** The few designs shown first for what the customer needs: ones an admin
+   *  starred, then our own picks, then anything else of that kind (so a
+   *  library the admin replaced still fills the page). */
+  async picks(kindId: string, language?: string) {
+    const kind = Object.hasOwn(TEMPLATE_KINDS, kindId)
+      ? TEMPLATE_KINDS[kindId]
+      : undefined;
+    if (!kind) throw new NotFoundException(`Template kind "${kindId}" not found`);
+    const lang = language === 'en' ? 'en' : 'bn';
+    const slugs = kindPicks(kind, lang);
+    const where = { active: true, language: lang, ...kindWhere(kind) };
+    const find = (extra: Record<string, unknown>) =>
+      this.templates.findMany({
+        where: { ...where, ...extra },
+        select: LIST_SELECT,
+        orderBy: [{ subcategory: 'asc' }, { title: 'asc' }],
+        take: PICKS_SHOWN,
+      });
+    const [starred, ours] = await Promise.all([
+      find({ featured: true }),
+      find({ featured: false, slug: { in: slugs } }),
+    ]);
+    ours.sort((a: any, b: any) => slugs.indexOf(a.slug) - slugs.indexOf(b.slug));
+    let rows = [...starred, ...ours].slice(0, PICKS_SHOWN);
+    if (rows.length < PICKS_SHOWN) {
+      const others = await find({
+        slug: { notIn: rows.map((r: any) => r.slug) },
+      });
+      rows = [...rows, ...others].slice(0, PICKS_SHOWN);
+    }
+    return { data: rows.map((row: any) => this.withPreview(row)) };
   }
 
   /** Admin pin/unpin: featured templates list first everywhere. */
@@ -256,7 +302,40 @@ export class TemplatesService {
     };
   }
 
-  async create(input: TemplateInput) {
+  /** Admin-authored markup is still sanitized (scripts, handlers, js: URLs). */
+  private cleanMarkup(input: TemplateInput): TemplateInput {
+    return typeof input.body === 'string'
+      ? { ...input, body: sanitizeTemplateMarkup(input.body) }
+      : input;
+  }
+
+  /**
+   * Customer photo for an `image` field (design studio). Re-encoded with
+   * sharp (strips EXIF/GPS, fixes rotation, caps size) so the stored
+   * file is always a small, safe JPEG. Returns the storage key the
+   * customer sends back as the field value.
+   */
+  async uploadPhoto(file: any): Promise<{ key: string; width: number; height: number }> {
+    if (!file?.buffer?.length) throw new BadRequestException('ছবি পাওয়া যায়নি');
+    if (!this.storage) throw new BadRequestException('File storage is not configured');
+    let out: { data: Buffer; info: { width: number; height: number } };
+    try {
+      out = await sharp(file.buffer, { failOn: 'error', limitInputPixels: 60_000_000 })
+        .rotate()
+        .resize({ width: 2400, height: 2400, fit: 'inside', withoutEnlargement: true })
+        .flatten({ background: '#ffffff' })
+        .jpeg({ quality: 88, mozjpeg: true })
+        .toBuffer({ resolveWithObject: true });
+    } catch {
+      throw new BadRequestException('ছবিটি পড়া যাচ্ছে না। JPG বা PNG ছবি দিন।');
+    }
+    const key = `templates/photos/${crypto.randomUUID()}.jpg`;
+    await this.storage.saveFile(key, out.data, 'image/jpeg');
+    return { key, width: out.info.width, height: out.info.height };
+  }
+
+  async create(rawInput: TemplateInput) {
+    const input = this.cleanMarkup(rawInput);
     this.assertValid(input);
     const existing = await this.templates.findUnique({
       where: { slug: input.slug },
@@ -270,7 +349,14 @@ export class TemplatesService {
     return this.templates.create({ data: this.withDefaults(input, 'admin') });
   }
 
-  async update(id: string, input: TemplateInput) {
+  async update(id: string, rawInput: TemplateInput) {
+    // Request validation fills every field it was not sent with
+    // `undefined`; merged as-is, a publish toggle would blank the record.
+    const input = this.cleanMarkup(
+      Object.fromEntries(
+        Object.entries(rawInput).filter(([, value]) => value !== undefined),
+      ) as TemplateInput,
+    );
     const existing = await this.templates.findUnique({ where: { id } });
     if (!existing) throw new NotFoundException(`Template ${id} not found`);
     // Validate the merged record so body/fields placeholder consistency is
@@ -388,7 +474,7 @@ export class TemplatesService {
     } else if (asset.kind === 'svg') {
       const svg = sanitizeTemplateMarkup(asset.text!);
       storeBuffer = Buffer.from(svg, 'utf8');
-      templateBody = svg.length <= 190_000
+      templateBody = svg.length <= TEMPLATE_BODY_MAX - 100
         ? `<div class="asset-template">${svg}</div>`
         : '<div class="asset-template" data-asset-kind="svg"></div>';
     } else if (asset.kind === 'json' &&
@@ -401,8 +487,8 @@ export class TemplatesService {
       templateBody =
         `<div class="asset-template" data-asset-kind="${asset.kind}"></div>`;
     }
-    if (templateBody.length > 200_000) {
-      throw new BadRequestException('Template body is too large (max 200000 characters)');
+    if (templateBody.length > TEMPLATE_BODY_MAX) {
+      throw new BadRequestException(`Template body is too large (max ${TEMPLATE_BODY_MAX} characters)`);
     }
 
     // Fields: supplied schema wins; otherwise auto-create one text
@@ -478,7 +564,8 @@ export class TemplatesService {
   }
 
   /** Bulk upsert by slug. Invalid rows are reported, not fatal; valid rows
-   *  are written in chunked transactions. */
+   *  are written in chunked transactions. An import never publishes: new
+   *  templates arrive as drafts and existing drafts stay drafts. */
   async importMany(items: Record<string, unknown>[]) {
     if (!Array.isArray(items)) {
       throw new BadRequestException('templates must be an array');
@@ -503,10 +590,13 @@ export class TemplatesService {
     const existing = valid.length
       ? await this.templates.findMany({
           where: { slug: { in: valid.map((t) => t.slug) } },
-          select: { slug: true },
+          select: { slug: true, active: true },
         })
       : [];
     const existingSlugs = new Set(existing.map((r) => r.slug));
+    const published = new Set(
+      existing.filter((r) => r.active).map((r) => r.slug),
+    );
 
     let created = 0;
     let updated = 0;
@@ -515,7 +605,11 @@ export class TemplatesService {
       const chunk = valid.slice(i, i + CHUNK);
       await (this.prisma as unknown as PrismaWithTemplates).$transaction(
         chunk.map((input) => {
-          const data = this.withDefaults(input, 'admin');
+          const data = {
+            ...this.withDefaults(input, 'admin'),
+            // The file may hide a published template, never show a hidden one.
+            active: published.has(input.slug as string) && input.active !== false,
+          };
           return this.templates.upsert({
             where: { slug: input.slug },
             create: data,

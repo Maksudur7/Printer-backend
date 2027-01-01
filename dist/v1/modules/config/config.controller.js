@@ -28,7 +28,13 @@ let ConfigController = class ConfigController {
     getRetention() {
         return this.configService.retention();
     }
+    getBanner() {
+        return this.configService.banner();
+    }
     updateConfig(data) {
+        return this.configService.update(data);
+    }
+    patchConfig(data) {
         return this.configService.update(data);
     }
 };
@@ -46,6 +52,12 @@ __decorate([
     __metadata("design:returntype", void 0)
 ], ConfigController.prototype, "getRetention", null);
 __decorate([
+    (0, common_1.Get)('banner'),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", []),
+    __metadata("design:returntype", void 0)
+], ConfigController.prototype, "getBanner", null);
+__decorate([
     (0, common_1.UseGuards)(jwt_auth_guard_1.JwtAuthGuard, roles_guard_1.RolesGuard),
     (0, roles_guard_1.Roles)('ADMIN', 'SUPER_ADMIN'),
     (0, common_1.Post)(),
@@ -54,6 +66,15 @@ __decorate([
     __metadata("design:paramtypes", [Object]),
     __metadata("design:returntype", void 0)
 ], ConfigController.prototype, "updateConfig", null);
+__decorate([
+    (0, common_1.UseGuards)(jwt_auth_guard_1.JwtAuthGuard, roles_guard_1.RolesGuard),
+    (0, roles_guard_1.Roles)('ADMIN', 'SUPER_ADMIN'),
+    (0, common_1.Patch)(),
+    __param(0, (0, common_1.Body)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object]),
+    __metadata("design:returntype", void 0)
+], ConfigController.prototype, "patchConfig", null);
 exports.ConfigController = ConfigController = __decorate([
     (0, common_1.Controller)('v1/config'),
     __metadata("design:paramtypes", [config_service_1.ConfigService])
@@ -63,15 +84,16 @@ let PricingController = class PricingController {
     constructor(configService) {
         this.configService = configService;
     }
-    getPricing() {
-        return this.configService.pricing();
+    getPricing(kiosk) {
+        return this.configService.pricing(kiosk);
     }
 };
 exports.PricingController = PricingController;
 __decorate([
     (0, common_1.Get)(),
+    __param(0, (0, common_1.Query)('kiosk')),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", []),
+    __metadata("design:paramtypes", [String]),
     __metadata("design:returntype", void 0)
 ], PricingController.prototype, "getPricing", null);
 exports.PricingController = PricingController = __decorate([

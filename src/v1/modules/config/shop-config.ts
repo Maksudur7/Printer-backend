@@ -8,6 +8,7 @@ import {
   DOCUMENT_TYPES,
 } from '../design-studio/design-pricing';
 import type { ResolvedAppConfig } from './app-config';
+import { printOptionsFrom, type PrintOptions } from './print-options';
 import { money, mulQty } from '../../common/money';
 
 /**
@@ -123,15 +124,18 @@ export function validatePriceOverrides(
     return parsed;
   };
   const out: ShopPriceOverrides = {};
+  // null is how the form sends an empty box: use the general price.
   for (const key of FLAT_PRICE_KEYS) {
-    if (input[key] !== undefined) out[key] = price(input[key], `priceOverrides.${key}`);
+    if (input[key] !== undefined && input[key] !== null) {
+      out[key] = price(input[key], `priceOverrides.${key}`);
+    }
   }
   const nested = (
     raw: unknown,
     allowed: readonly string[],
     label: string,
   ): Record<string, number> | undefined => {
-    if (raw === undefined) return undefined;
+    if (raw === undefined || raw === null) return undefined;
     if (!isPlainObject(raw)) {
       throw new BadRequestException(`priceOverrides.${label} must be an object`);
     }
@@ -142,7 +146,7 @@ export function validatePriceOverrides(
           `priceOverrides.${label}.${key} is not a recognised type`,
         );
       }
-      prices[key] = price(value, `priceOverrides.${label}.${key}`);
+      if (value !== null) prices[key] = price(value, `priceOverrides.${label}.${key}`);
     }
     return Object.keys(prices).length ? prices : undefined;
   };
@@ -325,6 +329,8 @@ export interface ShopLocks {
   featureLocks: Record<string, boolean>;
   priceEditLocked: boolean;
   paymentEditLocked: boolean;
+  /** Set only for a shop the admin removed. */
+  removed?: boolean;
 }
 
 export const NO_LOCKS: ShopLocks = {
@@ -448,7 +454,9 @@ export function parseShopLocks(kiosk: any): ShopLocks {
   if (!kiosk) return { ...NO_LOCKS, lockedFeatures: [], featureLocks: featureLocksObject([]) };
   const lockedFeatures = parseLockedFeatures(kiosk.lockedFeatures);
   return {
-    shopLocked: kiosk.shopLocked === true,
+    // A removed shop is locked for good, whatever its own switch says.
+    shopLocked: kiosk.shopLocked === true || !!kiosk.deletedAt,
+    ...(kiosk.deletedAt ? { removed: true } : {}),
     lockedFeatures,
     featureLocks: featureLocksObject(lockedFeatures),
     priceEditLocked: kiosk.priceEditLocked === true,
@@ -458,6 +466,12 @@ export function parseShopLocks(kiosk: any): ShopLocks {
 
 /** 403 { code: 'SHOP_LOCKED' } when admin locked the whole shop. */
 export function assertShopNotLocked(locks: ShopLocks | null | undefined) {
+  if (locks?.removed) {
+    throw new ForbiddenException({
+      code: 'SHOP_REMOVED',
+      message: 'This shop has been closed. Please use another shop.',
+    });
+  }
   if (locks?.shopLocked) {
     throw new ForbiddenException({
       code: 'SHOP_LOCKED',
@@ -514,17 +528,25 @@ export function validatePrinterRole(input: unknown): PrinterRole | null {
 }
 
 /**
- * Routing pick: explicit role match first, then admin default, then
- * agent-reported Windows default, then colour/BW capability, then
- * first active printer. Inactive printers are never picked.
+ * Routing pick: printers that can do the job's colour mode first, then
+ * among them explicit role match, admin default, agent-reported Windows
+ * default, then the first one. If none reports the capability, every
+ * active printer stays eligible. Inactive printers are never picked.
  */
 export function selectPrinterForRole(
   printers: any[] | undefined | null,
   role?: PrinterRole | string | null,
   isColor?: boolean,
 ): any | null {
-  const active = (printers || []).filter((p) => p && p.isActive !== false);
-  if (!active.length) return null;
+  const usable = (printers || []).filter((p) => p && p.isActive !== false);
+  if (!usable.length) return null;
+  // Capability outranks role and default: a colour job must not come out
+  // grey because the B&W machine is the default.
+  const capable = usable.filter((p) =>
+    isColor === undefined ? true
+      : isColor ? p.supportsColor === true : p.supportsBW !== false,
+  );
+  const active = capable.length ? capable : usable;
   const byRole = (wanted: string) =>
     active.find(
       (p) => String(p.role ?? '').trim().toLowerCase() === wanted,
@@ -542,9 +564,6 @@ export function selectPrinterForRole(
     byRole('auto') ||
     active.find((p) => p.isDefault) ||
     active.find((p) => p.agentDefault) ||
-    (isColor
-      ? active.find((p) => p.supportsColor)
-      : active.find((p) => p.supportsBW)) ||
     active[0]
   );
 }
@@ -557,6 +576,12 @@ export interface ShopSettings {
   locks: ShopLocks;
   /** { role: windowsName } routing map for this shop's printers. */
   printerRoles: Record<string, string>;
+  /** What customers may choose for a file; null = printers unknown. */
+  printOptions: PrintOptions;
+  /** The shop PC has never connected: nothing could be printed. */
+  neverConnected: boolean;
+  /** Whether the shop PC has been heard from in the last few minutes. */
+  online: boolean;
 }
 
 interface KioskPrismaLike {
@@ -584,6 +609,7 @@ interface KioskPrismaLike {
  */
 const SHOP_SETTINGS_SELECT = {
   id: true,
+  deletedAt: true,
   deviceId: true,
   name: true,
   priceOverrides: true,
@@ -592,7 +618,22 @@ const SHOP_SETTINGS_SELECT = {
   lockedFeatures: true,
   priceEditLocked: true,
   paymentEditLocked: true,
+  status: true,
+  lastHeartbeat: true,
 };
+
+/** The agent reports every 30 s; allow several to be lost. */
+const SHOP_SILENT_AFTER_MS = 3 * 60_000;
+
+/**
+ * The status to show. A shop PC that is switched off cannot say so, so a
+ * shop not heard from lately is off, whatever it last reported.
+ */
+export function liveStatus(kiosk: { status: string; lastHeartbeat?: Date | string | null }): string {
+  if (kiosk.status === 'OFFLINE' || kiosk.status === 'MAINTENANCE') return kiosk.status;
+  const heard = kiosk.lastHeartbeat ? new Date(kiosk.lastHeartbeat).getTime() : 0;
+  return Date.now() - heard < SHOP_SILENT_AFTER_MS ? kiosk.status : 'OFFLINE';
+}
 
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -631,21 +672,24 @@ async function loadShopSettingsInternal(
         select: SHOP_SETTINGS_SELECT,
       });
     }
-  } catch (err) {
+  } catch {
     if (strict) throw configUnavailable();
     return null;
   }
   if (!kiosk) return null;
   const printerRoles: Record<string, string> = {};
+  let printOptions: PrintOptions = null;
   if (kiosk.id && prisma.printer?.findMany) {
     // Printer routing is not a sellability gate: a routing-read
     // failure degrades to default routing, never blocks/fakes a sale.
     const printers = await prisma.printer
       .findMany({
-        where: { kioskId: kiosk.id, isActive: true, role: { not: null } },
-        select: { role: true, windowsName: true },
+        where: { kioskId: kiosk.id, isActive: true },
+        select: { role: true, windowsName: true, supportsColor: true,
+          paperSizes: true, capabilities: true },
       })
       .catch(() => []);
+    printOptions = printOptionsFrom(printers);
     for (const printer of printers || []) {
       if (printer?.role && printer?.windowsName) {
         const role = String(printer.role).toLowerCase();
@@ -661,6 +705,9 @@ async function loadShopSettingsInternal(
     paymentMethods: parsePaymentMethods(kiosk.paymentMethods),
     locks: parseShopLocks(kiosk),
     printerRoles,
+    printOptions,
+    neverConnected: kiosk.lastHeartbeat === null,
+    online: !['OFFLINE', 'MAINTENANCE'].includes(liveStatus(kiosk)),
   };
 }
 

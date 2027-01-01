@@ -8,11 +8,11 @@ var __decorate = (this && this.__decorate) || function (decorators, target, key,
 var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
-var _a;
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.CreatePhotoJobDto = void 0;
 const class_validator_1 = require("class-validator");
 const class_transformer_1 = require("class-transformer");
+const phone_util_1 = require("../../../common/utils/phone.util");
 const client_1 = require("@prisma/client");
 const studio_pricing_1 = require("../studio-pricing");
 class CreatePhotoJobDto {
@@ -41,6 +41,10 @@ class CreatePhotoJobDto {
     photoType;
     backdropStyle;
     paper;
+    preEdited;
+    needsReview;
+    restoreImage;
+    clientRequestId;
 }
 exports.CreatePhotoJobDto = CreatePhotoJobDto;
 __decorate([
@@ -50,7 +54,8 @@ __decorate([
 ], CreatePhotoJobDto.prototype, "kioskId", void 0);
 __decorate([
     (0, class_validator_1.IsOptional)(),
-    (0, class_validator_1.IsString)(),
+    (0, class_transformer_1.Transform)(phone_util_1.transformBdPhone),
+    (0, class_validator_1.Matches)(phone_util_1.BD_PHONE_PATTERN, { message: 'সঠিক ১১ ডিজিটের মোবাইল নম্বর দিন' }),
     __metadata("design:type", String)
 ], CreatePhotoJobDto.prototype, "phone", void 0);
 __decorate([
@@ -75,7 +80,7 @@ __decorate([
 ], CreatePhotoJobDto.prototype, "govtPreset", void 0);
 __decorate([
     (0, class_validator_1.IsOptional)(),
-    (0, class_validator_1.IsIn)(['none', 'male_blazer', 'female_blazer', 'blazer', 'sharee', 'panjabi']),
+    (0, class_validator_1.Matches)(/^(none|male_blazer|female_blazer|blazer|sharee|panjabi|custom-[0-9a-f-]{36})$/),
     __metadata("design:type", String)
 ], CreatePhotoJobDto.prototype, "suitType", void 0);
 __decorate([
@@ -157,7 +162,7 @@ __decorate([
 __decorate([
     (0, class_validator_1.IsOptional)(),
     (0, class_validator_1.IsEnum)(client_1.PaperType),
-    __metadata("design:type", typeof (_a = typeof client_1.PaperType !== "undefined" && client_1.PaperType) === "function" ? _a : Object)
+    __metadata("design:type", String)
 ], CreatePhotoJobDto.prototype, "paperType", void 0);
 __decorate([
     (0, class_validator_1.IsOptional)(),
@@ -190,4 +195,25 @@ __decorate([
     (0, class_validator_1.IsIn)(studio_pricing_1.PHOTO_PAPERS),
     __metadata("design:type", String)
 ], CreatePhotoJobDto.prototype, "paper", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsIn)(['true', 'false']),
+    __metadata("design:type", String)
+], CreatePhotoJobDto.prototype, "preEdited", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsIn)(['true', 'false']),
+    __metadata("design:type", String)
+], CreatePhotoJobDto.prototype, "needsReview", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsString)(),
+    __metadata("design:type", String)
+], CreatePhotoJobDto.prototype, "restoreImage", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.MaxLength)(128),
+    __metadata("design:type", String)
+], CreatePhotoJobDto.prototype, "clientRequestId", void 0);
 //# sourceMappingURL=create-photo-job.dto.js.map

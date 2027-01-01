@@ -65,7 +65,7 @@ let AppController = class AppController {
             await this.prismaService.$queryRawUnsafe('SELECT 1');
             return { status: 'ok', timestamp: new Date().toISOString(), database: 'connected' };
         }
-        catch (error) {
+        catch {
             res.status(503);
             return { status: 'error', timestamp: new Date().toISOString(), database: 'disconnected' };
         }
@@ -88,6 +88,7 @@ let AppController = class AppController {
             });
             res.setHeader('Content-Type', 'image/png');
             res.setHeader('Cache-Control', 'public, max-age=86400');
+            res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
             return res.end(buffer);
         }
         catch (err) {

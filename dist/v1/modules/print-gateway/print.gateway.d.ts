@@ -1,8 +1,8 @@
-import { OnGatewayConnection, OnGatewayDisconnect } from '@nestjs/websockets';
+import { OnGatewayConnection, OnGatewayDisconnect, OnGatewayInit } from '@nestjs/websockets';
 import { Server, Socket } from 'socket.io';
 import { PrismaService } from '../../shared/prisma/prisma.service';
 import { StorageService } from '../../shared/storage/storage.service';
-export declare class PrintGateway implements OnGatewayConnection, OnGatewayDisconnect {
+export declare class PrintGateway implements OnGatewayInit, OnGatewayConnection, OnGatewayDisconnect {
     private readonly prisma;
     private readonly storage?;
     server: Server;
@@ -10,21 +10,44 @@ export declare class PrintGateway implements OnGatewayConnection, OnGatewayDisco
     private kioskSockets;
     private pendingAcks;
     constructor(prisma: PrismaService, storage?: StorageService | undefined);
-    handleConnection(client: Socket): Promise<void>;
+    afterInit(server: Server): void;
+    private authenticate;
+    handleConnection(client: Socket): void;
     private safeRelPath;
     private ownedJob;
+    private isDuplicate;
     dispatchIfPaid(job: any, relPath: string, serviceType: string): Promise<void>;
+    dispatchTemplateRender(jobId: string): Promise<boolean>;
+    dispatchTemplateRenderByOrder(orderId: string): Promise<boolean>;
+    private endSessions;
     handleDisconnect(client: Socket): void;
     handleRegister(data: {
         deviceId: string;
         name?: string;
         printers: any[];
+        softwareVersion?: string;
     }, client: Socket): Promise<void>;
+    handlePrinters(data: {
+        deviceId: string;
+        printers: any[];
+        softwareVersion?: string;
+    }, client: Socket): Promise<{
+        success: boolean;
+        deviceId: any;
+        synced: number;
+    } | {
+        success: boolean;
+        error: any;
+    }>;
     handlePrintStatus(data: {
         orderId: string;
         status: string;
         deviceId: string;
-    }, client: Socket): Promise<void>;
+    }, client: Socket): Promise<{
+        success: boolean;
+        duplicate: boolean;
+    } | undefined>;
+    private textReady;
     handlePhotoJobProcessed(data: {
         jobId: string;
         token?: string;
@@ -62,13 +85,46 @@ export declare class PrintGateway implements OnGatewayConnection, OnGatewayDisco
         token?: string;
         error?: string;
     }, client: Socket): Promise<void>;
+    handleTemplateRendered(data: {
+        jobId: string;
+        token?: string;
+        slug?: string;
+        printFilePath?: string;
+        outputFilePath?: string;
+        format?: string;
+        paper?: string;
+        orientation?: string;
+    }, client: Socket): Promise<void>;
+    handleTemplateRenderFailed(data: {
+        jobId: string;
+        token?: string;
+        error?: string;
+    }, client: Socket): Promise<void>;
     handlePrintCompleted(data: {
         jobId?: string;
         orderId?: string;
         token?: string;
         serviceType?: string;
         status?: string;
-    }, client: Socket): Promise<void>;
+    }, client: Socket): Promise<{
+        success: boolean;
+        duplicate: boolean;
+    } | undefined>;
+    handlePrintFailed(data: {
+        jobId?: string;
+        orderId?: string;
+        token?: string;
+        serviceType?: string;
+        status?: string;
+        error?: string;
+        needsCheck?: boolean;
+    }, client: Socket): Promise<{
+        success: boolean;
+        duplicate: boolean;
+    } | {
+        success: boolean;
+        duplicate?: undefined;
+    } | undefined>;
     handleSyncJob(data: {
         id: string;
         token: string;
@@ -86,6 +142,10 @@ export declare class PrintGateway implements OnGatewayConnection, OnGatewayDisco
         orderId: string;
     }, client: Socket): Promise<{
         success: boolean;
+        duplicate: boolean;
+    } | {
+        success: boolean;
+        duplicate?: undefined;
     }>;
     sendPrintJob(deviceId: string, orderData: any): boolean;
     isKioskOnline(deviceId: string): boolean;

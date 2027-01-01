@@ -7,7 +7,7 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { PrismaService } from '../../shared/prisma/prisma.service';
-import { gatewayConfig, GatewayMethod } from './gateways';
+import { envValue, gatewayConfig, GatewayMethod, stripeConfigured } from './gateways';
 import { emitAnalyticsEvent } from '../../common/monitoring';
 import { money, subMoney, toPaisa } from '../../common/money';
 
@@ -85,7 +85,7 @@ export function manualRefundReason(method: string): string | null {
     return 'Cash payment: return cash at the counter, then manual-confirm.';
   }
   if (m === 'STRIPE') {
-    return process.env.STRIPE_SECRET_KEY
+    return stripeConfigured()
       ? null
       : 'Stripe is not configured (STRIPE_SECRET_KEY missing): refund manually, then manual-confirm.';
   }
@@ -136,22 +136,45 @@ export class RefundsService {
       createdAt: row.createdAt,
       updatedAt: row.updatedAt,
       manual: row.status === 'MANUAL',
+      // Enough to find the customer and the payment (list only).
+      ...(row.order
+        ? {
+            orderNumber: row.order.orderNumber,
+            fileName: row.order.fileName ?? null,
+            shopName: row.order.kiosk?.name ?? null,
+            phone: row.order.customer?.phone ?? row.order.userPhone ?? null,
+            transactionId: row.payment?.transactionId ?? null,
+          }
+        : {}),
     };
   }
 
   async create(
-    input: { orderId: string; amount?: number; reason?: string },
+    input: {
+      orderId?: string;
+      /** What staff and customers read out, instead of the id. */
+      orderNumber?: number | string;
+      amount?: number;
+      reason?: string;
+      /** From the refund screen: cash is the shop's own to give back. */
+      onlineOnly?: boolean;
+    },
     adminId?: string,
   ) {
-    if (!input?.orderId) throw new BadRequestException('orderId is required');
+    const orderNumber = Number(input?.orderNumber);
+    if (!input?.orderId && !(Number.isInteger(orderNumber) && orderNumber > 0)) {
+      throw new BadRequestException('orderId is required');
+    }
     const order = await this.prisma.order.findUnique({
-      where: { id: input.orderId },
+      where: input.orderId ? { id: input.orderId } : { orderNumber },
       include: { payments: { orderBy: { createdAt: 'desc' } } },
     });
-    if (!order) throw new NotFoundException('Order not found');
+    if (!order) throw new NotFoundException('এই নম্বরের কোনো অর্ডার নেই');
     if (!['COMPLETED', 'PARTIAL'].includes(order.paymentStatus)) {
       throw new BadRequestException(
-        `Order payment status is ${order.paymentStatus}; only a paid order can be refunded`,
+        order.paymentStatus === 'REFUNDED'
+          ? 'এই অর্ডারের টাকা আগেই ফেরত দেওয়া হয়েছে'
+          : 'এই অর্ডারের টাকা এখনো পাওয়া যায়নি, তাই ফেরত দেওয়ার কিছু নেই',
       );
     }
     const paid = money(order.paidAmount) > 0
@@ -163,7 +186,7 @@ export class RefundsService {
         : money(input.amount);
     if (!Number.isFinite(amount) || amount <= 0 || toPaisa(amount) > toPaisa(paid) + 1) {
       throw new BadRequestException(
-        `Refund amount must be greater than 0 and at most the paid amount (${paid})`,
+        `ফেরতের টাকা ০-এর বেশি এবং সর্বোচ্চ ${paid} টাকা হতে পারবে`,
       );
     }
     // Settled payment = latest non-marker payment row.
@@ -172,6 +195,12 @@ export class RefundsService {
         Number(p.amount) > 0 &&
         !String(p.transactionId || '').startsWith('CASH-INTENT-'),
     );
+    const method = payment?.method || 'CASH';
+    if (input.onlineOnly && method === 'CASH') {
+      throw new BadRequestException(
+        'এই অর্ডারের টাকা নগদে দোকানে দেওয়া হয়েছে। ফেরত দোকানই দেবে।',
+      );
+    }
     const delegate = this.delegate();
     const active = await delegate.findFirst({
       where: { orderId: order.id, status: { in: ACTIVE_REFUND_STATUSES } },
@@ -180,7 +209,7 @@ export class RefundsService {
       throw new ConflictException({
         code: 'REFUND_ALREADY_ACTIVE',
         refundId: active.id,
-        message: 'An active refund already exists for this order',
+        message: 'এই অর্ডারের একটি ফেরত আগে থেকেই চলছে। নিচের তালিকায় দেখুন।',
       });
     }
     const row = await delegate.create({
@@ -188,7 +217,7 @@ export class RefundsService {
         orderId: order.id,
         paymentId: payment?.id ?? null,
         amount,
-        method: payment?.method || 'CASH',
+        method,
         status: 'REQUESTED',
         reason: input.reason ? String(input.reason).slice(0, 500) : null,
         requestedBy: adminId ?? null,
@@ -210,6 +239,16 @@ export class RefundsService {
       where: status ? { status: String(status).toUpperCase() } : {},
       orderBy: { createdAt: 'desc' },
       take: 100,
+      include: {
+        payment: { select: { transactionId: true } },
+        order: {
+          select: {
+            orderNumber: true, fileName: true, userPhone: true,
+            customer: { select: { phone: true } },
+            kiosk: { select: { name: true } },
+          },
+        },
+      },
     });
     return rows.map((r: any) => this.present(r));
   }
@@ -294,7 +333,7 @@ export class RefundsService {
     }
     const stripe =
       this.stripeClient ||
-      new (require('stripe'))(process.env.STRIPE_SECRET_KEY);
+      new (require('stripe'))(envValue('STRIPE_SECRET_KEY'));
     const payment = row.paymentId
       ? await this.prisma.payment.findUnique({ where: { id: row.paymentId } })
       : null;

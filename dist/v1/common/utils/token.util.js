@@ -33,18 +33,34 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.generateUniqueToken = void 0;
+exports.generateUniqueToken = exports.SERVICE_TOKEN_PATTERN = exports.TOKEN_RANDOM_LENGTH = void 0;
+exports.normalizeServiceToken = normalizeServiceToken;
+exports.isServiceToken = isServiceToken;
 exports.generateServiceToken = generateServiceToken;
 exports.generateGuaranteedUniqueToken = generateGuaranteedUniqueToken;
 const crypto = __importStar(require("crypto"));
 const SAFE_CHARS = '23456789ABCDEFGHJKMNPQRSTUVWXYZ';
-function getCryptoRandomString(length = 4) {
-    const bytes = crypto.randomBytes(length);
+function getCryptoRandomString(length = 8) {
+    const limit = 256 - (256 % SAFE_CHARS.length);
     let result = '';
-    for (let i = 0; i < length; i++) {
-        result += SAFE_CHARS[bytes[i] % SAFE_CHARS.length];
+    while (result.length < length) {
+        for (const byte of crypto.randomBytes(length)) {
+            if (byte >= limit)
+                continue;
+            result += SAFE_CHARS[byte % SAFE_CHARS.length];
+            if (result.length === length)
+                break;
+        }
     }
     return result;
+}
+exports.TOKEN_RANDOM_LENGTH = 8;
+function normalizeServiceToken(raw) {
+    return String(raw ?? '').replace(/\s+/g, '').toUpperCase();
+}
+exports.SERVICE_TOKEN_PATTERN = /^(PH|DS|DC|TP|PR)-\d{8}-([A-Z2-9]{4}|[A-Z2-9]{8})$/;
+function isServiceToken(raw) {
+    return exports.SERVICE_TOKEN_PATTERN.test(normalizeServiceToken(raw));
 }
 function generateServiceToken(prefix) {
     const now = new Date();
@@ -52,7 +68,7 @@ function generateServiceToken(prefix) {
     const month = String(now.getMonth() + 1).padStart(2, '0');
     const day = String(now.getDate()).padStart(2, '0');
     const dateSegment = `${year}${month}${day}`;
-    const randomSegment = getCryptoRandomString(4);
+    const randomSegment = getCryptoRandomString(exports.TOKEN_RANDOM_LENGTH);
     return `${prefix}-${dateSegment}-${randomSegment}`;
 }
 async function generateGuaranteedUniqueToken(prefix, checkExistenceFn, maxRetries = 5) {
@@ -63,10 +79,9 @@ async function generateGuaranteedUniqueToken(prefix, checkExistenceFn, maxRetrie
             return candidate;
         }
     }
-    const fallbackNano = process.hrtime.bigint().toString().slice(-4);
     const now = new Date();
     const dateStr = now.toISOString().slice(0, 10).replace(/-/g, '');
-    return `${prefix}-${dateStr}-${fallbackNano}`;
+    return `${prefix}-${dateStr}-${getCryptoRandomString(12)}`;
 }
 exports.generateUniqueToken = generateGuaranteedUniqueToken;
 //# sourceMappingURL=token.util.js.map

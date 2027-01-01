@@ -10,12 +10,14 @@ exports.KioskModule = void 0;
 const common_1 = require("@nestjs/common");
 const kiosk_service_1 = require("./kiosk.service");
 const kiosk_controller_1 = require("./kiosk.controller");
+const reports_module_1 = require("../reports/reports.module");
 let KioskModule = class KioskModule {
 };
 exports.KioskModule = KioskModule;
 exports.KioskModule = KioskModule = __decorate([
     (0, common_1.Module)({
-        controllers: [kiosk_controller_1.KioskController],
+        imports: [reports_module_1.ReportsModule],
+        controllers: [kiosk_controller_1.KioskController, kiosk_controller_1.KiosksController],
         providers: [kiosk_service_1.KioskService],
     })
 ], KioskModule);

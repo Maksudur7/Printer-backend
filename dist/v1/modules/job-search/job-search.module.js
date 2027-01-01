@@ -14,6 +14,7 @@ const otp_service_1 = require("./otp.service");
 const photo_studio_module_1 = require("../photo-studio/photo-studio.module");
 const design_studio_module_1 = require("../design-studio/design-studio.module");
 const document_studio_module_1 = require("../document-studio/document-studio.module");
+const template_studio_module_1 = require("../template-studio/template-studio.module");
 const customer_module_1 = require("../customer/customer.module");
 let JobSearchModule = class JobSearchModule {
 };
@@ -24,6 +25,7 @@ exports.JobSearchModule = JobSearchModule = __decorate([
             photo_studio_module_1.PhotoStudioModule,
             design_studio_module_1.DesignStudioModule,
             document_studio_module_1.DocumentStudioModule,
+            template_studio_module_1.TemplateStudioModule,
             customer_module_1.CustomerModule,
         ],
         controllers: [job_search_controller_1.JobSearchController],

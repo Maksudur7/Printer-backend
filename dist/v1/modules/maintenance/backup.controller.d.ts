@@ -1,12 +1,19 @@
 import type { Response } from 'express';
 import { BackupService } from './backup.service';
+import { AuditService } from '../../common/audit.service';
 export declare class BackupController {
     private readonly backupService;
-    constructor(backupService: BackupService);
-    getStats(): Promise<{
+    private readonly audit;
+    constructor(backupService: BackupService, audit: AuditService);
+    private record;
+    getStats(req: any): Promise<{
         count: number;
         latest: import("./backup.service").BackupStatItem | null;
         files: import("./backup.service").BackupStatItem[];
+        lastFailure: {
+            at: string;
+            message: string;
+        } | null;
     }>;
     triggerBackup(): Promise<{
         success: boolean;
@@ -25,11 +32,8 @@ export declare class BackupController {
         success: boolean;
         message: string;
     }>;
-    restoreBackup(filename: string): Promise<{
-        success: boolean;
-        message: string;
-    }>;
-    downloadBackup(filename: string, res: Response): Promise<void>;
+    restoreBackup(filename: string): Promise<import("./backup.service").RestoreResult>;
+    downloadBackup(filename: string, res: Response, req: any): Promise<void>;
     deleteBackup(filename: string): Promise<{
         success: boolean;
         message: string;

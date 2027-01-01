@@ -11,4 +11,5 @@ export declare class CreateDesignJobDto {
     isDoubleSide?: boolean;
     copyCount?: number;
     unitPrice?: number;
+    clientRequestId?: string;
 }

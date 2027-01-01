@@ -1,13 +1,18 @@
+import { StorageService } from '../../shared/storage/storage.service';
 import { PrismaService } from '../../shared/prisma/prisma.service';
 import { TemplateInput, TemplateListQuery } from './templates.util';
-type TemplateRow = Record<string, any> & {
+export interface TemplateRow {
     id: string;
     slug: string;
+    title: string;
     version: number;
-};
+    [key: string]: unknown;
+}
 export declare class TemplatesService {
     private readonly prisma;
-    constructor(prisma: PrismaService);
+    private readonly storage?;
+    constructor(prisma: PrismaService, storage?: StorageService | undefined);
+    private withPreview;
     private get templates();
     list(query: TemplateListQuery & {
         page?: string;
@@ -23,9 +28,9 @@ export declare class TemplatesService {
         totalPages: number;
         hasNext: boolean;
         hasPrev: boolean;
-        data: TemplateRow[];
+        data: any[];
     }>;
-    categories(): Promise<{
+    categories(includeInactive?: boolean): Promise<{
         total: number;
         categories: Record<string, {
             total: number;
@@ -35,17 +40,29 @@ export declare class TemplatesService {
             }>;
         }>;
     }>;
-    getBySlug(slug: string): Promise<TemplateRow>;
+    getBySlug(slug: string): Promise<any>;
+    getById(id: string): Promise<any>;
+    picks(kindId: string, language?: string): Promise<{
+        data: any[];
+    }>;
+    setFeatured(id: string, featured: unknown): Promise<any>;
     private assertValid;
     private withDefaults;
-    create(input: TemplateInput): Promise<TemplateRow>;
-    update(id: string, input: TemplateInput): Promise<TemplateRow>;
+    private cleanMarkup;
+    uploadPhoto(file: any): Promise<{
+        key: string;
+        width: number;
+        height: number;
+    }>;
+    create(rawInput: TemplateInput): Promise<TemplateRow>;
+    update(id: string, rawInput: TemplateInput): Promise<TemplateRow>;
     remove(id: string): Promise<{
         deleted: boolean;
         id: string;
         slug: string;
     }>;
     duplicate(id: string): Promise<TemplateRow>;
+    uploadAsset(file: any, body?: Record<string, any>): Promise<any>;
     exportAll(): Promise<{
         exportedAt: string;
         count: number;
@@ -64,4 +81,3 @@ export declare class TemplatesService {
         }[];
     }>;
 }
-export {};

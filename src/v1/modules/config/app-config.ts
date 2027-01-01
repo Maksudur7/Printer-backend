@@ -257,6 +257,15 @@ const SERVICE_LABELS: Record<ServiceName, string> = {
  * during a transient outage). Unknown shop = no lock found, so the
  * caller's own kiosk validation decides.
  */
+/** A shop that has never connected cannot print: take no money for it. */
+function assertShopConnected(shop: { neverConnected?: boolean }): void {
+  if (!shop.neverConnected) return;
+  throw new ForbiddenException({
+    code: 'SHOP_NOT_CONNECTED',
+    message: 'এই দোকান এখনো চালু হয়নি — অর্ডার নেওয়া যাচ্ছে না।',
+  });
+}
+
 export async function assertShopOrderAllowed(
   prisma: PrismaLike,
   kioskDeviceId?: string | null,
@@ -264,6 +273,7 @@ export async function assertShopOrderAllowed(
 ): Promise<void> {
   const shop = await loadShopSettingsStrict(prisma, kioskDeviceId);
   if (!shop) return;
+  assertShopConnected(shop);
   if (feature) assertFeatureNotLocked(shop.locks, feature);
   else assertShopNotLocked(shop.locks);
 }
@@ -286,7 +296,10 @@ export async function assertServiceEnabled(
     loadConfigRowStrict(prisma),
     loadShopSettingsStrict(prisma, kioskDeviceId),
   ]);
-  if (shop) assertFeatureNotLocked(shop.locks, service);
+  if (shop) {
+    assertFeatureNotLocked(shop.locks, service);
+    assertShopConnected(shop);
+  }
   const config = applyPriceOverrides(
     resolveAppConfig(row),
     shop?.priceOverrides,

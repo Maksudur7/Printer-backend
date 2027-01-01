@@ -6,10 +6,12 @@ export declare class DocumentStudioController {
     constructor(documentStudioService: DocumentStudioService);
     createJob(dto: CreateDocumentJobDto): Promise<{
         success: boolean;
-        jobId: any;
-        token: any;
-        orderId: any;
-        customer: any;
+        jobId: string;
+        token: string;
+        orderId: string;
+        customer: {
+            id: any;
+        } | null;
         totalAmount: number;
         renderQueued: boolean;
         job: any;
@@ -23,7 +25,7 @@ export declare class DocumentStudioController {
     renderJob(jobId: string): Promise<{
         success: boolean;
         message: string;
-        jobId: any;
+        jobId: string;
         status: string;
         renderQueued: boolean;
     }>;
@@ -32,8 +34,8 @@ export declare class DocumentStudioController {
     reprint(token: string, dto: ReprintDocumentJobDto): Promise<{
         success: boolean;
         message: string;
-        reprintCount: any;
-        orderId: any;
+        reprintCount: number;
+        orderId: string;
         requiresPayment: boolean;
         totalAmount: number;
         job: any;

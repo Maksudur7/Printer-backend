@@ -21,12 +21,15 @@ import * as path from 'path';
 import * as fs from 'fs';
 import { PhotoStudioService } from './photo-studio.service';
 import { Throttle } from '@nestjs/throttler';
+import { CUSTOMER_STEP } from '../../common/client-ip';
 import { CreatePhotoJobDto } from './dto/create-photo-job.dto';
 import { ReprintPhotoJobDto } from './dto/reprint-photo-job.dto';
 import { UpdateSettingsDto } from './dto/update-settings.dto';
 import { KioskAuthGuard, KioskOrAdminGuard } from '../../shared/guards/kiosk-auth.guard';
 import { isAcceptedPhotoUpload } from '../../common/utils/image-upload.util';
 import { IdempotencyInterceptor } from '../../common/idempotency.interceptor';
+import { aiRatePerMinute } from '../../common/client-ip';
+import { OrderAccessGuard, withOrderKey } from '../../shared/guards/order-access';
 
 // Shared multer filter for customer photo uploads: JPG/PNG/WEBP/BMP
 // plus HEIC/HEIF (converted to JPEG in the service; 415 if this
@@ -50,7 +53,7 @@ fs.mkdirSync(stagingUploadDir, { recursive: true });
 export class PhotoStudioController {
   constructor(private readonly photoStudioService: PhotoStudioService) {}
 
-  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  @Throttle(CUSTOMER_STEP)
   @Post('upload')
   @HttpCode(HttpStatus.CREATED)
   @UseInterceptors(
@@ -69,6 +72,7 @@ export class PhotoStudioController {
       fileFilter: photoFileFilter,
       limits: {
         fileSize: 20 * 1024 * 1024, // 20 MB max
+        fieldSize: 15 * 1024 * 1024, // restoreImage travels as a field
       },
     }),
     // After multer so body/file exist for the payload hash.
@@ -78,7 +82,7 @@ export class PhotoStudioController {
     @UploadedFile() file: Express.Multer.File,
     @Body() dto: CreatePhotoJobDto,
   ) {
-    return this.photoStudioService.createPhotoJob(dto, file);
+    return withOrderKey(await this.photoStudioService.createPhotoJob(dto, file));
   }
 
   // Agent -> backend rendered output upload (no shared filesystem).
@@ -120,6 +124,17 @@ export class PhotoStudioController {
   }
 
   @UseGuards(KioskOrAdminGuard)
+  @Post('review/:jobId/touch-up')
+  @HttpCode(HttpStatus.OK)
+  @UseInterceptors(FileInterceptor('image', {
+    limits: { fileSize: 12 * 1024 * 1024 },
+  }))
+  async touchUp(@Param('jobId') jobId: string,
+                @UploadedFile() file: Express.Multer.File, @Req() req: any) {
+    return this.photoStudioService.touchUp(jobId, file, req.kiosk?.deviceId);
+  }
+
+  @UseGuards(KioskOrAdminGuard)
   @Post('review/:jobId/reject')
   @HttpCode(HttpStatus.OK)
   async rejectReviewJob(
@@ -142,6 +157,7 @@ export class PhotoStudioController {
     return this.photoStudioService.triggerProcessing(jobId);
   }
 
+  @UseGuards(OrderAccessGuard)
   @Get('job/:jobId')
   async getJobById(@Param('jobId') jobId: string) {
     return this.photoStudioService.findByIdPublic(jobId);
@@ -160,10 +176,11 @@ export class PhotoStudioController {
     @Param('token') token: string,
     @Body() dto: ReprintPhotoJobDto,
   ) {
-    return this.photoStudioService.reprint(token, dto);
+    return withOrderKey(await this.photoStudioService.reprint(token, dto));
   }
 
   @Throttle({ default: { limit: 20, ttl: 60000 } })
+  @UseGuards(OrderAccessGuard)
   @Patch('settings/:jobId')
   async updateSettings(
     @Param('jobId') jobId: string,
@@ -184,7 +201,7 @@ export class PhotoStudioController {
   // server-side concurrency cap + image validation in the service,
   // and optional kiosk binding (REQUIRE_KIOSK_FOR_AI=true once the
   // frontend sends kioskId). See PhotoStudioService.
-  @Throttle({ default: { limit: 6, ttl: 60000 } })
+  @Throttle({ default: { limit: () => aiRatePerMinute(), ttl: 60000 } })
   @Post('ai-process')
   @HttpCode(HttpStatus.OK)
   @UseInterceptors(

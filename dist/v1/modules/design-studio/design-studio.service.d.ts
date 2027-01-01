@@ -17,10 +17,12 @@ export declare class DesignStudioService {
     private fileAvailable;
     createDesignJob(dto: CreateDesignJobDto): Promise<{
         success: boolean;
-        jobId: any;
-        token: any;
-        orderId: any;
-        customer: any;
+        jobId: string;
+        token: string;
+        orderId: string;
+        customer: {
+            id: any;
+        } | null;
         totalAmount: number;
         renderQueued: boolean;
         job: any;
@@ -28,19 +30,82 @@ export declare class DesignStudioService {
     triggerRender(jobId: string): Promise<{
         success: boolean;
         message: string;
-        jobId: any;
+        jobId: string;
         status: string;
         renderQueued: boolean;
     }>;
     findByToken(token: string): Promise<any>;
     private findByTokenRaw;
     findByIdPublic(jobId: string): Promise<any>;
-    findById(jobId: string): Promise<any>;
+    findById(jobId: string): Promise<{
+        customer: {
+            name: string | null;
+            id: string;
+            createdAt: Date;
+            updatedAt: Date;
+            phone: string;
+            email: string | null;
+            notes: string | null;
+            pinHash: string | null;
+            totalJobs: number;
+            totalSpent: import("@prisma/client-runtime-utils").Decimal;
+            lastVisitAt: Date | null;
+            isBlocked: boolean;
+        } | null;
+        order: {
+            kioskId: string;
+            serviceType: import("@prisma/client").$Enums.ServiceType;
+            id: string;
+            createdAt: Date;
+            updatedAt: Date;
+            paymentStatus: import("@prisma/client").$Enums.PaymentStatus;
+            paidAmount: import("@prisma/client-runtime-utils").Decimal;
+            orderNumber: number;
+            pageCount: number | null;
+            copyCount: number;
+            totalAmount: import("@prisma/client-runtime-utils").Decimal | null;
+            fileName: string | null;
+            userPhone: string | null;
+            customerId: string | null;
+            userId: string | null;
+            userEmail: string | null;
+            filePath: string | null;
+            fileUrl: string | null;
+            isColor: boolean;
+            isDuplex: boolean;
+            orientation: string;
+            paperSize: string;
+            fitMode: string;
+            printStatus: import("@prisma/client").$Enums.PrintStatus;
+        } | null;
+    } & {
+        orderId: string | null;
+        kioskId: string;
+        serviceType: import("@prisma/client").$Enums.DesignService;
+        status: import("@prisma/client").$Enums.DesignJobStatus;
+        id: string;
+        createdAt: Date;
+        updatedAt: Date;
+        copyCount: number;
+        totalAmount: import("@prisma/client-runtime-utils").Decimal;
+        token: string;
+        customerId: string | null;
+        paperSize: string;
+        unitPrice: import("@prisma/client-runtime-utils").Decimal;
+        reprintCount: number;
+        lastReprintAt: Date | null;
+        templateId: string;
+        templateName: string;
+        previewImagePath: string | null;
+        printFilePath: string | null;
+        designData: import("@prisma/client/runtime/client").JsonValue;
+        isDoubleSide: boolean;
+    }>;
     reprint(token: string, dto: ReprintDesignJobDto): Promise<{
         success: boolean;
         message: string;
-        reprintCount: any;
-        orderId: any;
+        reprintCount: number;
+        orderId: string;
         requiresPayment: boolean;
         totalAmount: number;
         job: any;

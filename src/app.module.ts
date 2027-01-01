@@ -4,6 +4,7 @@ import { ThrottlerModule, ThrottlerGuard } from '@nestjs/throttler';
 import { APP_FILTER, APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { MonitoringInterceptor } from './v1/common/monitoring.interceptor';
 import { MoneyInterceptor } from './v1/common/money.interceptor';
+import { ratePerMinute } from './v1/common/client-ip';
 import { AuditInterceptor } from './v1/common/audit.interceptor';
 import { AuditModule } from './v1/common/audit.module';
 import { PrismaExceptionFilter } from './v1/common/prisma-exception.filter';
@@ -24,6 +25,9 @@ import { MaintenanceModule } from './v1/modules/maintenance/maintenance.module';
 import { TemplatesModule } from './v1/modules/templates/templates.module';
 import { TemplateStudioModule } from './v1/modules/template-studio/template-studio.module';
 import { ReportsModule } from './v1/modules/reports/reports.module';
+import { SuitsModule } from './v1/modules/suits/suits.module';
+import { IssuesModule } from './v1/modules/issues/issues.module';
+import { ShopLeadsModule } from './v1/modules/shop-leads/shop-leads.module';
 import { PrismaModule } from './v1/shared/prisma/prisma.module';
 import { StorageModule } from './v1/shared/storage/storage.module';
 
@@ -32,7 +36,7 @@ import { StorageModule } from './v1/shared/storage/storage.module';
     ScheduleModule.forRoot(),
     ThrottlerModule.forRoot([{
       ttl: 60000,  // 1 minute window
-      limit: 100,  // 100 requests per minute default
+      limit: ratePerMinute(),
     }]),
     PrismaModule,
     AuditModule,
@@ -51,7 +55,10 @@ import { StorageModule } from './v1/shared/storage/storage.module';
     MaintenanceModule,  // Automated Backup, Retention & Recovery
     TemplatesModule,    // Template library (CV/application/letter/legal/official/design)
     TemplateStudioModule, // Template orders: paid -> agent render -> print
-    ReportsModule,      // Day-end report, job history, queue estimate
+    ReportsModule,      // Day-end report, job history, queue estimate, shop accounts
+    SuitsModule,
+    IssuesModule,       // Customer problem reports
+    ShopLeadsModule,    // Shops asking to join
   ],
   controllers: [AppController],
   providers: [

@@ -379,3 +379,15 @@ describe('templates admin list view', () => {
     expect(pub.active).toBeUndefined();
   });
 });
+
+describe('template-studio pricing by template type', () => {
+  it('charges a design template at the admin design price, not the typing rate', async () => {
+    const { service, state } = makeHarness({
+      template: { ...TEMPLATE, category: 'design', subcategory: 'shop-signboard' },
+    });
+    const res: any = await service.createTemplateJob({ ...dto, copyCount: 1 });
+    // Seed banner price 300, printed on A3 (x2).
+    expect(res.totalAmount).toBe(600);
+    expect(state.order.totalAmount).toBe(600);
+  });
+});

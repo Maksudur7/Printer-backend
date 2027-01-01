@@ -1,0 +1,76 @@
+# The whole product on one server. See DEPLOY.md.
+# Expects the repositories side by side:
+#   Printer-backend/  printer-frontend/  image-edit-ai-/
+name: smartprint
+
+services:
+  db:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: smartprint
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in deploy/.env}
+      POSTGRES_DB: smartprint
+    volumes: ['db:/var/lib/postgresql/data']
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U smartprint']
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  # Brings the database up to date, then stops.
+  migrate:
+    build: { context: .., target: build }
+    command: npx prisma migrate deploy
+    environment: &database
+      DATABASE_URL: postgresql://smartprint:${DB_PASSWORD}@db:5432/smartprint
+    depends_on: { db: { condition: service_healthy } }
+
+  backend:
+    build: { context: .., target: server }
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      <<: *database
+      NODE_ENV: production
+      PORT: '5000'
+      FRONTEND_URL: https://${DOMAIN:?set DOMAIN in deploy/.env}
+      APP_URL: https://api.${DOMAIN}
+      BACKEND_URL: https://api.${DOMAIN}
+      AI_VISION_URL: http://ai:8000
+      TRUST_PROXY: '1' # Caddy, below
+    volumes: ['uploads:/app/uploads', 'backups:/app/backups']
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
+  ai:
+    build: ../../image-edit-ai-
+    restart: unless-stopped
+    environment:
+      AI_VISION_API_KEY: ${AI_VISION_API_KEY:?set AI_VISION_API_KEY in deploy/.env}
+      MAX_CONCURRENT_JOBS: '1'
+    # Models are downloaded on first use; keep them.
+    volumes: ['ai-models:/app/.rembg']
+
+  web:
+    build:
+      context: ../../printer-frontend
+      args:
+        API_URL: http://backend:5000
+        NEXT_PUBLIC_APP_URL: https://${DOMAIN}
+        NEXT_PUBLIC_SUPPORT_PHONE: ${SUPPORT_PHONE:-}
+        NEXT_PUBLIC_SUPPORT_EMAIL: ${SUPPORT_EMAIL:-}
+    restart: unless-stopped
+    depends_on: [backend]
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports: ['80:80', '443:443']
+    environment: { DOMAIN: '${DOMAIN}' }
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy:/data
+    depends_on: [web, backend]
+
+volumes: { db: {}, uploads: {}, backups: {}, ai-models: {}, caddy: {} }

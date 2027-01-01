@@ -2,10 +2,12 @@ import 'dotenv/config';
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module';
 import { NestExpressApplication } from '@nestjs/platform-express';
-import { ValidationPipe } from '@nestjs/common';
+import { ForbiddenException, ValidationPipe } from '@nestjs/common';
 import * as fs from 'fs';
 import * as path from 'path';
 import helmet from 'helmet';
+import { trustProxySetting } from './v1/common/client-ip';
+import { warmUpWordConverter } from './v1/modules/order/word-to-pdf';
 
 // Polyfills for Vercel
 if (process.env.VERCEL) {
@@ -49,6 +51,26 @@ async function bootstrap() {
     rawBody: true, // Required for Stripe webhook signature verification
   });
 
+  // Rate limits are per customer only when the real IP is visible.
+  if (process.env.NODE_ENV === 'production' && !trustProxySetting(process.env.TRUST_PROXY)) {
+    console.warn('⚠️ TRUST_PROXY not set: behind a proxy all customers share one rate limit (see .env.example)');
+  }
+  app.set('trust proxy', trustProxySetting(process.env.TRUST_PROXY));
+
+  // PostgreSQL can not store a NUL character: refuse it at the door instead
+  // of failing inside a query.
+  app.use((req: { url: string }, res: { status(code: number): { json(body: unknown): void } }, next: () => void) => {
+    if (/%00/.test(req.url)) {
+      res.status(400).json({ statusCode: 400, code: 'BAD_REQUEST', message: 'Invalid address' });
+      return;
+    }
+    next();
+  });
+
+  // JSON bodies up to 3MB: imported design templates carry their
+  // (downscaled) artwork inline. Express's default is 100kb.
+  app.useBodyParser('json', { limit: '3mb' });
+
   // ── Security Middleware ──────────────────────────────────────────────
   app.use(helmet());
 
@@ -76,7 +98,7 @@ async function bootstrap() {
       ) {
         callback(null, true);
       } else {
-        callback(new Error('Not allowed by CORS'));
+        callback(new ForbiddenException('Not allowed by CORS'), false);
       }
     },
     methods: 'GET,HEAD,PUT,PATCH,POST,DELETE,OPTIONS',
@@ -107,6 +129,7 @@ async function bootstrap() {
     // 0.0.0.0 bypasses firewall issues for network access
     await app.listen(port, '0.0.0.0');
     console.log(`🚀 Server running on http://localhost:${port}`);
+    warmUpWordConverter();
   } else {
     await app.init();
     return app.getHttpAdapter().getInstance();
@@ -114,7 +137,7 @@ async function bootstrap() {
 }
 
 if (!process.env.VERCEL) {
-  bootstrap();
+  void bootstrap();
 }
 
 let cachedServer: any;

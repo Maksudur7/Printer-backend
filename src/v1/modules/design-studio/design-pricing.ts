@@ -1,7 +1,7 @@
 /** Server-side design/document pricing. Client unitPrice is ignored.
  *  Base prices come from the DB Config row (admin page); the env vars
  *  below are only the initial seed/fallback when no DB price is passed. */
-import { money, mulQty, mulRate } from '../../common/money';
+import { mulQty, mulRate } from '../../common/money';
 
 const num = (k: string, d: number) => {
   const v = parseFloat(process.env[k] || '');
@@ -112,13 +112,77 @@ export function designChargedTotal(serviceType: string, copyCount: number, doubl
   return designTotal(serviceType, copyCount, normalizeDesignPaper(serviceType), doubleSide, baseOverride);
 }
 
+export interface TemplatePriceKey {
+  table: 'design' | 'document';
+  key: string;
+}
+
+const DESIGN_TEMPLATE_KEYS: Record<string, string> = {
+  'visiting-card': 'VISITING_CARD',
+  'id-card-student': 'ID_CARD_STUDENT',
+  'id-card-office': 'ID_CARD_OFFICE',
+  'id-card-member': 'ID_CARD_OFFICE',
+  'shop-signboard': 'BANNER',
+  'invitation-wedding': 'WEDDING_CARD',
+  'invitation-milad': 'MILAD_CARD',
+  'cash-memo': 'CASH_MEMO',
+  invoice: 'INVOICE',
+};
+
 /**
- * Template-library order pricing: the GENERAL_TYPING document rate, the
- * same rate the frontend displays for every template (document.GENERAL_TYPING
- * in GET /v1/pricing), so displayed price always equals charged price.
+ * Which admin-panel price a library template is charged at. Designs are
+ * priced per piece, documents per page; anything without a price of its
+ * own uses the general typing rate. GET /v1/templates/:slug returns this
+ * key so the customer page shows the same row the order is charged with.
  */
-export function templateTotal(copyCount: number, isColor?: boolean, baseOverride?: number | null) {
-  return documentTotal('GENERAL_TYPING', 1, copyCount, isColor, baseOverride);
+export function templatePriceKey(template: {
+  category?: unknown;
+  subcategory?: unknown;
+}): TemplatePriceKey {
+  const category = String(template?.category ?? '').toLowerCase();
+  const sub = String(template?.subcategory ?? '').toLowerCase();
+  if (category === 'design') {
+    const key =
+      DESIGN_TEMPLATE_KEYS[sub] ??
+      (sub.startsWith('banner-') ? 'BANNER'
+        : sub.startsWith('poster-') ? 'POSTER'
+          : sub.startsWith('leaflet-') ? 'LEAFLET'
+            : null);
+    if (key) return { table: 'design', key };
+  }
+  if (category === 'cv') {
+    return { table: 'document', key: sub === 'marriage-biodata' ? 'BIODATA' : 'CV_RESUME' };
+  }
+  if (category === 'legal') {
+    return { table: 'document', key: sub.startsWith('affidavit') ? 'AFFIDAVIT' : 'LEGAL_DEED' };
+  }
+  return { table: 'document', key: 'GENERAL_TYPING' };
+}
+
+/**
+ * Template-library order total. Design prices have no colour rate (and no
+ * minimum: the admin price times the quantity); documents charge the usual
+ * colour rate on one page.
+ */
+export function templateTotal(
+  template: { category?: unknown; subcategory?: unknown },
+  copyCount: number,
+  isColor: boolean | undefined,
+  prices: {
+    designPrices: Record<string, number>;
+    documentPrices: Record<string, number>;
+  },
+) {
+  const { table, key } = templatePriceKey(template);
+  const priced =
+    table === 'design'
+      ? designChargedTotal(key, copyCount, false, prices.designPrices[key])
+      : documentTotal(key, 1, copyCount, isColor, prices.documentPrices[key]);
+  return {
+    unitPrice: priced.unitPrice,
+    copyCount: priced.copyCount,
+    totalAmount: priced.totalAmount,
+  };
 }
 
 /** Env-seeded initial base price (used once, when the Config row is

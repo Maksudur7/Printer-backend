@@ -59,7 +59,7 @@ function mockPrisma() {
             deviceId: 'shop-1',
             name: 'Shop One',
             status: 'ONLINE',
-            lastHeartbeat: at('2026-12-18T09:00:00Z'),
+            lastHeartbeat: new Date(), // heard from just now
             softwareVersion: '1.2.0',
             priceOverrides: { bwPrice: 6 },
             paymentMethods: ['CASH', 'BKASH'],
@@ -138,7 +138,10 @@ describe('ReportsService.shopUsage (admin monitoring)', () => {
       todayCount: 3,
       lastUsedAt: at('2026-12-18T05:00:00Z'),
     });
-    expect(shop1.features.documentPrint.count).toBe(5);
+    // One field contract with the web app (SHOP_FEATURES) plus cvLegal.
+    expect(Object.keys(shop1.features).sort()).toEqual(
+      ['cvLegal', 'design', 'document', 'photo', 'reprint', 'template', 'upload']);
+    expect(shop1.features.upload.count).toBe(5);
     expect(shop1.features.document.count).toBe(4);
     // CV/legal is the CV_RESUME+LEGAL_DEED subset, not GENERAL_TYPING.
     expect(shop1.features.cvLegal).toEqual({

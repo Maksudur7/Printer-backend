@@ -10,4 +10,5 @@ export declare class CreateDocumentJobDto {
     isColor?: boolean;
     paperSize?: string;
     unitPrice?: number;
+    clientRequestId?: string;
 }

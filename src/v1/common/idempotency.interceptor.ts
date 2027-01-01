@@ -95,6 +95,14 @@ async function fileDigest(file: any): Promise<string | null> {
   return meta;
 }
 
+/** Everything multer stored for this request, one field or several. */
+function uploadedFiles(req: any): any[] {
+  const many = req.files
+    ? Array.isArray(req.files) ? req.files : Object.values(req.files).flat()
+    : [];
+  return [req.file, ...many].filter(Boolean);
+}
+
 function isMissingTableError(err: any): boolean {
   return ['P2021', 'P2022'].includes(err?.code);
 }
@@ -142,7 +150,9 @@ export class IdempotencyInterceptor implements NestInterceptor {
     const scope = `${route}|${scopeId}`;
 
     const { clientRequestId: _omit, ...payload } = req.body || {};
-    const digest = await fileDigest(req.file);
+    const uploads = uploadedFiles(req);
+    const digests = await Promise.all(uploads.map(fileDigest));
+    const digest = digests.length > 1 ? digests : (digests[0] ?? null);
     const requestHash = crypto
       .createHash('sha256')
       .update(
@@ -166,8 +176,10 @@ export class IdempotencyInterceptor implements NestInterceptor {
           message: 'The original request is still being processed; retry shortly',
         });
       }
-      // Replay: a retried upload wrote a second temp file — remove it.
-      if (req.file?.path) fs.promises.unlink(req.file.path).catch(() => null);
+      // Replay: a retried upload wrote its files a second time — remove them.
+      for (const f of uploads) {
+        if (f.path) fs.promises.unlink(f.path).catch(() => null);
+      }
       req.idempotencyReplay = true;
       return of(existing.responseJson);
     }

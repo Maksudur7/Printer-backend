@@ -13,7 +13,6 @@ import { PrismaService } from '../../shared/prisma/prisma.service';
 import { PrintGateway } from '../print-gateway/print.gateway';
 import { CustomerService } from '../customer/customer.service';
 import { generateUniqueToken, normalizeServiceToken } from '../../common/utils/token.util';
-import { normalizeBdPhoneNumber } from '../../common/utils/phone.util';
 import {
   toStorageRelativePath,
   toStorageAbsolutePath,
@@ -42,6 +41,9 @@ import {
   loadAppConfigStrict,
 } from '../config/app-config';
 import { selectPrinterForRole } from '../config/shop-config';
+
+/** A paid photo still unfinished after this long is shown to staff. */
+const STALLED_PHOTO_MINUTES = 10;
 
 @Injectable()
 export class PhotoStudioService {
@@ -206,6 +208,27 @@ export class PhotoStudioService {
 
     const originalImagePath = toStorageRelativePath(finalOriginalFullPath);
 
+    // Kept only for a flagged preview, so staff can undo what the AI removed.
+    let restoreImagePath: string | null = null;
+    const restore = /^data:image\/jpeg;base64,([A-Za-z0-9+/=]+)$/.exec(dto.restoreImage || '');
+    if (dto.needsReview === 'true' && restore) {
+      const bytes = Buffer.from(restore[1], 'base64');
+      if (sniffImageFormat(bytes.subarray(0, 64)) === 'jpeg') {
+        const full = path.join(targetDir, `${token}_restore.jpg`);
+        fs.writeFileSync(full, bytes);
+        restoreImagePath = toStorageRelativePath(full);
+      }
+    }
+    // Signed links are served from object storage when it is configured.
+    if (this.storage?.s3Configured?.()) {
+      await this.storage.saveFile(originalImagePath, fs.readFileSync(finalOriginalFullPath),
+        fileExt === '.png' ? 'image/png' : 'image/jpeg');
+      if (restoreImagePath) {
+        await this.storage.saveFile(restoreImagePath,
+          fs.readFileSync(path.join(targetDir, `${token}_restore.jpg`)), 'image/jpeg');
+      }
+    }
+
     const copyCount = clampCopies(dto.copyCount);
     // FE sends preset/photoType/backdropStyle/paper; legacy clients send
     // govtPreset/layoutPreset/photoCategory/sheetSize. Resolve both into
@@ -227,9 +250,9 @@ export class PhotoStudioService {
         kioskId: kiosk.deviceId,
         customerId: customer?.id ?? null,
         serviceType: 'PHOTO_STUDIO',
-        filePath: originalImagePath,
-        // No public /uploads URL: payments resolve a signed URL from
-        // filePath at dispatch time.
+        // No print file yet: filePath is set when the finished sheet is
+        // uploaded (see photo-print-file.ts). No public /uploads URL.
+        filePath: null,
         fileUrl: null,
         fileName: file.originalname,
         copyCount,
@@ -241,6 +264,10 @@ export class PhotoStudioService {
       },
     });
 
+    // A hand-touched preview is already the final picture. bgRemoved=false
+    // tells the agent to print it as-is (persisted, so re-triggers agree).
+    const preEdited = dto.preEdited === 'true';
+
     // Create PhotoJob record
     const photoJob = await this.prisma.photoJob.create({
       data: {
@@ -251,7 +278,9 @@ export class PhotoStudioService {
         originalImagePath,
         thumbnailPath: thumbnailStoredPath,
         bgColor: dto.bgColor || '#FFFFFF',
-        bgRemoved: true,
+        bgRemoved: !preEdited,
+        previewFlagged: dto.needsReview === 'true',
+        restoreImagePath,
         suitType: dto.suitType || 'none',
         layoutPreset: settings.layoutPreset,
         govtPreset: settings.govtPreset,
@@ -270,7 +299,7 @@ export class PhotoStudioService {
     });
 
     // Notify Kiosk via WebSocket to initiate AI processing
-    this.printGateway.emitToKiosk(kiosk.deviceId, 'process_photo_job', {
+    this.sendToShop(kiosk.deviceId, {
       jobId: photoJob.id,
       token: photoJob.token,
       orderId: order.id,
@@ -296,7 +325,7 @@ export class PhotoStudioService {
         customHeightMm: dto.customHeightMm ? Number(dto.customHeightMm) : undefined,
         sheetSize: settings.sheetSize,
         copyCount,
-        autoCorrect: dto.autoCorrect !== false,
+        autoCorrect: !preEdited && dto.autoCorrect !== false,
       },
     });
 
@@ -306,9 +335,21 @@ export class PhotoStudioService {
       jobId: photoJob.id,
       token: photoJob.token,
       orderId: order.id,
-      customer,
-      job: photoJob,
+      customer: customer ? { id: customer.id } : null,
+      job: this.sanitizePublic(photoJob),
     };
+  }
+
+  /** Ask the shop PC to build the print from a job's source picture. */
+  private sendToShop(deviceId: string, payload: any): boolean {
+    // A finished picture already has its suit; adding one would only
+    // send the job to staff review.
+    if (payload.settings?.bgRemoved === false) payload.settings.suitType = 'none';
+    // A shop PC does not share this server's disk: give it a signed link.
+    if (payload.imagePath && this.storage) {
+      payload.imageUrl = this.storage.getSignedUrl(payload.imagePath, 6 * 3600, deviceId);
+    }
+    return this.printGateway.emitToKiosk(deviceId, 'process_photo_job', payload);
   }
 
   /**
@@ -324,7 +365,7 @@ export class PhotoStudioService {
     const { customer, order, ...rest } = job;
     for (const k of Object.keys(rest)) if (/Path$/.test(k)) delete rest[k];
     return { ...rest,
-      customer: customer ? { id: customer.id, name: customer.name ?? null } : null,
+      customer: customer ? { id: customer.id } : null,
       order: order ? { id: order.id, orderNumber: order.orderNumber,
         paymentStatus: order.paymentStatus, printStatus: order.printStatus,
         totalAmount: order.totalAmount } : null };
@@ -420,25 +461,25 @@ export class PhotoStudioService {
         : kind === 'thumbnail'
           ? { thumbnailPath: key }
           : { sheetImagePath: key };
-    // A flagged photo must not become print-ready. Thumbnail uploads
-    // alone never flip status (they may arrive after sheet/processed).
-    if (needsReview) data.status = 'NEEDS_REVIEW';
-    else if (kind !== 'thumbnail') data.status = 'READY';
+    // A flagged photo must not become print-ready. Only the sheet makes
+    // a job ready: the agent uploads the single processed photo first,
+    // and a thumbnail may arrive last.
+    const flagged = needsReview || (job as any).previewFlagged === true;
+    if (flagged) data.status = 'NEEDS_REVIEW';
+    else if (kind === 'sheet') data.status = 'READY';
     const updated = await this.prisma.photoJob.update({
       where: { id: jobId },
       data,
     });
-    // The sheet is the printable file: a later processed upload must
-    // not replace it as the order's print file.
-    const printKey = kind === 'sheet' ? key
-      : kind === 'processed' && !job.sheetImagePath ? key : null;
+    // The sheet is the only printable file.
+    const printKey = kind === 'sheet' ? key : null;
     if (job.orderId && printKey) {
       await this.prisma.order.update({ where: { id: job.orderId },
         data: { filePath: printKey } }).catch(() => null);
     }
     // Paid before processing finished: dispatch now that a printable
     // file exists (unless flagged for operator review).
-    if (printKey && !needsReview && updated.status === 'READY') {
+    if (printKey && !flagged && updated.status === 'READY') {
       await this.printGateway.dispatchIfPaid?.(
         { ...job, orderId: job.orderId }, printKey, 'PHOTO_STUDIO')
         ?.catch(() => null);
@@ -491,30 +532,52 @@ export class PhotoStudioService {
       processedUrl: this.signedPreviewUrl(job.processedImagePath, job.kioskId),
       sheetUrl: this.signedPreviewUrl(job.sheetImagePath, job.kioskId),
       originalUrl: this.signedPreviewUrl(job.originalImagePath, job.kioskId),
+      restoreUrl: this.signedPreviewUrl(job.restoreImagePath, job.kioskId),
+      bgColor: job.bgColor ?? '#FFFFFF',
+      bgRemoved: job.bgRemoved !== false,
       createdAt: job.createdAt,
       updatedAt: job.updatedAt,
     };
   }
 
   async listNeedsReview(kioskScope?: string) {
-    const jobs = await this.prisma.photoJob.findMany({
-      where: {
-        status: 'NEEDS_REVIEW' as any,
-        ...(kioskScope ? { kioskId: kioskScope } : {}),
-      },
-      include: {
-        customer: { select: { name: true, phone: true } },
-        order: {
-          select: {
-            id: true, orderNumber: true, paymentStatus: true,
-            printStatus: true, totalAmount: true, paperSize: true,
-          },
+    const scope = kioskScope ? { kioskId: kioskScope } : {};
+    const include = {
+      customer: { select: { name: true, phone: true } },
+      order: {
+        select: {
+          id: true, orderNumber: true, paymentStatus: true,
+          printStatus: true, totalAmount: true, paperSize: true,
         },
       },
+    };
+    const jobs = await this.prisma.photoJob.findMany({
+      where: { status: 'NEEDS_REVIEW' as any, ...scope },
+      include,
       orderBy: { createdAt: 'asc' },
       take: 100,
     });
-    return { jobs: jobs.map((j: any) => this.reviewJobView(j)), count: jobs.length };
+    // Paid orders held for a sheet that is not coming: processing failed,
+    // or has not finished for a while. Staff must act (reprocess).
+    const cutoff = new Date(Date.now() - STALLED_PHOTO_MINUTES * 60_000);
+    const stalled = await this.prisma.photoJob.findMany({
+      where: {
+        ...scope,
+        order: { paymentStatus: 'COMPLETED', printStatus: { not: 'COMPLETED' } },
+        OR: [
+          { status: 'FAILED' as any },
+          { status: 'PROCESSING', updatedAt: { lt: cutoff } },
+        ],
+      },
+      include,
+      orderBy: { createdAt: 'asc' },
+      take: 100,
+    });
+    return {
+      jobs: jobs.map((j: any) => this.reviewJobView(j)),
+      count: jobs.length,
+      stalled: stalled.map((j: any) => this.reviewJobView(j)),
+    };
   }
 
   private async loadReviewJob(jobId: string, kioskScope?: string) {
@@ -542,9 +605,14 @@ export class PhotoStudioService {
    */
   async approveReviewJob(jobId: string, kioskScope?: string) {
     const job = await this.loadReviewJob(jobId, kioskScope);
+    if (job.status === 'NEEDS_REVIEW' &&
+        !(job.sheetImagePath || job.processedImagePath)) {
+      throw new ConflictException(
+        'This photo has no processed sheet yet; process it again before approving');
+    }
     const claimed = await this.prisma.photoJob.updateMany({
       where: { id: jobId, status: 'NEEDS_REVIEW' as any },
-      data: { status: 'READY' },
+      data: { status: 'READY', previewFlagged: false },
     });
     if (claimed.count === 0) {
       const fresh = await this.loadReviewJob(jobId, kioskScope);
@@ -565,7 +633,9 @@ export class PhotoStudioService {
       : null;
     // Paid-before-processed orders may already be printing/printed;
     // approving the flag must not produce a second copy.
-    const alreadyPrinted = ['PRINTING', 'COMPLETED'].includes(order?.printStatus);
+    const alreadyPrinted = Boolean(
+      order?.printStatus && ['PRINTING', 'COMPLETED'].includes(order.printStatus),
+    );
     if (order?.paymentStatus === 'COMPLETED' && !alreadyPrinted) {
       ({ dispatched, queued } = await this.dispatchApprovedPrint(job, order));
     }
@@ -580,6 +650,54 @@ export class PhotoStudioService {
       status: fresh.status,
       job: this.reviewJobView(fresh),
     };
+  }
+
+  /**
+   * Staff fixed a flagged photo by hand. Their picture becomes the source,
+   * the shop PC builds the sheet from it as it is, and it prints if paid.
+   */
+  async touchUp(jobId: string, file: Express.Multer.File, kioskScope?: string) {
+    if (!file?.buffer?.length) throw new BadRequestException('ছবি দিন');
+    const job = await this.loadReviewJob(jobId, kioskScope);
+    if (job.status !== 'NEEDS_REVIEW') {
+      throw new ConflictException(
+        `Photo job is ${job.status}; only NEEDS_REVIEW jobs can be touched up`);
+    }
+    const format = sniffImageFormat(file.buffer.subarray(0, 64));
+    if (format !== 'jpeg' && format !== 'png') {
+      throw new BadRequestException('Only a JPG or PNG picture is accepted');
+    }
+    const day = new Date().toISOString().slice(0, 10).replace(/-/g, '/');
+    const key = `photos/originals/${day}/${job.token}_touch_${Date.now()}.${
+      format === 'png' ? 'png' : 'jpg'}`;
+    if (this.storage) {
+      await this.storage.saveFile(key, file.buffer, file.mimetype);
+    } else {
+      const abs = toStorageAbsolutePath(key);
+      fs.mkdirSync(path.dirname(abs), { recursive: true });
+      fs.writeFileSync(abs, file.buffer);
+    }
+    await this.prisma.photoJob.update({
+      where: { id: jobId },
+      data: {
+        originalImagePath: key,
+        sheetImagePath: null,
+        processedImagePath: null,
+        bgRemoved: false,
+        previewFlagged: false,
+        // Already part of the touched picture.
+        brightness: 0, contrast: 0, saturation: 0, sharpness: 0, smoothing: 0,
+        status: 'PROCESSING',
+      },
+    });
+    if (job.orderId) {
+      // The old sheet must never print.
+      await this.prisma.order.update({
+        where: { id: job.orderId }, data: { filePath: null },
+      }).catch(() => null);
+    }
+    await this.triggerProcessing(jobId);
+    return { success: true, jobId, status: 'PROCESSING' };
   }
 
   /** Reject a flagged photo: terminal, never prints. Idempotent. */
@@ -623,8 +741,7 @@ export class PhotoStudioService {
 
   /** Print dispatch for an approved, paid photo job (mirrors payments). */
   private async dispatchApprovedPrint(job: any, order: any) {
-    const relPath = job.sheetImagePath || job.processedImagePath ||
-      job.originalImagePath;
+    const relPath = job.sheetImagePath || job.processedImagePath;
     await this.prisma.order.update({
       where: { id: order.id },
       data: { filePath: relPath, printStatus: 'QUEUED' },
@@ -688,7 +805,7 @@ export class PhotoStudioService {
       data: { status: 'PROCESSING' },
     });
 
-    this.printGateway.emitToKiosk(kiosk.deviceId, 'process_photo_job', {
+    this.sendToShop(kiosk.deviceId, {
       jobId: job.id,
       token: job.token,
       orderId: job.orderId,
@@ -746,9 +863,8 @@ export class PhotoStudioService {
     const kiosk = await this.resolveKiosk(dto.kioskId || job.kioskId);
     await assertShopOrderAllowed(this.prisma, kiosk.deviceId, 'reprint');
 
-    // Identify printable file path (sheet image > processed image > original)
-    const relativePrintPath =
-      job.sheetImagePath || job.processedImagePath || job.originalImagePath;
+    // Printable file: sheet, else processed image. Never the upload.
+    const relativePrintPath = job.sheetImagePath || job.processedImagePath;
 
     if (!relativePrintPath) {
       throw new BadRequestException('প্রিন্ট করার কোনো ইমেজ ফাইল পাওয়া যায়নি');
@@ -836,6 +952,11 @@ export class PhotoStudioService {
       throw new ConflictException(
         'Order already paid; photo settings cannot be changed');
     }
+    // Reprocessing would lift the print block; only staff may do that.
+    if (job.status === 'NEEDS_REVIEW') {
+      throw new ConflictException(
+        'দোকানের কর্মী ছবিটি যাচাই করছেন; এখন বদলানো যাবে না');
+    }
     if (isSuitRequested(dto.suitType)) {
       await assertServiceEnabled(this.prisma, 'suit', job.kioskId);
     }
@@ -862,6 +983,11 @@ export class PhotoStudioService {
     if (dto.copyCount !== undefined) updatePayload.copyCount = clampCopies(dto.copyCount);
     if (dto.paperType !== undefined) updatePayload.paperType = dto.paperType;
     if (dto.printerName !== undefined) updatePayload.printerName = dto.printerName;
+    // New look requested on a hand-touched (print-as-is) job: run the AI again.
+    if (job.bgRemoved === false && (dto.bgColor !== undefined ||
+        dto.suitType !== undefined || dto.preset !== undefined)) {
+      updatePayload.bgRemoved = true;
+    }
 
     if (dto.triggerProcess !== false) {
       updatePayload.status = 'PROCESSING';
@@ -905,7 +1031,7 @@ export class PhotoStudioService {
       const kiosk = await this.resolveKiosk(updated.kioskId);
       const fullOriginalPath = toStorageAbsolutePath(updated.originalImagePath);
 
-      this.printGateway.emitToKiosk(kiosk.deviceId, 'process_photo_job', {
+      this.sendToShop(kiosk.deviceId, {
         jobId: updated.id,
         token: updated.token,
         orderId: updated.orderId,
@@ -978,6 +1104,37 @@ export class PhotoStudioService {
         `AI Vision service unreachable (${baseUrl}): ${err?.message || err}`,
       );
     }
+  }
+
+  /** Keep the AI service's meaning (bad photo vs busy vs broken) so
+   *  clients can react correctly, without leaking its internals. */
+  private toAiProxyError(status: number, body: string): HttpException {
+    if (status === 400 || status === 413 || status === 415) {
+      let detail: any;
+      try {
+        detail = JSON.parse(body)?.error;
+      } catch {
+        detail = undefined;
+      }
+      return new HttpException(
+        {
+          statusCode: status,
+          code: detail?.code || 'invalid_photo',
+          message: detail?.message || 'The photo could not be processed',
+        },
+        status,
+      );
+    }
+    if (status === 429 || status === 503 || status === 401 || status === 403) {
+      // 401/403 is our own API-key misconfiguration, not the customer's.
+      return new ServiceUnavailableException(
+        'AI Vision service is busy or unavailable; please retry shortly');
+    }
+    if (status === 504) {
+      return new HttpException(
+        'AI processing timed out; please retry', HttpStatus.GATEWAY_TIMEOUT);
+    }
+    return new HttpException('AI processing failed', HttpStatus.BAD_GATEWAY);
   }
 
   async processPortraitViaAi(
@@ -1076,7 +1233,10 @@ export class PhotoStudioService {
 
       if (!res.ok) {
         const text = await res.text().catch(() => res.statusText);
-        throw new BadRequestException(`AI Vision processing error: ${text}`);
+        // Full detail goes to the log only; the client gets a safe error.
+        this.logger.warn(
+          `AI Vision returned ${res.status}: ${String(text).slice(0, 500)}`);
+        throw this.toAiProxyError(res.status, text);
       }
 
       const forwardedHeaders: Record<string, string> = {};
@@ -1112,10 +1272,14 @@ export class PhotoStudioService {
         headers: forwardedHeaders,
       };
     } catch (err: any) {
-      if (err instanceof BadRequestException) throw err;
-      throw new ServiceUnavailableException(
-        `AI Vision service unavailable (${baseUrl}): ${err?.message || err}`,
-      );
+      if (err instanceof HttpException) throw err;
+      this.logger.error(
+        `AI Vision request to ${baseUrl} failed: ${err?.message || err}`);
+      if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
+        throw new HttpException(
+          'AI processing timed out; please retry', HttpStatus.GATEWAY_TIMEOUT);
+      }
+      throw new ServiceUnavailableException('AI Vision service unavailable');
     } finally {
       this.aiProxyInFlight--;
     }
@@ -1162,8 +1326,11 @@ export class PhotoStudioService {
       const ratio = w / h;
       const isPortrait = ratio >= 0.5 && ratio <= 1.25;
 
+      // AI offline: image shape says nothing about faces, so report
+      // "unknown" instead of claiming a face was found.
       return {
-        hasFace: true,
+        hasFace: null,
+        verified: false,
         width: w,
         height: h,
         aspectRatio: ratio,
@@ -1208,14 +1375,9 @@ export class PhotoStudioService {
                 .every((n) => Number.isFinite(n) && n >= 0 && n <= 6000))) {
           throw new BadRequestException('Invalid sheet layout');
         }
-      } catch (err) {
-        if (err instanceof BadRequestException) throw err;
-        layout = computeSheetLayout({
-          paperWidthPx: 1200,
-          paperHeightPx: 1800,
-          photoWidthPx: 450,
-          photoHeightPx: 570,
-        });
+      } catch {
+        // Never print a different layout from the one that was asked for.
+        throw new BadRequestException('Invalid sheet layout');
       }
     } else {
       layout = computeSheetLayout({

@@ -48,15 +48,27 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.BackupController = void 0;
 const common_1 = require("@nestjs/common");
 const backup_service_1 = require("./backup.service");
+const audit_service_1 = require("../../common/audit.service");
 const jwt_auth_guard_1 = require("../../shared/guards/jwt-auth.guard");
 const roles_guard_1 = require("../../shared/guards/roles.guard");
 const fs = __importStar(require("fs"));
 let BackupController = class BackupController {
     backupService;
-    constructor(backupService) {
+    audit;
+    constructor(backupService, audit) {
         this.backupService = backupService;
+        this.audit = audit;
     }
-    async getStats() {
+    record(req, action, filename) {
+        return this.audit.log({
+            actorId: req.user?.sub ?? null, actorEmail: req.user?.email ?? null,
+            actorRole: req.user?.role ?? null, action, method: 'GET',
+            path: '/v1/admin/backup', targetType: 'backup', targetId: filename ?? null,
+            statusCode: 200,
+        });
+    }
+    async getStats(req) {
+        await this.record(req, 'admin.backup.list');
         return this.backupService.getBackupStats();
     }
     async triggerBackup() {
@@ -83,8 +95,9 @@ let BackupController = class BackupController {
         }
         return this.backupService.restoreFromBackup(filename);
     }
-    async downloadBackup(filename, res) {
+    async downloadBackup(filename, res, req) {
         const fullPath = this.backupService.getBackupFilePath(filename);
+        await this.record(req, 'admin.backup.download', filename);
         return res.download(fullPath, filename);
     }
     async deleteBackup(filename) {
@@ -99,8 +112,9 @@ let BackupController = class BackupController {
 exports.BackupController = BackupController;
 __decorate([
     (0, common_1.Get)('stats'),
+    __param(0, (0, common_1.Req)()),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", []),
+    __metadata("design:paramtypes", [Object]),
     __metadata("design:returntype", Promise)
 ], BackupController.prototype, "getStats", null);
 __decorate([
@@ -129,8 +143,9 @@ __decorate([
     (0, common_1.Get)('download/:filename'),
     __param(0, (0, common_1.Param)('filename')),
     __param(1, (0, common_1.Res)()),
+    __param(2, (0, common_1.Req)()),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [String, Object]),
+    __metadata("design:paramtypes", [String, Object, Object]),
     __metadata("design:returntype", Promise)
 ], BackupController.prototype, "downloadBackup", null);
 __decorate([
@@ -143,7 +158,8 @@ __decorate([
 exports.BackupController = BackupController = __decorate([
     (0, common_1.Controller)('v1/admin/backup'),
     (0, common_1.UseGuards)(jwt_auth_guard_1.JwtAuthGuard, roles_guard_1.RolesGuard),
-    (0, roles_guard_1.Roles)('ADMIN', 'SUPER_ADMIN'),
-    __metadata("design:paramtypes", [backup_service_1.BackupService])
+    (0, roles_guard_1.Roles)('SUPER_ADMIN'),
+    __metadata("design:paramtypes", [backup_service_1.BackupService,
+        audit_service_1.AuditService])
 ], BackupController);
 //# sourceMappingURL=backup.controller.js.map

@@ -14,7 +14,7 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
 
     // Log connection info WITHOUT credentials
     const parsed = new URL(databaseUrl);
-    console.log(`✓ Database connected to host: ${parsed.host}, db: ${parsed.pathname.slice(1)}`);
+    console.log(`Database: ${parsed.host}, db: ${parsed.pathname.slice(1)}`);
 
     const adapter = new PrismaPg({
       connectionString: databaseUrl,

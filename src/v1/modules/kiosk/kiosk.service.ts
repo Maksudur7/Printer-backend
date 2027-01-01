@@ -5,8 +5,11 @@ import { UpdateKioskStatusDto } from './dto/update-kiosk.dto';
 import * as QRCode from 'qrcode';
 import { KioskStatus } from '@prisma/client';
 import * as crypto from 'crypto';
-import { addMoney, money } from '../../common/money';
+import { money } from '../../common/money';
+import { endShopSessions } from '../../common/shop-sessions';
+import { normalizeBdPhoneNumber } from '../../common/utils/phone.util';
 import {
+  liveStatus,
   parsePaymentMethods,
   parsePriceOverrides,
   parseShopLocks,
@@ -32,6 +35,7 @@ export function publicKiosk<T extends Record<string, any>>(kiosk: T): Omit<T, 'a
   const locks = parseShopLocks(rest);
   return {
     ...rest,
+    status: liveStatus(rest),
     priceOverrides: Object.keys(overrides).length ? overrides : null,
     paymentMethods: parsePaymentMethods(rest.paymentMethods),
     softwareVersion: rest.softwareVersion ?? null,
@@ -42,6 +46,17 @@ export function publicKiosk<T extends Record<string, any>>(kiosk: T): Omit<T, 'a
     paymentEditLocked: locks.paymentEditLocked,
     locks,
   };
+}
+
+/** What anyone may see about a shop: who, where, open, and what it sells. */
+const SHOP_PUBLIC_FIELDS = ['id', 'deviceId', 'name', 'location', 'status',
+  'shopLocked', 'lockedFeatures', 'featureLocks', 'paymentMethods',
+  'priceOverrides'];
+
+export function publicShopView(kiosk: Record<string, any>): Record<string, any> {
+  const view: Record<string, any> = publicKiosk(kiosk);
+  return Object.fromEntries(
+    SHOP_PUBLIC_FIELDS.filter((f) => f in view).map((f) => [f, view[f]]));
 }
 
 /** Normalized printer row for admin views (agent state + routing). */
@@ -73,31 +88,45 @@ export class KioskService {
       : undefined;
 
     const frontendUrl = (process.env.FRONTEND_URL || 'http://localhost:3000').trim().replace(/\/$/, '');
-    const targetUrl = `${frontendUrl}/upload?deviceId=${encodeURIComponent(deviceId)}`;
+    // The shop's home page, so a locked service never greets the customer.
+    const targetUrl = `${frontendUrl}/?kiosk=${encodeURIComponent(deviceId)}`;
 
     const qrCodeImage = await QRCode.toDataURL(targetUrl);
 
-    const existing = await this.prisma.kiosk.findUnique({ where: { deviceId } });
-    if (existing) {
+    const existing: any = await this.prisma.kiosk.findUnique({ where: { deviceId } });
+    if (existing && !existing.deletedAt) {
       throw new BadRequestException(`Kiosk ${deviceId} is already registered`);
     }
     const apiSecret = crypto.randomBytes(32).toString('hex');
     const softwareVersion = sanitizeSoftwareVersion(
       (createKioskDto as any).softwareVersion,
     );
-    const kiosk = await this.prisma.kiosk.create({
-      data: { name, deviceId, location, qrCodeUrl: qrCodeImage, status: 'ONLINE', apiSecret, ...(commissionRate !== undefined ? { commissionRate } : {}), ...(softwareVersion ? { softwareVersion } : {}) } as any,
-    });
+    const contactPhone = createKioskDto.contactPhone?.trim()
+      ? normalizeBdPhoneNumber(createKioskDto.contactPhone) : undefined;
+    const data: any = { name, deviceId, location, ...(contactPhone ? { contactPhone } : {}), qrCodeUrl: qrCodeImage, status: 'OFFLINE', apiSecret, ...(commissionRate !== undefined ? { commissionRate } : {}), ...(softwareVersion ? { softwareVersion } : {}) };
+    // A removed shop comes back with its history and settings.
+    const kiosk = existing
+      ? await this.prisma.kiosk.update({ where: { deviceId },
+          data: { ...data, deletedAt: null, lastHeartbeat: null, paperLevel: null, inkLevel: null } })
+      : await this.prisma.kiosk.create({ data });
     // apiSecret returned exactly once, at provisioning time.
-    return { ...publicKiosk(kiosk), apiSecret };
+    return { ...publicKiosk(kiosk), ...KioskService.pcSetup(apiSecret) };
+  }
+
+  /** What the shop PC's first setup asks for. */
+  private static pcSetup(apiSecret: string) {
+    return {
+      apiSecret,
+      serverUrl: (process.env.BACKEND_URL || process.env.APP_URL || '').trim().replace(/\/$/, '') || null,
+      websiteUrl: (process.env.FRONTEND_URL || '').trim().replace(/\/$/, '') || null,
+    };
   }
 
   // ২. Heartbeat Update. Agent may report { softwareVersion,
   // printers[] } in the body; version is stored for admin monitoring
   // and printers are synced (same payload as socket kiosk:register).
   async updateHeartbeat(deviceId: string, body?: any) {
-    const kiosk = await this.prisma.kiosk.findUnique({ where: { deviceId } });
-    if (!kiosk) throw new NotFoundException('Kiosk not found');
+    const kiosk = await this.kioskOr404(deviceId);
     const softwareVersion = sanitizeSoftwareVersion(body?.softwareVersion);
     if (Array.isArray(body?.printers)) {
       await syncPrinters(this.prisma, kiosk.id, body.printers).catch(
@@ -107,7 +136,9 @@ export class KioskService {
 
     // If device was forced OFFLINE by admin, don't auto-online it
     // (the reported version is still recorded).
-    if (kiosk.status === 'MAINTENANCE' || kiosk.status === 'OFFLINE') {
+    // A shop that has never connected is only off because it is new.
+    const firstContact = kiosk.lastHeartbeat === null;
+    if (!firstContact && (kiosk.status === 'MAINTENANCE' || kiosk.status === 'OFFLINE')) {
         if (softwareVersion && softwareVersion !== (kiosk as any).softwareVersion) {
           return publicKiosk(await this.prisma.kiosk.update({
             where: { deviceId },
@@ -133,8 +164,7 @@ export class KioskService {
     const str = (v: any, max: number) =>
       v === undefined || v === null ? undefined : String(v).slice(0, max);
     const port = Math.floor(Number(networkDto?.localPort));
-    const kiosk = await this.prisma.kiosk.findUnique({ where: { deviceId } });
-    if (!kiosk) throw new NotFoundException('Kiosk not found');
+    await this.kioskOr404(deviceId);
     return publicKiosk(await this.prisma.kiosk.update({
       where: { deviceId },
       data: {
@@ -142,7 +172,10 @@ export class KioskService {
           String(networkDto?.connectionType || 'WIFI').toUpperCase())
           ? String(networkDto.connectionType).toUpperCase() : 'WIFI',
         wifiSsid: str(networkDto?.wifiSsid, 64),
-        wifiPassword: str(networkDto?.wifiPassword, 128),
+        // The shop's Wi-Fi password stays on the shop PC (agent config).
+        // The server never needs it, so never store it — and clear any
+        // value saved by older versions.
+        wifiPassword: null,
         wifiSecurity: ['WPA', 'WEP', 'NONE'].includes(
           String(networkDto?.wifiSecurity || 'WPA').toUpperCase())
           ? String(networkDto.wifiSecurity).toUpperCase() : 'WPA',
@@ -167,9 +200,11 @@ export class KioskService {
         finalStatus = 'OUT_OF_INK';
     }
 
+    await this.kioskOr404(deviceId);
     return publicKiosk(await this.prisma.kiosk.update({
       where: { deviceId },
       data: {
+        lastHeartbeat: new Date(),
         status: finalStatus,
         paperLevel: updateDto.paperLevel,
         inkLevel: updateDto.inkLevel,
@@ -184,6 +219,7 @@ export class KioskService {
     if (!STATUSES.includes(status)) {
       throw new BadRequestException(`Invalid kiosk status: ${status}`);
     }
+    await this.kioskOr404(deviceId);
     return publicKiosk(await this.prisma.kiosk.update({
         where: { deviceId },
         data: { status }
@@ -192,23 +228,32 @@ export class KioskService {
 
   // Admin Dashboard Statistics
   async getDashboardStats() {
-    const kiosks = await this.prisma.kiosk.findMany();
+    const all: any[] = await this.prisma.kiosk.findMany();
+    const kiosks = all.filter(k => !k.deletedAt).map(publicKiosk);
     const online = kiosks.filter(k => k.status === 'ONLINE').length;
     const errors = kiosks.filter(k => ['OUT_OF_PAPER', 'OUT_OF_INK', 'SYSTEM_ERROR'].includes(k.status)).length;
-    const totalRev = addMoney(...kiosks.map((k) => k.totalRevenue ?? 0));
+    // What customers paid and kept paid; a removed shop's orders count too.
+    const paid = await this.prisma.order.aggregate({
+      where: { paymentStatus: 'COMPLETED' }, _sum: { paidAmount: true },
+    });
 
     return {
         totalDevices: kiosks.length,
         onlineCount: online,
         errorCount: errors,
-        totalRevenue: totalRev,
-        devices: kiosks.map(publicKiosk)
+        totalRevenue: money(paid._sum.paidAmount ?? 0),
+        devices: kiosks
     };
   }
 
-  async findAll() {
-    const kiosks = await this.prisma.kiosk.findMany({ orderBy: { createdAt: 'desc' } });
-    return kiosks.map((k) => KioskService.stripNetwork(publicKiosk(k)));
+  /** `full` is for signed-in staff: admins, or the shop's own PC. */
+  private shopView(kiosk: any, full: boolean): Record<string, any> {
+    return full ? KioskService.stripNetwork(publicKiosk(kiosk)) : publicShopView(kiosk);
+  }
+
+  async findAll(full = false) {
+    const kiosks: any[] = await this.prisma.kiosk.findMany({ orderBy: { createdAt: 'desc' } });
+    return kiosks.filter((k) => !k.deletedAt).map((k) => this.shopView(k, full));
   }
 
   /** Public kiosk views must not leak shop network/revenue details. */
@@ -218,43 +263,39 @@ export class KioskService {
     return rest;
   }
 
-  async findOne(deviceId: string) {
-    const kiosk = await this.prisma.kiosk.findUnique({ where: { deviceId } });
+  async findOne(deviceId: string, full = false) {
+    // Customers land here from the shop's QR code.
+    const kiosk: any = await this.prisma.kiosk.findUnique({ where: { deviceId } });
     if (!kiosk) throw new NotFoundException('Kiosk not found');
-    return KioskService.stripNetwork(publicKiosk(kiosk));
+    if (kiosk.deletedAt) throw new NotFoundException('This shop has been closed.');
+    return this.shopView(kiosk, full);
   }
 
-  // ৪. কিওস্ক ডিলিট করা (Cascade with atomic $transaction)
+  /**
+   * ৪. Remove a shop: deactivate, never erase. Orders and payments stay;
+   * the shop disappears from lists, cannot sell and its PC loses access.
+   */
   async remove(deviceId: string) {
-    const kiosk = await this.prisma.kiosk.findUnique({ where: { deviceId } });
-    if (!kiosk) throw new NotFoundException('Kiosk not found');
-
-    return this.prisma.$transaction(async (tx) => {
-      // Step 1: এই kiosk-এর সব Orders খোঁজো
-      const orders = await tx.order.findMany({
-        where: { kioskId: deviceId },
-        select: { id: true },
-      });
-      const orderIds = orders.map((o) => o.id);
-
-      // Step 2: সেই Orders-এর সব Payments ডিলিট করো
-      if (orderIds.length > 0) {
-        await tx.payment.deleteMany({
-          where: { orderId: { in: orderIds } },
-        });
-      }
-
-      // Step 3: সব Orders ডিলিট করো
-      await tx.order.deleteMany({ where: { kioskId: deviceId } });
-
-      // Step 4: সব Printers ডিলিট করো (relation: kiosk.id দিয়ে)
-      await tx.printer.deleteMany({ where: { kioskId: kiosk.id } });
-
-      // Step 5: এখন Kiosk ডিলিট করো
-      await tx.kiosk.delete({ where: { deviceId } });
-
-      return { message: 'Kiosk and all related data deleted successfully' };
+    await this.kioskOr404(deviceId);
+    const unprintedPaidOrders: number = await this.prisma.order.count({
+      where: {
+        kioskId: deviceId,
+        paymentStatus: 'COMPLETED',
+        printStatus: { not: 'COMPLETED' },
+      },
     });
+    await this.prisma.kiosk.update({
+      where: { deviceId },
+      data: { deletedAt: new Date(), status: 'OFFLINE', apiSecret: null } as any,
+    });
+    endShopSessions(deviceId);
+    return {
+      message: 'Shop removed. Its order and payment history is kept.' +
+        (unprintedPaidOrders
+          ? ` ${unprintedPaidOrders} paid order(s) were not printed yet.`
+          : ''),
+      unprintedPaidOrders,
+    };
   }
 
   // ৫. কিওস্ক ইনফো আপডেট করা
@@ -271,8 +312,7 @@ export class KioskService {
   /** Admin: set this shop's platform commission percent. */
   async setCommissionRate(deviceId: string, commissionRate: unknown) {
     const rate = KioskService.parseCommissionRate(commissionRate);
-    const kiosk = await this.prisma.kiosk.findUnique({ where: { deviceId } });
-    if (!kiosk) throw new NotFoundException('Kiosk not found');
+    await this.kioskOr404(deviceId);
     return publicKiosk(await this.prisma.kiosk.update({
       where: { deviceId },
       data: { commissionRate: rate } as any,
@@ -309,8 +349,7 @@ export class KioskService {
         'Nothing to update: send priceOverrides and/or paymentMethods',
       );
     }
-    const kiosk = await this.prisma.kiosk.findUnique({ where: { deviceId } });
-    if (!kiosk) throw new NotFoundException('Kiosk not found');
+    const kiosk = await this.kioskOr404(deviceId);
     if (!actor.isAdmin) {
       const locks = parseShopLocks(kiosk);
       if (data.priceOverrides !== undefined && locks.priceEditLocked) {
@@ -362,8 +401,7 @@ export class KioskService {
         'Nothing to update: send shopLocked, featureLocks, priceEditLocked and/or paymentEditLocked',
       );
     }
-    const kiosk = await this.prisma.kiosk.findUnique({ where: { deviceId } });
-    if (!kiosk) throw new NotFoundException('Kiosk not found');
+    await this.kioskOr404(deviceId);
     return publicKiosk(await this.prisma.kiosk.update({
       where: { deviceId },
       data: data as any,
@@ -371,8 +409,12 @@ export class KioskService {
   }
 
   private async kioskOr404(deviceId: string) {
-    const kiosk = await this.prisma.kiosk.findUnique({ where: { deviceId } });
+    const kiosk: any = await this.prisma.kiosk.findUnique({ where: { deviceId } });
     if (!kiosk) throw new NotFoundException('Kiosk not found');
+    if (kiosk.deletedAt) {
+      throw new NotFoundException(
+        'This shop has been removed. Register the same machine number again to bring it back.');
+    }
     return kiosk;
   }
 
@@ -398,6 +440,7 @@ export class KioskService {
       where: { deviceId },
       data: {
         lastHeartbeat: new Date(),
+        ...(kiosk.lastHeartbeat === null ? { status: 'ONLINE' } : {}),
         ...(softwareVersion ? { softwareVersion } : {}),
       } as any,
     });
@@ -497,7 +540,8 @@ export class KioskService {
    * with job token, statuses, amount and time, newest first.
    */
   async shopActivity(deviceId: string, limitRaw?: unknown) {
-    const kiosk = await this.kioskOr404(deviceId);
+    const kiosk = await this.prisma.kiosk.findUnique({ where: { deviceId } });
+    if (!kiosk) throw new NotFoundException('Kiosk not found');
     const limit = Math.min(
       100,
       Math.max(1, Math.floor(Number(limitRaw)) || 50),
@@ -548,12 +592,11 @@ export class KioskService {
     };
   }
 
-  async updateInfo(deviceId: string, data: { name?: string; location?: string; commissionRate?: number }) {
-    const kiosk = await this.prisma.kiosk.findUnique({ where: { deviceId } });
-    if (!kiosk) throw new NotFoundException('Kiosk not found');
+  async updateInfo(deviceId: string, data: { name?: string; location?: string; contactPhone?: string; commissionRate?: number }) {
+    await this.kioskOr404(deviceId);
     // Whitelist: body is untyped, so apiSecret/status/totalRevenue/
     // wifiPassword must never be mass-assignable through this route.
-    const safe: { name?: string; location?: string; commissionRate?: number } = {};
+    const safe: { name?: string; location?: string; contactPhone?: string | null; commissionRate?: number } = {};
     if ((data as any)?.commissionRate !== undefined) {
       safe.commissionRate =
         KioskService.parseCommissionRate((data as any).commissionRate);
@@ -564,6 +607,9 @@ export class KioskService {
     if (typeof data?.location === 'string') {
       safe.location = data.location.slice(0, 200);
     }
+    if (typeof data?.contactPhone === 'string') {
+      safe.contactPhone = data.contactPhone.trim() ? normalizeBdPhoneNumber(data.contactPhone) : null;
+    }
     return publicKiosk(await this.prisma.kiosk.update({
       where: { deviceId },
       data: safe as any,
@@ -572,8 +618,11 @@ export class KioskService {
 
   /** Admin: provision/rotate a kiosk secret. Returned once. */
   async rotateSecret(deviceId: string) {
+    await this.kioskOr404(deviceId);
     const apiSecret = crypto.randomBytes(32).toString('hex');
     const kiosk = await this.prisma.kiosk.update({ where: { deviceId }, data: { apiSecret } });
-    return { ...publicKiosk(kiosk), apiSecret };
+    // Whoever is connected with the old secret is out at once.
+    endShopSessions(deviceId);
+    return { ...publicKiosk(kiosk), ...KioskService.pcSetup(apiSecret) };
   }
 };

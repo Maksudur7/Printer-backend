@@ -10,6 +10,7 @@ import {
 import { Reflector } from '@nestjs/core';
 import * as jwt from 'jsonwebtoken';
 import { PrismaService } from '../prisma/prisma.service';
+import { adminTokenFrom, writeSessionCookie } from './session';
 
 /** Routes an authenticated-but-unapproved user may still reach
  *  (e.g. GET /v1/auth/me, which the pending-approval page polls). */
@@ -73,19 +74,25 @@ export class JwtAuthGuard implements CanActivate {
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const request = context.switchToHttp().getRequest();
-    const authHeader = request.headers.authorization;
-
-    if (!authHeader?.startsWith('Bearer ')) {
+    const found = adminTokenFrom(request);
+    if (!found) {
       throw new UnauthorizedException('Missing or invalid Authorization header');
     }
+    // A cookie that no longer works is removed, or the browser keeps
+    // sending it and page scripts cannot clear it.
+    const dropCookie = () => {
+      if (found.fromCookie) {
+        writeSessionCookie(request, context.switchToHttp().getResponse(), '');
+      }
+    };
 
-    const token = authHeader.split(' ')[1];
     let decoded: any;
     try {
-      decoded = jwt.verify(token, jwtSecret(), {
+      decoded = jwt.verify(found.token, jwtSecret(), {
         algorithms: ['HS256'], // Prevent algorithm confusion attacks
       }) as any;
     } catch {
+      dropCookie();
       throw new UnauthorizedException('Invalid or expired token');
     }
 
@@ -100,6 +107,7 @@ export class JwtAuthGuard implements CanActivate {
       );
     }
     if (!identity) {
+      dropCookie();
       throw new UnauthorizedException(
         'Session revoked; please log in again',
       );
@@ -133,10 +141,10 @@ export class OptionalAdminGuard implements CanActivate {
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const request = context.switchToHttp().getRequest();
-    const authHeader = request.headers?.authorization;
-    if (authHeader?.startsWith('Bearer ')) {
-      try {
-        const decoded = jwt.verify(authHeader.split(' ')[1], jwtSecret(), {
+    try {
+      const found = adminTokenFrom(request);
+      if (found) {
+        const decoded = jwt.verify(found.token, jwtSecret(), {
           algorithms: ['HS256'],
         }) as any;
         const identity = await verifyTokenIdentity(this.prisma, decoded);
@@ -147,9 +155,9 @@ export class OptionalAdminGuard implements CanActivate {
         ) {
           request.user = identity;
         }
-      } catch {
-        // Anonymous/invalid/revoked token: public view only.
       }
+    } catch {
+      // Anonymous/invalid/revoked token: public view only.
     }
     return true;
   }

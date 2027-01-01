@@ -11,6 +11,8 @@ var __metadata = (this && this.__metadata) || function (k, v) {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.CreateCustomerDto = void 0;
 const class_validator_1 = require("class-validator");
+const class_transformer_1 = require("class-transformer");
+const phone_util_1 = require("../../../common/utils/phone.util");
 class CreateCustomerDto {
     phone;
     name;
@@ -20,8 +22,9 @@ class CreateCustomerDto {
 }
 exports.CreateCustomerDto = CreateCustomerDto;
 __decorate([
+    (0, class_transformer_1.Transform)(phone_util_1.transformBdPhone),
     (0, class_validator_1.IsNotEmpty)({ message: 'মোবাইল নম্বর দেওয়া আবশ্যক' }),
-    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.Matches)(phone_util_1.BD_PHONE_PATTERN, { message: 'সঠিক ১১ ডিজিটের মোবাইল নম্বর দিন' }),
     __metadata("design:type", String)
 ], CreateCustomerDto.prototype, "phone", void 0);
 __decorate([
@@ -36,6 +39,7 @@ __decorate([
 ], CreateCustomerDto.prototype, "email", void 0);
 __decorate([
     (0, class_validator_1.IsOptional)(),
+    (0, class_transformer_1.Transform)(phone_util_1.transformPin),
     (0, class_validator_1.Matches)(/^\d{4}$/, { message: 'পিন অবশ্যই ৪ সংখ্যার হতে হবে' }),
     __metadata("design:type", String)
 ], CreateCustomerDto.prototype, "pin", void 0);

@@ -4,6 +4,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { PrintStatus } from '@prisma/client';
 import { PrismaService } from '../../shared/prisma/prisma.service';
 import { normalizeBdPhoneNumber } from '../../common/utils/phone.util';
 import {
@@ -13,9 +14,11 @@ import {
   estimateWaitMinutes,
   mergeDayEnd,
   round2,
+  stuckOrders,
   summarizeDayEnd,
 } from './reports.util';
 import {
+  liveStatus,
   parsePaymentMethods,
   parsePriceOverrides,
   parseShopLocks,
@@ -78,7 +81,7 @@ export class ReportsService {
 
     const kiosks = await this.db.kiosk.findMany({
       where: kioskId ? { deviceId: kioskId } : {},
-      select: { deviceId: true, name: true, commissionRate: true },
+      select: { deviceId: true, name: true, commissionRate: true, deletedAt: true },
     });
     const rawPayments = await this.db.payment.findMany({
       where: {
@@ -103,7 +106,7 @@ export class ReportsService {
       },
       include: {
         order: {
-          select: { kioskId: true, serviceType: true, paymentStatus: true },
+          select: { kioskId: true, serviceType: true, paymentStatus: true, paidAmount: true },
         },
       },
       orderBy: { settledAt: 'asc' },
@@ -134,11 +137,13 @@ export class ReportsService {
       const key = p.order?.kioskId || 'unknown';
       const list = byKioskPayments.get(key) || [];
       list.push({
-        amount: p.amount,
+        // A part refund lowers paidAmount and leaves the payment as it was.
+        amount: Number(p.order?.paidAmount) > 0 ? p.order.paidAmount : p.amount,
         method: p.method,
         orderId: p.orderId,
         kioskId: key,
         serviceType: p.order?.serviceType,
+        commissionRate: p.commissionRate,
       });
       byKioskPayments.set(key, list);
     }
@@ -148,8 +153,12 @@ export class ReportsService {
       return rate >= 0 && rate <= 100 ? rate : 15;
     };
     // Include kiosks with zero payments so the shop desk sees its row.
+    // A removed shop appears only on days it has money or orders.
     const deviceIds = new Set<string>([
-      ...kiosks.map((k: any) => k.deviceId),
+      ...kiosks
+        .filter((k: any) => kioskId || !k.deletedAt)
+        .map((k: any) => k.deviceId),
+      ...ordersCreated.map((o: any) => o.kioskId),
       ...byKioskPayments.keys(),
     ]);
     const perKiosk = [...deviceIds].map((deviceId) => ({
@@ -167,15 +176,16 @@ export class ReportsService {
       date,
       timezone: 'Asia/Dhaka',
       currency: 'BDT',
-      kioskId: kioskId ?? null,
       ordersCreated: ordersCreated.length,
       ...totals,
+      kioskId: kioskId ?? null,
       perKiosk,
     };
   }
 
   /**
-   * GET /v1/jobs/history?token=&phone=&date=&from=&to=&kioskId=&page=&limit=
+   * GET /v1/jobs/history?token=&phone=&fileName=&status=&date=&from=&to=&kioskId=&page=&limit=
+   * status is a print status, or STUCK: paid but not printed.
    * Unified order history for the shop desk (admin/kiosk scoped).
    */
   async jobHistory(req: any, query: Record<string, string | undefined>) {
@@ -191,6 +201,14 @@ export class ReportsService {
     const where: any = {};
     if (kioskId) where.kioskId = kioskId;
     if (query.serviceType) where.serviceType = query.serviceType;
+    const fileName = query.fileName?.trim();
+    if (fileName) where.fileName = { contains: fileName, mode: 'insensitive' };
+    if (query.status === 'STUCK') {
+      where.AND = [stuckOrders()];
+    } else if (query.status) {
+      if (!Object.values<string>(PrintStatus).includes(query.status)) throw new BadRequestException('Unknown status');
+      where.printStatus = query.status;
+    }
 
     // Date filters are Asia/Dhaka calendar days, inclusive.
     try {
@@ -206,7 +224,11 @@ export class ReportsService {
       throw new BadRequestException(err.message);
     }
 
-    if (query.token?.trim()) {
+    // The same box takes the short order number printed for the customer.
+    const orderNumber = /^#?(\d{1,9})$/.exec(query.token?.trim() ?? '')?.[1];
+    if (orderNumber) {
+      where.orderNumber = Number(orderNumber);
+    } else if (query.token?.trim()) {
       const token = query.token.trim().toUpperCase();
       let orderId: string | null = null;
       for (const model of [
@@ -249,6 +271,7 @@ export class ReportsService {
         take: limit,
         include: {
           customer: { select: { name: true, phone: true } },
+          kiosk: { select: { name: true, contactPhone: true } },
           photoJob: { select: { token: true, status: true } },
           designJob: { select: { token: true, status: true } },
           documentJob: { select: { token: true, status: true } },
@@ -265,6 +288,9 @@ export class ReportsService {
         jobStatus: job?.status ?? null,
         serviceType: o.serviceType,
         kioskId: o.kioskId,
+        kioskName: o.kiosk?.name ?? null,
+        kioskPhone: o.kiosk?.contactPhone ?? null,
+        fileName: o.fileName ?? null,
         customerName: o.customer?.name ?? null,
         phone: o.customer?.phone ?? o.userPhone ?? null,
         totalAmount: o.totalAmount,
@@ -297,7 +323,7 @@ export class ReportsService {
    * ordersToday, totalOrders, revenueToday, features{...} where each
    * feature is { count, todayCount, lastUsedAt }:
    *   photo         PHOTO_STUDIO orders
-   *   documentPrint GENERAL_PRINT (upload-print) orders
+   *   upload        GENERAL_PRINT (upload-print) orders
    *   design        DESIGN_STUDIO orders
    *   template      TEMPLATE_STUDIO orders
    *   document      DOCUMENT_SERVICE orders
@@ -331,7 +357,7 @@ export class ReportsService {
       docJobsToday,
     ] = await Promise.all([
       this.db.kiosk.findMany({
-        where: deviceId ? { deviceId } : {},
+        where: deviceId ? { deviceId } : { deletedAt: null },
         select: {
           deviceId: true,
           name: true,
@@ -389,7 +415,7 @@ export class ReportsService {
 
     const FEATURE_BY_SERVICE: Record<string, string> = {
       PHOTO_STUDIO: 'photo',
-      GENERAL_PRINT: 'documentPrint',
+      GENERAL_PRINT: 'upload',
       DESIGN_STUDIO: 'design',
       TEMPLATE_STUDIO: 'template',
       DOCUMENT_SERVICE: 'document',
@@ -411,7 +437,7 @@ export class ReportsService {
       shops.set(k.deviceId, {
         deviceId: k.deviceId,
         name: k.name ?? null,
-        status: k.status,
+        status: liveStatus(k),
         lastHeartbeat: k.lastHeartbeat ?? null,
         softwareVersion: k.softwareVersion ?? null,
         priceOverrides: Object.keys(overrides).length ? overrides : null,
@@ -422,7 +448,7 @@ export class ReportsService {
         revenueToday: 0,
         features: {
           photo: emptyFeature(),
-          documentPrint: emptyFeature(),
+          upload: emptyFeature(),
           design: emptyFeature(),
           template: emptyFeature(),
           document: emptyFeature(),
@@ -449,7 +475,7 @@ export class ReportsService {
           revenueToday: 0,
           features: {
             photo: emptyFeature(),
-            documentPrint: emptyFeature(),
+            upload: emptyFeature(),
             design: emptyFeature(),
             template: emptyFeature(),
             document: emptyFeature(),

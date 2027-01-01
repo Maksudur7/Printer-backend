@@ -6,10 +6,12 @@ export declare class DesignStudioController {
     constructor(designStudioService: DesignStudioService);
     createJob(dto: CreateDesignJobDto): Promise<{
         success: boolean;
-        jobId: any;
-        token: any;
-        orderId: any;
-        customer: any;
+        jobId: string;
+        token: string;
+        orderId: string;
+        customer: {
+            id: any;
+        } | null;
         totalAmount: number;
         renderQueued: boolean;
         job: any;
@@ -23,7 +25,7 @@ export declare class DesignStudioController {
     renderJob(jobId: string): Promise<{
         success: boolean;
         message: string;
-        jobId: any;
+        jobId: string;
         status: string;
         renderQueued: boolean;
     }>;
@@ -32,8 +34,8 @@ export declare class DesignStudioController {
     reprint(token: string, dto: ReprintDesignJobDto): Promise<{
         success: boolean;
         message: string;
-        reprintCount: any;
-        orderId: any;
+        reprintCount: number;
+        orderId: string;
         requiresPayment: boolean;
         totalAmount: number;
         job: any;

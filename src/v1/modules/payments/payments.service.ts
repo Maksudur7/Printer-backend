@@ -1,11 +1,13 @@
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, Optional } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { PrismaService } from '../../shared/prisma/prisma.service';
 import Stripe from 'stripe';
 import { PrintGateway } from '../print-gateway/print.gateway';
 import { StorageService } from '../../shared/storage/storage.service';
 import { designSheets } from '../design-studio/design-pricing';
+import { photoPrintFile } from '../photo-studio/photo-print-file';
 import { retentionDays } from '../../common/retention';
-import { gatewayConfig, notConfigured, amountCoversOrder, sslcommerzInitPayload, bkashCreatePayload, parseGatewayCallback, GatewayMethod } from './gateways';
+import { envValue, gatewayConfig, notConfigured, amountCoversOrder, sslcommerzInitPayload, bkashCreatePayload, parseGatewayCallback, stripeConfigured, GatewayMethod, METHOD_UNAVAILABLE_MESSAGE } from './gateways';
+import { bkashPost, executeBkash, findSslcommerzPayment, queryBkash, validateSslcommerz, VerifiedPayment } from './gateway-client';
 import {
   assertPaymentMethodEnabled,
   assertShopNotLocked,
@@ -16,9 +18,18 @@ import {
 import { emitAnalyticsEvent, emitFailureEvent } from '../../common/monitoring';
 import { fromPaisa, money, subMoney, toPaisa } from '../../common/money';
 
+/** Marks a payment our own check already found taken (never from a request). */
+const TAKEN = Symbol('taken');
+
+/** Order states that may still become paid. A refunded order may not:
+ *  a repeated callback would mark it paid and print it again. */
+const UNPAID: any[] = ['PENDING', 'PARTIAL', 'FAILED'];
+
 @Injectable()
 export class PaymentsService {
   private stripe: any;
+  private rechecking = false;
+  private readonly logger = new Logger(PaymentsService.name);
   private readonly appUrl = (process.env.APP_URL || 'http://localhost:5000').trim().replace(/\/$/, '');
   private readonly frontendUrl = (process.env.FRONTEND_URL || 'http://localhost:3000').trim().replace(/\/$/, '');
 
@@ -27,8 +38,8 @@ export class PaymentsService {
     private readonly printGateway: PrintGateway,
     @Optional() private readonly storage?: StorageService,
   ) {
-    if (process.env.STRIPE_SECRET_KEY) {
-      this.stripe = new Stripe(process.env.STRIPE_SECRET_KEY, {
+    if (stripeConfigured()) {
+      this.stripe = new Stripe(envValue('STRIPE_SECRET_KEY'), {
         apiVersion: '2025-01-27' as any,
       });
     }
@@ -36,6 +47,7 @@ export class PaymentsService {
 
   /** Real downloadable URL for dispatch; studio orders may only have filePath. */
   private async resolveFileUrl(order: any): Promise<string | null> {
+    // Photo orders: dispatchPrint already set filePath from the job.
     // Ignore legacy public /uploads URLs stored on old orders: static
     // uploads are not served in prod, so they would 404 for the agent.
     // A signed URL is resolved from filePath below instead.
@@ -43,10 +55,6 @@ export class PaymentsService {
       return order.fileUrl;
     }
     let rel = order.filePath as string | null;
-    if (!rel && order.serviceType === 'PHOTO_STUDIO') {
-      const job = await this.prisma.photoJob.findUnique({ where: { orderId: order.id } });
-      rel = job?.sheetImagePath || job?.processedImagePath || job?.originalImagePath || null;
-    }
     if (!rel && order.serviceType === 'DESIGN_STUDIO') {
       const job = await this.prisma.designJob.findUnique({ where: { orderId: order.id } });
       rel = job?.printFilePath || null;
@@ -70,13 +78,16 @@ export class PaymentsService {
   }
 
   private async dispatchPrint(order: any) {
-    // Quality gate: never auto-print an AI-flagged photo. The operator
-    // approves/fixes it first; dispatch can then be re-triggered.
+    // A photo prints only its finished sheet: nothing is sent while it
+    // is processing, flagged or failed. The sheet upload (or the
+    // operator's approval) dispatches it later.
     if (order.serviceType === 'PHOTO_STUDIO') {
       const job = await this.prisma.photoJob
-        .findUnique({ where: { orderId: order.id }, select: { status: true } })
+        .findUnique({ where: { orderId: order.id } })
         .catch(() => null);
-      if (['NEEDS_REVIEW', 'REJECTED', 'FAILED'].includes((job as any)?.status)) return false;
+      const file = photoPrintFile(job);
+      if (!file) return false;
+      order = { ...order, filePath: file, fileUrl: null };
     }
     const kiosk: any = await this.prisma.kiosk.findUnique({
       where: { deviceId: order.kioskId },
@@ -174,7 +185,7 @@ export class PaymentsService {
     try {
       kiosk = await (this.prisma as any).kiosk.findUnique({
         where: { deviceId: order.kioskId },
-        select: { paymentMethods: true, shopLocked: true, lockedFeatures: true },
+        select: { paymentMethods: true, shopLocked: true, lockedFeatures: true, deletedAt: true },
       });
     } catch {
       throw configUnavailable();
@@ -205,16 +216,24 @@ export class PaymentsService {
 
     // CARD is the shop-level switch name; the card gateway is Stripe.
     const requestedMethod = (method || 'STRIPE').toUpperCase();
-    const selectedMethod =
+    let selectedMethod =
       requestedMethod === 'CARD' ? 'STRIPE' : requestedMethod;
+    // Checkout's card button asks for SSLCommerz; a shop with only Stripe
+    // keys takes the card through Stripe.
+    if (selectedMethod === 'SSLCOMMERZ' &&
+        !gatewayConfig('SSLCOMMERZ').configured &&
+        stripeConfigured()) {
+      selectedMethod = 'STRIPE';
+    }
     await this.assertShopPaymentMethod(order, selectedMethod);
 
     if (['SSLCOMMERZ', 'BKASH', 'NAGAD'].includes(selectedMethod)) {
       return this.initGatewayPayment(order, selectedMethod as GatewayMethod);
     }
-    if (!process.env.STRIPE_SECRET_KEY || selectedMethod !== 'STRIPE') {
+    if (!stripeConfigured() || selectedMethod !== 'STRIPE') {
+      this.logger.warn(`Payment method ${selectedMethod} is not available`);
       return {
-        message: `${selectedMethod} payment is not available yet; order remains unpaid`,
+        message: METHOD_UNAVAILABLE_MESSAGE,
         paymentUrl: null, url: null, success: false, paymentStatus: 'PENDING',
       };
     }
@@ -264,7 +283,8 @@ export class PaymentsService {
         success: true,
       };
     } catch (error) {
-      throw new BadRequestException(`Stripe Error: ${error.message}`);
+      this.logger.error(`Stripe checkout failed: ${error.message}`);
+      throw new BadRequestException(METHOD_UNAVAILABLE_MESSAGE);
     }
   }
 
@@ -278,7 +298,7 @@ export class PaymentsService {
       if (method === 'SSLCOMMERZ') {
         const tranId = `SP-${Date.now()}-${order.id.slice(0, 8)}`;
         const res = await fetch(`${cfg.baseUrl}/gwprocess/v4/api.php`, {
-          method: 'POST', body: sslcommerzInitPayload(order, tranId, appUrl, this.frontendUrl), signal: AbortSignal.timeout(15000),
+          method: 'POST', body: sslcommerzInitPayload(order, tranId, appUrl), signal: AbortSignal.timeout(15000),
         });
         const data: any = await res.json().catch(() => ({}));
         if (!data.GatewayPageURL) throw new BadRequestException(`SSLCommerz init failed: ${data.failedreason || res.status}`);
@@ -286,30 +306,19 @@ export class PaymentsService {
         return { success: true, url: data.GatewayPageURL, paymentUrl: data.GatewayPageURL, transactionId: tranId };
       }
       if (method === 'BKASH') {
-        const tokenRes = await fetch(`${cfg.baseUrl}/tokenized/checkout/token/grant`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', username: process.env.BKASH_USERNAME!, password: process.env.BKASH_PASSWORD! },
-          body: JSON.stringify({ app_key: process.env.BKASH_APP_KEY, app_secret: process.env.BKASH_APP_SECRET }), signal: AbortSignal.timeout(15000),
-        });
-        const tokenData: any = await tokenRes.json().catch(() => ({}));
-        if (!tokenData.id_token) throw new BadRequestException('bKash token grant failed');
-        const res = await fetch(`${cfg.baseUrl}/tokenized/checkout/create`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Authorization: tokenData.id_token, 'X-APP-Key': process.env.BKASH_APP_KEY! },
-          body: JSON.stringify(bkashCreatePayload(order, appUrl)), signal: AbortSignal.timeout(15000),
-        });
-        const data: any = await res.json().catch(() => ({}));
-        if (!data.bkashURL) throw new BadRequestException(`bKash create failed: ${data.statusMessage || res.status}`);
+        const data: any = await bkashPost('create', bkashCreatePayload(order, appUrl), 15_000);
+        if (!data.bkashURL) throw new BadRequestException(`bKash create failed: ${data.statusMessage || 'no address'}`);
         await this.prisma.payment.create({ data: { orderId: order.id, amount: money(order.totalAmount), method, status: 'INITIATED', transactionId: data.paymentID } as any }).catch(() => null);
         return { success: true, url: data.bkashURL, paymentUrl: data.bkashURL, transactionId: data.paymentID };
       }
       // Nagad requires RSA-signed initialize payload; structure ready,
       // refuse until merchant keys are provisioned and signing verified in sandbox.
+      this.logger.warn('NAGAD payment start is not implemented');
       return { success: false, paymentUrl: null, url: null, paymentStatus: 'PENDING',
-        message: 'NAGAD signing not yet verified with merchant keys; use SSLCommerz/bKash or cash. Order remains unpaid.' };
+        message: METHOD_UNAVAILABLE_MESSAGE };
     } catch (error) {
-      if (error instanceof BadRequestException) throw error;
-      throw new BadRequestException(`${method} init error: ${error.message}`);
+      this.logger.error(`${method} payment start failed: ${error.message}`);
+      throw new BadRequestException(METHOD_UNAVAILABLE_MESSAGE);
     }
   }
 
@@ -337,86 +346,78 @@ export class PaymentsService {
     }
   }
 
+  /** The order a gateway session was opened for, from our own record. */
+  private async orderOfSession(sessionId: string | null): Promise<string | null> {
+    if (!sessionId) return null;
+    const row = await this.prisma.payment
+      .findUnique({ where: { transactionId: sessionId } }).catch(() => null);
+    return row?.orderId ?? null;
+  }
+
   private async completeGatewayPaymentInternal(method: GatewayMethod, body: any) {
     const parsed = parseGatewayCallback(method, body);
-    let { orderId, transactionId, amount } = parsed;
-    // SSLCommerz: server-side validation by val_id before trusting IPN.
-    if (method === 'SSLCOMMERZ') {
-      const cfg = gatewayConfig(method);
-      if (!cfg.configured) return notConfigured(method);
-      if (!parsed.valId) throw new BadRequestException('Missing val_id');
-      const q = new URLSearchParams({ val_id: parsed.valId, store_id: process.env.SSLCOMMERZ_STORE_ID!,
-        store_passwd: process.env.SSLCOMMERZ_STORE_PASSWORD!, format: 'json' });
-      const res = await fetch(`${cfg.baseUrl}/validator/api/validationserverAPI.php?${q}`, { signal: AbortSignal.timeout(15000) });
-      const v: any = await res.json().catch(() => ({}));
-      if (!['VALID', 'VALIDATED'].includes(String(v.status || '').toUpperCase())) {
-        throw new BadRequestException('SSLCommerz validation failed');
-      }
-      // The validated transaction must be for THIS order/transaction:
-      // a val_id replayed from another (cheaper) order must not pay
-      // this one.
-      if (orderId && v.value_a && String(v.value_a) !== String(orderId)) {
-        throw new BadRequestException('SSLCommerz order reference mismatch');
-      }
-      if (transactionId && v.tran_id && String(v.tran_id) !== String(transactionId)) {
-        throw new BadRequestException('SSLCommerz transaction mismatch');
-      }
-      if (v.currency && String(v.currency).toUpperCase() !== 'BDT') {
-        throw new BadRequestException('SSLCommerz currency mismatch');
-      }
-      orderId = v.value_a || orderId; transactionId = v.tran_id || transactionId;
-      amount = parseFloat(v.amount);
-    }
     // Nagad has no verified completion path yet (init refuses too):
     // never trust a caller-supplied callback amount/orderId.
     if (method === 'NAGAD') {
       throw new BadRequestException(
         'NAGAD completion is not verified yet; order remains unpaid');
     }
-    if (method === 'BKASH') {
-      if (!parsed.valId) {
-        throw new BadRequestException('Missing bKash paymentID');
-      }
-      const cfg = gatewayConfig(method);
-      if (!cfg.configured) return notConfigured(method);
-      const tokenRes = await fetch(`${cfg.baseUrl}/tokenized/checkout/token/grant`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', username: process.env.BKASH_USERNAME!, password: process.env.BKASH_PASSWORD! },
-        body: JSON.stringify({ app_key: process.env.BKASH_APP_KEY, app_secret: process.env.BKASH_APP_SECRET }),
-      });
-      const tokenData: any = await tokenRes.json().catch(() => ({}));
-      const res = await fetch(`${cfg.baseUrl}/tokenized/checkout/execute`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: tokenData.id_token, 'X-APP-Key': process.env.BKASH_APP_KEY! },
-        body: JSON.stringify({ paymentID: parsed.valId }), signal: AbortSignal.timeout(15000),
-      });
-      const v: any = await res.json().catch(() => ({}));
-      if (String(v.transactionStatus || '').toLowerCase() !== 'completed') {
-        throw new BadRequestException(`bKash execute failed: ${v.statusMessage || v.transactionStatus || res.status}`);
-      }
-      if (orderId && v.merchantInvoiceNumber &&
-          String(v.merchantInvoiceNumber) !== String(orderId)) {
-        throw new BadRequestException('bKash order reference mismatch');
-      }
-      if (v.currency && String(v.currency).toUpperCase() !== 'BDT') {
-        throw new BadRequestException('bKash currency mismatch');
-      }
-      amount = parseFloat(v.amount); transactionId = v.trxID || transactionId;
-      orderId = v.merchantInvoiceNumber || orderId;
+    if (!parsed.valId) {
+      throw new BadRequestException(
+        method === 'BKASH' ? 'Missing bKash paymentID' : 'Missing val_id');
     }
-    if (!orderId) throw new BadRequestException('Missing order reference');
+    if (!gatewayConfig(method).configured) {
+      notConfigured(method);
+      throw new BadRequestException(METHOD_UNAVAILABLE_MESSAGE);
+    }
+    let paid: VerifiedPayment;
+    let bound: string | null; // the order this money was really for
+    if (method === 'SSLCOMMERZ') {
+      paid = await validateSslcommerz(parsed.valId);
+      if (parsed.transactionId && paid.transactionId &&
+          String(paid.transactionId) !== String(parsed.transactionId)) {
+        throw new BadRequestException('SSLCommerz transaction mismatch');
+      }
+      bound = paid.orderId ?? await this.orderOfSession(paid.transactionId);
+    } else {
+      const session = await this.orderOfSession(parsed.valId);
+      if (session) {
+        // The customer reloaded the return page: already done.
+        const known = await this.prisma.order.findUnique({ where: { id: session } });
+        if (known?.paymentStatus === 'COMPLETED' &&
+            (!parsed.orderId || parsed.orderId === session)) {
+          return { message: 'Already processed', orderId: session, duplicate: true };
+        }
+      }
+      paid = body?.alreadyTaken === TAKEN
+        ? body.verified
+        : await executeBkash(parsed.valId);
+      bound = paid.orderId ?? session;
+    }
+    // A payment replayed from another (cheaper) order must not pay this one.
+    if (!bound) throw new BadRequestException(`${method} order reference missing`);
+    if (parsed.orderId && String(parsed.orderId) !== String(bound)) {
+      throw new BadRequestException(`${method} order reference mismatch`);
+    }
+    const orderId: string = String(bound);
+    const amount = paid.amount;
+    const transactionId = paid.transactionId || parsed.transactionId;
     const order = await this.prisma.order.findUnique({ where: { id: orderId } });
     if (!order) throw new NotFoundException('Order not found');
     if (order.paymentStatus === 'COMPLETED') {
       return { message: 'Already processed (duplicate webhook ignored)', orderId, duplicate: true };
     }
+    if (order.paymentStatus === 'REFUNDED') {
+      throw new ConflictException('Order was refunded; a repeated callback cannot pay it again');
+    }
     if (!amountCoversOrder(amount, order.totalAmount || 0)) {
-      throw new BadRequestException(`Amount mismatch: paid ${amount}, order total ${order.totalAmount}`);
+      throw new BadRequestException(`Amount mismatch: paid ${amount}, order total ${String(order.totalAmount)}`);
     }
     // Unique transactionId makes concurrent duplicate webhooks safe.
     const txnId = transactionId || `${method}-${Date.now()}`;
+    const rate = await this.commissionRate(order.kioskId);
     try {
-      await this.prisma.payment.create({ data: { orderId, amount: money(amount), method, status: 'SETTLED', settledAt: new Date(), transactionId: txnId } as any });
+      await this.prisma.payment.create({ data: { orderId, amount: money(amount), method, status: 'SETTLED', settledAt: new Date(), commissionRate: rate, transactionId: txnId } as any });
     } catch (err) {
       // Only a genuine duplicate of THIS transaction on THIS order is
       // idempotent. A transactionId already used for another order
@@ -431,13 +432,13 @@ export class PaymentsService {
       // flip it INITIATED -> SETTLED, then complete exactly once below.
       await (this.prisma.payment as any).updateMany({
         where: { id: existing.id, status: 'INITIATED' },
-        data: { status: 'SETTLED', settledAt: new Date(), amount: money(amount) },
+        data: { status: 'SETTLED', settledAt: new Date(), amount: money(amount), commissionRate: rate },
       }).catch(() => null);
     }
     // Atomic claim: concurrent duplicate IPN/webhook deliveries race
     // here; exactly one transitions the order and dispatches.
     const claimed = await this.prisma.order.updateMany({
-      where: { id: orderId, paymentStatus: { not: 'COMPLETED' } },
+      where: { id: orderId, paymentStatus: { in: UNPAID } },
       data: { paymentStatus: 'COMPLETED', printStatus: 'QUEUED', paidAmount: money(amount) },
     });
     if (claimed.count === 0) {
@@ -448,12 +449,72 @@ export class PaymentsService {
     return { message: 'Payment successful', orderId, dispatched };
   }
 
+  /** The shop's rate on the day the money came in. Kept on the payment,
+   *  so changing the rate later never rewrites an old account. */
+  private async commissionRate(kioskId?: string | null): Promise<any> {
+    if (!kioskId) return null;
+    const kiosk = await this.prisma.kiosk
+      .findUnique({ where: { deviceId: kioskId } }).catch(() => null);
+    return kiosk?.commissionRate ?? null;
+  }
+
+  /**
+   * The customer paid but closed the browser, or the gateway's answer got
+   * lost: ask again about sessions of the last few hours that never
+   * finished, so nobody pays without getting a print.
+   */
+  async recheckOpenPayments(now = Date.now()) {
+    const methods = (['SSLCOMMERZ', 'BKASH'] as const)
+      .filter((m) => gatewayConfig(m).configured);
+    if (!methods.length || this.rechecking) return 0;
+    this.rechecking = true;
+    let recovered = 0;
+    try {
+      const open = await this.prisma.payment.findMany({
+        where: {
+          status: 'INITIATED', method: { in: [...methods] },
+          createdAt: { gte: new Date(now - 3 * 3600_000), lt: new Date(now - 2 * 60_000) },
+          order: { paymentStatus: { in: UNPAID } },
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 40,
+      });
+      for (const row of open) {
+        if (!row.transactionId) continue;
+        try {
+          let body: any = null;
+          if (row.method === 'SSLCOMMERZ') {
+            const valId = await findSslcommerzPayment(row.transactionId);
+            if (valId) body = { val_id: valId, tran_id: row.transactionId, value_a: row.orderId };
+          } else {
+            const verified = await queryBkash(row.transactionId);
+            if (verified) {
+              body = { paymentID: row.transactionId, orderId: row.orderId,
+                alreadyTaken: TAKEN, verified };
+            }
+          }
+          if (!body) continue;
+          const result: any = await this.completeGatewayPayment(row.method as GatewayMethod, body);
+          if (!result?.duplicate) recovered += 1;
+        } catch (err: any) {
+          this.logger.warn(`Recheck of payment ${row.id} failed: ${err?.message}`);
+        }
+      }
+    } finally {
+      this.rechecking = false;
+    }
+    if (recovered) this.logger.log(`Recovered ${recovered} payment(s) whose callback was lost`);
+    return recovered;
+  }
+
   /** Flip the Stripe INITIATED row to SETTLED (or create it if the
    *  init row is missing, e.g. session created before this code). */
   private async markStripeSettled(orderId: string, sessionId: string, paidAmount: number) {
+    const order = await this.prisma.order.findUnique({ where: { id: orderId } });
+    const commissionRate = await this.commissionRate(order?.kioskId);
     const flipped = await (this.prisma.payment as any).updateMany({
       where: { transactionId: sessionId, orderId, status: 'INITIATED' },
-      data: { status: 'SETTLED', settledAt: new Date(), amount: money(paidAmount) },
+      data: { status: 'SETTLED', settledAt: new Date(), amount: money(paidAmount), commissionRate },
     }).catch(() => ({ count: 0 }));
     if (!flipped?.count) {
       const existing = await this.prisma.payment
@@ -463,7 +524,7 @@ export class PaymentsService {
         await this.prisma.payment.create({
           data: {
             orderId, amount: money(paidAmount), method: 'STRIPE',
-            status: 'SETTLED', settledAt: new Date(),
+            status: 'SETTLED', settledAt: new Date(), commissionRate,
             transactionId: sessionId,
           } as any,
         }).catch(() => null);
@@ -498,7 +559,7 @@ export class PaymentsService {
         }
         // ২. অর্ডার এবং পেমেন্ট স্ট্যাটাস আপডেট করা
         const claimed = await this.prisma.order.updateMany({
-          where: { id: orderId, paymentStatus: { not: 'COMPLETED' } },
+          where: { id: orderId, paymentStatus: { in: UNPAID } },
           data: {
             paymentStatus: 'COMPLETED',
             printStatus: 'QUEUED',
@@ -509,8 +570,8 @@ export class PaymentsService {
         await this.markStripeSettled(orderId, session_id, paidAmount);
         const updatedOrder = await this.prisma.order.findUnique({ where: { id: orderId } });
 
-        const jobSent = await this.dispatchPrint(updatedOrder);
-        if (!jobSent) console.warn(`Kiosk ${updatedOrder.kioskId} OFFLINE. Order ${orderId} queued.`);
+        const jobSent = updatedOrder ? await this.dispatchPrint(updatedOrder) : false;
+        if (!jobSent) console.warn(`Kiosk ${updatedOrder?.kioskId ?? 'unknown'} OFFLINE. Order ${orderId} queued.`);
         emitAnalyticsEvent('payment_completed', {
           orderId, method: 'STRIPE', amount: paidAmount, status: 'COMPLETED',
         });
@@ -598,9 +659,10 @@ export class PaymentsService {
     }
     // Atomic claim + payment row in one transaction: a double-tap /
     // retry can never create two cash payments or double-dispatch.
+    const commissionRate = await this.commissionRate(order.kioskId);
     const claimed = await this.prisma.$transaction(async (tx: any) => {
       const res = await tx.order.updateMany({
-        where: { id: orderId, paymentStatus: { not: 'COMPLETED' } },
+        where: { id: orderId, paymentStatus: { in: UNPAID } },
         data: {
           paymentStatus: 'COMPLETED',
           printStatus: 'QUEUED',
@@ -615,6 +677,7 @@ export class PaymentsService {
           method: 'CASH',
           status: 'SETTLED',
           settledAt: new Date(),
+          commissionRate,
           transactionId: `CASH-CONFIRMED-${Date.now()}-${order.id.slice(0, 8)}`,
         } as any,
       });
@@ -629,14 +692,22 @@ export class PaymentsService {
     emitAnalyticsEvent('payment_completed', {
       orderId, method: 'CASH', amount: money(order.totalAmount), status: 'COMPLETED',
     });
+    // Not sent because the photo sheet does not exist yet (or awaits
+    // review): tell the counter that, not "machine offline".
+    const awaitingPhoto = !dispatched && order.serviceType === 'PHOTO_STUDIO' &&
+      !photoPrintFile(await this.prisma.photoJob
+        .findUnique({ where: { orderId } }).catch(() => null));
     return {
       message: dispatched
         ? 'Cash confirmed and print job dispatched.'
-        : 'Cash confirmed; kiosk offline, order queued for pending poll.',
+        : awaitingPhoto
+          ? 'Cash confirmed; the photo prints once it is ready.'
+          : 'Cash confirmed; kiosk offline, order queued for pending poll.',
       orderId,
       success: true,
       alreadyPaid: false,
       dispatched,
+      awaitingPhoto,
     };
   }
 
@@ -656,6 +727,8 @@ export class PaymentsService {
     kioskScope?: string;
     kioskId?: string;
     limit?: number;
+    /** Admins may see the whole number; a shop PC sees the last 4. */
+    fullPhone?: boolean;
     includeUnmarked?: boolean;
     maxAgeDays?: number;
   } = {}) {
@@ -686,6 +759,7 @@ export class PaymentsService {
         photoJob: { select: { token: true } },
         designJob: { select: { token: true } },
         documentJob: { select: { token: true } },
+        templateJob: { select: { token: true } },
         customer: { select: { name: true, phone: true } },
       },
       orderBy: { createdAt: 'asc' },
@@ -700,7 +774,7 @@ export class PaymentsService {
         id: o.id,
         orderNumber: o.orderNumber,
         token: o.photoJob?.token || o.designJob?.token ||
-          o.documentJob?.token || null,
+          o.documentJob?.token || o.templateJob?.token || null,
         serviceType: o.serviceType,
         kioskId: o.kioskId,
         totalAmount: money(o.totalAmount),
@@ -716,6 +790,7 @@ export class PaymentsService {
         paperSize: o.paperSize,
         customerName: o.customer?.name ?? null,
         phoneLast4: phone ? String(phone).slice(-4) : null,
+        ...(opts.fullPhone ? { userPhone: phone } : {}),
         createdAt,
         ageSeconds: Math.max(0, Math.floor((now - createdAt.getTime()) / 1000)),
       };
@@ -752,7 +827,7 @@ export class PaymentsService {
       }
 
       const claimed = await this.prisma.order.updateMany({
-        where: { id: orderId, paymentStatus: { not: 'COMPLETED' } },
+        where: { id: orderId, paymentStatus: { in: UNPAID } },
         data: {
           paymentStatus: 'COMPLETED',
           printStatus: 'QUEUED',

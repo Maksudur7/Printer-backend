@@ -5,6 +5,13 @@ export interface BackupStatItem {
     sizeBytes: number;
     createdAt: Date;
     type: 'pg_dump' | 'snapshot';
+    usable: boolean;
+}
+export interface RestoreResult {
+    success: boolean;
+    message: string;
+    restored: Record<string, number>;
+    safetyBackup: string | null;
 }
 export declare class BackupService {
     private readonly prisma;
@@ -22,23 +29,26 @@ export declare class BackupService {
             documents: number;
         };
     }>;
-    dumpDatabase(): Promise<string>;
+    dumpDatabase(label?: string): Promise<string>;
+    private _dump;
     private _dumpWithPgDump;
     private _dumpWithPrismaSnapshot;
+    private _readSnapshotFile;
     getBackupStats(): Promise<{
         count: number;
         latest: BackupStatItem | null;
         files: BackupStatItem[];
+        lastFailure: {
+            at: string;
+            message: string;
+        } | null;
     }>;
-    restoreFromBackup(filename: string): Promise<{
-        success: boolean;
-        message: string;
-    }>;
+    restoreFromBackup(filename: string): Promise<RestoreResult>;
     private _restorePgDump;
-    private _restorePrismaSnapshot;
     getBackupFilePath(filename: string): string;
     cleanOldBackups(keepCount?: number): Promise<number>;
     private _deleteOldFiles;
+    private _deleteOldRootFiles;
     private _nullifyExpiredPaths;
     private _walkDir;
 }

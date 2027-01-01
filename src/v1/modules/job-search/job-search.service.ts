@@ -89,10 +89,14 @@ export class JobSearchService {
   private sanitizeJob(job: any) {
     if (!job) return job;
     const { customer, order, ...rest } = job;
+    // Lets the website tell a design order from a document order; the
+    // rest of the snapshot stays private.
+    const templateCategory = rest.templateSnapshot?.category;
     for (const k of Object.keys(rest)) {
       if (/Path$/.test(k) || ['designData', 'docData', 'values', 'templateSnapshot'].includes(k)) delete rest[k];
     }
     return { ...rest,
+      ...(templateCategory ? { templateCategory } : {}),
       order: order ? { id: order.id, orderNumber: order.orderNumber,
         paymentStatus: order.paymentStatus, printStatus: order.printStatus,
         totalAmount: order.totalAmount, copyCount: order.copyCount } : null };

@@ -13,6 +13,7 @@ export declare class CreateTemplateDto {
     margins?: Record<string, number>;
     font?: string;
     active?: boolean;
+    featured?: boolean;
     version?: number;
     source?: string;
 }
@@ -31,8 +32,12 @@ export declare class UpdateTemplateDto {
     margins?: Record<string, number>;
     font?: string;
     active?: boolean;
+    featured?: boolean;
     version?: number;
     source?: string;
+}
+export declare class FeaturedTemplateDto {
+    featured: boolean;
 }
 export declare class ImportTemplatesDto {
     templates: Record<string, unknown>[];

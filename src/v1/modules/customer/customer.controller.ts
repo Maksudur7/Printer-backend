@@ -11,13 +11,17 @@ import {
 } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import { CustomerService } from './customer.service';
+import { CustomerDataService } from './customer-data.service';
 import { CreateCustomerDto } from './dto/create-customer.dto';
 import { JwtAuthGuard } from '../../shared/guards/jwt-auth.guard';
 import { RolesGuard, Roles } from '../../shared/guards/roles.guard';
 
 @Controller('v1/customers')
 export class CustomerController {
-  constructor(private readonly customerService: CustomerService) {}
+  constructor(
+    private readonly customerService: CustomerService,
+    private readonly customerData: CustomerDataService,
+  ) {}
 
   @Throttle({ default: { limit: 10, ttl: 60000 } })
   @Post()
@@ -31,6 +35,22 @@ export class CustomerController {
   @Get('phone/:phone')
   async searchByPhone(@Param('phone') phone: string) {
     return this.customerService.searchByPhone(phone);
+  }
+
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('ADMIN', 'SUPER_ADMIN')
+  @Get('phone/:phone/summary')
+  async dataSummary(@Param('phone') phone: string) {
+    return this.customerData.summary(phone);
+  }
+
+  /** The customer asked for their data to be deleted. Cannot be undone. */
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('ADMIN', 'SUPER_ADMIN')
+  @Post(':id/erase')
+  @HttpCode(HttpStatus.OK)
+  async eraseData(@Param('id') id: string) {
+    return this.customerData.erase(id);
   }
 
   @UseGuards(JwtAuthGuard, RolesGuard)

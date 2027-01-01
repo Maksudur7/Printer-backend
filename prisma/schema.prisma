@@ -21,10 +21,11 @@ model Kiosk {
   deviceId       String      @unique // Hardware serial ba unique ID
   name           String      // Kiosk-er ekta naam (e.g. "Library-01")
   location       String?
-  status         KioskStatus @default(ONLINE)
+  contactPhone   String?     // The shopkeeper's number; admins only
+  status         KioskStatus @default(OFFLINE)
   qrCodeUrl      String?     // Backend theke generate kora QR link
-  paperLevel     Int         @default(100) // Percentage (0-100)
-  inkLevel       Int         @default(100) // Percentage (0-100)
+  paperLevel     Int?        // Percentage (0-100); null until the shop PC reports
+  inkLevel       Int?        // Percentage (0-100); null until the shop PC reports
   lastError      String?     // Recording specific error messages
   totalRevenue   Decimal       @default(0) @db.Decimal(12, 2)   // Total earnings of this device
   commissionRate Decimal     @default(15) @db.Decimal(5, 2)  // Platform commission % for this shop (admin-set, 0-100)
@@ -36,6 +37,9 @@ model Kiosk {
   priceOverrides Json?
   paymentMethods Json?
   softwareVersion String?    // Agent version from heartbeat/register
+  // Set when an admin removes the shop: hidden and unable to sell, but
+  // its orders and payments are kept. Re-registering clears it.
+  deletedAt      DateTime?
   // Admin locks (full admin control): shopLocked stops all new orders
   // + payment init; lockedFeatures is a JSON list of service names
   // (photo|upload|design|document|templates|suit|reprint) disabled
@@ -45,7 +49,7 @@ model Kiosk {
   lockedFeatures   Json?
   priceEditLocked   Boolean @default(false)
   paymentEditLocked Boolean @default(false)
-  lastHeartbeat  DateTime    @default(now())
+  lastHeartbeat  DateTime?   // null: the shop PC has never connected
   apiSecret      String?     // Shared secret for WebSocket auth
 
   // ── Network System Fields ──────────────────
@@ -207,6 +211,7 @@ model Order {
   templateJob   TemplateJob?  // 1-to-1 if created from Template Studio
   reprintLog    ReprintLog?   // 1-to-1 if this order is for a reprint
   printJobs     PrintJob[]
+  issue         OrderIssue?
 
   createdAt     DateTime      @default(now())
   updatedAt     DateTime      @updatedAt
@@ -254,6 +259,9 @@ model Payment {
   // count as revenue; only SETTLED (settledAt set) is real money.
   status        PaymentState @default(INITIATED)
   settledAt     DateTime?
+  // The shop's commission % when the money came in; null on older rows,
+  // which use the shop's current rate.
+  commissionRate Decimal?     @db.Decimal(5, 2)
   method        PaymentMethod
   transactionId String?       @unique // bKash/Nagad ID ba hardware signal ID
   refundRequests RefundRequest[]
@@ -262,6 +270,7 @@ model Payment {
 
   @@index([orderId])
   @@index([transactionId])
+  @@index([status, settledAt])
 }
 
 enum PaymentState {
@@ -305,6 +314,8 @@ model PhotoJob {
   // Photo studio configurations
   bgColor            String         @default("#FFFFFF")
   bgRemoved          Boolean        @default(true)
+  previewFlagged     Boolean        @default(false) // AI flagged the customer's preview
+  restoreImagePath   String?        // unprocessed crop of a flagged preview, for staff touch-up
   suitType           String?        // "none" | "male_blazer" | "female_blazer" | "sharee" | "panjabi"
   layoutPreset       String         @default("4_passport") // "4_passport" | "8_passport" | "4r_full" | "mixed_4p2s"
   govtPreset         String?        // "teletalk" | "railway" | "university" | "passport" | "brta"
@@ -810,4 +821,79 @@ model AdminAuditLog {
   @@index([actorId, createdAt])
   @@index([action, createdAt])
   @@index([createdAt])
+}
+
+// ============================================================================
+// Suits an admin uploads for "change clothes" on photos. The PNG itself lives
+// in storage; `neck` is [[x,y] x3]: left collar, bottom of the neck opening,
+// right collar, in that image's pixels. The image service fits the suit by them.
+// ============================================================================
+model SuitAsset {
+  id        String   @id @default(uuid())
+  name      String
+  imagePath String
+  neck      Json
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now())
+}
+
+/// One pending history code per phone (hashed).
+model OtpCode {
+  phone       String   @id
+  hash        String
+  attempts    Int      @default(0)
+  expiresAt   DateTime
+  requestedAt DateTime
+}
+
+// ============================================================================
+// AFTER THE PRINT: customer problems, shop accounts, shops asking to join
+// ============================================================================
+
+/// "Something is wrong with my print", sent from the tracking page.
+model OrderIssue {
+  id         String    @id @default(uuid())
+  orderId    String    @unique
+  order      Order     @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  kioskId    String
+  reason     String // see issues.service.ts ISSUE_REASONS
+  note       String?
+  status     String    @default("OPEN") // OPEN | RESOLVED
+  resolution String? // REPRINTED | REFUNDED | EXPLAINED
+  resolvedBy String?
+  resolvedAt DateTime?
+  createdAt  DateTime  @default(now())
+
+  @@index([status, createdAt])
+  @@index([kioskId, status])
+}
+
+/// Money that actually moved between a shop and the platform.
+model ShopSettlement {
+  id         String   @id @default(uuid())
+  kioskId    String
+  direction  String // FROM_SHOP | TO_SHOP
+  amount     Decimal  @db.Decimal(12, 2)
+  method     String // CASH | BKASH | NAGAD | BANK
+  reference  String?
+  note       String?
+  recordedBy String?
+  createdAt  DateTime @default(now())
+
+  @@index([kioskId, createdAt])
+}
+
+/// A shop owner who asked to join from the /for-shops page.
+model ShopLead {
+  id        String   @id @default(uuid())
+  shopName  String
+  ownerName String
+  phone     String   @unique
+  area      String
+  note      String?
+  status    String   @default("NEW") // NEW | CONTACTED | JOINED | CLOSED
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([status, createdAt])
 }

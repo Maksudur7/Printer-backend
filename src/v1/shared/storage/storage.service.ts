@@ -57,6 +57,29 @@ export class StorageService {
     return key;
   }
 
+  /** Read a stored object's bytes (local disk or S3). */
+  async readFile(relativeKey: string): Promise<Buffer> {
+    const key = this.cleanKey(relativeKey);
+    if (this.s3Configured()) {
+      const res = await fetch(this.presign('GET', key, 300));
+      if (!res.ok) throw new Error(`S3 download failed: ${res.status}`);
+      return Buffer.from(await res.arrayBuffer());
+    }
+    return fs.promises.readFile(this.localPath(key));
+  }
+
+  /** Delete one stored object. Deleting what is already gone is fine. */
+  async deleteFile(relativeKey: string): Promise<void> {
+    const key = this.cleanKey(relativeKey);
+    if (!key) throw new Error('Invalid storage key');
+    if (this.s3Configured()) {
+      const res = await fetch(this.presign('DELETE', key, 300), { method: 'DELETE' });
+      if (!res.ok && res.status !== 404) throw new Error(`S3 delete failed: ${res.status}`);
+      return;
+    }
+    await fs.promises.rm(this.localPath(key), { force: true });
+  }
+
   fileExists(relativeKey: string): boolean {
     if (this.s3Configured()) return true;
     return fs.existsSync(path.resolve(this.uploadsDir, this.cleanKey(relativeKey)));
@@ -116,7 +139,7 @@ export class StorageService {
     return a.length === b.length && crypto.timingSafeEqual(a, b);
   }
 
-  private presign(method: 'GET' | 'PUT', key: string, ttl: number): string {
+  private presign(method: 'GET' | 'PUT' | 'DELETE', key: string, ttl: number): string {
     const { bucket, key: access, secret, region, endpoint } = this.s3();
     const now = new Date();
     const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, '');

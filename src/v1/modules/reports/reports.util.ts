@@ -36,6 +36,25 @@ export function dhakaDayRange(date: string): { start: Date; end: Date } {
   };
 }
 
+/** UTC [start, end) range for one Asia/Dhaka calendar month (YYYY-MM). */
+export function dhakaMonthRange(month: string): { start: Date; end: Date } {
+  const m = /^(\d{4})-(0[1-9]|1[0-2])$/.exec(month);
+  if (!m) throw new Error('month must be YYYY-MM');
+  return {
+    start: new Date(Date.UTC(+m[1], +m[2] - 1, 1) - DHAKA_OFFSET_MS),
+    end: new Date(Date.UTC(+m[1], +m[2], 1) - DHAKA_OFFSET_MS),
+  };
+}
+
+/** Paid orders nobody printed: failed, or untouched for an hour. */
+export const stuckOrders = (now = Date.now()) => ({
+  paymentStatus: 'COMPLETED' as const,
+  OR: [
+    { printStatus: 'FAILED' as const },
+    { printStatus: { in: ['QUEUED' as const, 'PRINTING' as const] }, updatedAt: { lt: new Date(now - 3_600_000) } },
+  ],
+});
+
 export const round2 = (n: MoneyInput) => money(n);
 
 export interface DayEndPayment {
@@ -44,6 +63,8 @@ export interface DayEndPayment {
   orderId: string;
   kioskId: string;
   serviceType?: string;
+  /** Commission % fixed when it was paid; missing = the shop's rate now. */
+  commissionRate?: MoneyInput | null;
 }
 
 export interface DayEndSummary {
@@ -76,6 +97,7 @@ export function summarizeDayEnd(
   const orderIds = new Set<string>();
   let cashPaisa = 0;
   let gatewayPaisa = 0;
+  const byRate = new Map<number, MoneyInput[]>();
   for (const p of payments) {
     const paisa = toPaisa(p.amount);
     byMethod[p.method] = addMoney(byMethod[p.method] || 0, p.amount);
@@ -86,11 +108,15 @@ export function summarizeDayEnd(
       );
     }
     orderIds.add(p.orderId);
+    const rate = money(p.commissionRate ?? commissionRate);
+    byRate.set(rate, [...(byRate.get(rate) ?? []), p.amount]);
     if (p.method === 'CASH') cashPaisa += paisa;
     else gatewayPaisa += paisa;
   }
   const gross = fromPaisa(cashPaisa + gatewayPaisa);
-  const commission = percentOf(gross, commissionRate);
+  const commission = addMoney(
+    ...[...byRate].map(([rate, amounts]) => percentOf(addMoney(...amounts), rate)),
+  );
   const net = subMoney(commission, fromPaisa(gatewayPaisa));
   return {
     kioskId,
@@ -136,8 +162,9 @@ export function mergeDayEnd(rows: DayEndSummary[]): DayEndSummary {
     commissionAmount: sum('commissionAmount'),
     shopShare: sum('shopShare'),
     netSettlement: net,
-    shopDue: Math.max(0, net),
-    platformDueToShop: Math.max(0, -net),
+    // Shops settle one by one: what one owes never cancels another's.
+    shopDue: sum('shopDue'),
+    platformDueToShop: sum('platformDueToShop'),
   };
 }
 

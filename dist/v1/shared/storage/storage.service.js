@@ -91,6 +91,28 @@ let StorageService = StorageService_1 = class StorageService {
         fs.writeFileSync(fullPath, buffer);
         return key;
     }
+    async readFile(relativeKey) {
+        const key = this.cleanKey(relativeKey);
+        if (this.s3Configured()) {
+            const res = await fetch(this.presign('GET', key, 300));
+            if (!res.ok)
+                throw new Error(`S3 download failed: ${res.status}`);
+            return Buffer.from(await res.arrayBuffer());
+        }
+        return fs.promises.readFile(this.localPath(key));
+    }
+    async deleteFile(relativeKey) {
+        const key = this.cleanKey(relativeKey);
+        if (!key)
+            throw new Error('Invalid storage key');
+        if (this.s3Configured()) {
+            const res = await fetch(this.presign('DELETE', key, 300), { method: 'DELETE' });
+            if (!res.ok && res.status !== 404)
+                throw new Error(`S3 delete failed: ${res.status}`);
+            return;
+        }
+        await fs.promises.rm(this.localPath(key), { force: true });
+    }
     fileExists(relativeKey) {
         if (this.s3Configured())
             return true;
@@ -103,23 +125,33 @@ let StorageService = StorageService_1 = class StorageService {
         }
         return full;
     }
-    getSignedUrl(relativeKey, ttlSeconds = 3600) {
+    getSignedUrl(relativeKey, ttlSeconds = 3600, scopeKioskId) {
         const key = this.cleanKey(relativeKey);
         if (this.s3Configured())
             return this.presign('GET', key, ttlSeconds);
         const exp = Math.floor(Date.now() / 1000) + ttlSeconds;
-        const sig = this.localSig(key, exp);
+        const scope = String(scopeKioskId || '').trim();
+        const sig = this.localSig(key, exp, scope || undefined);
         const base = (process.env.BACKEND_URL || process.env.APP_URL || 'http://localhost:5000').trim().replace(/\/$/, '');
-        return `${base}/v1/files/download?key=${encodeURIComponent(key)}&exp=${exp}&sig=${sig}`;
+        const scopeParam = scope ? `&scope=${encodeURIComponent(scope)}` : '';
+        return `${base}/v1/files/download?key=${encodeURIComponent(key)}&exp=${exp}${scopeParam}&sig=${sig}`;
     }
     getFileUrl(relativeKey) {
         return this.getSignedUrl(relativeKey);
     }
-    localSig(key, exp) {
-        const secret = process.env.FILE_SIGNING_SECRET || process.env.JWT_SECRET || 'dev-only-change-me';
-        return crypto.createHmac('sha256', secret).update(`${key}.${exp}`).digest('hex');
+    localSig(key, exp, scope) {
+        const secret = process.env.FILE_SIGNING_SECRET || process.env.JWT_SECRET;
+        const payload = scope ? `${key}.${exp}.${scope}` : `${key}.${exp}`;
+        if (!secret) {
+            if (process.env.NODE_ENV === 'production') {
+                throw new Error('FILE_SIGNING_SECRET or JWT_SECRET is required in production');
+            }
+            return crypto.createHmac('sha256', 'dev-only-change-me')
+                .update(payload).digest('hex');
+        }
+        return crypto.createHmac('sha256', secret).update(payload).digest('hex');
     }
-    verifyLocalSig(key, exp, sig) {
+    verifyLocalSig(key, exp, sig, scope) {
         if (!Number.isFinite(exp) || exp < Math.floor(Date.now() / 1000))
             return false;
         let clean;
@@ -131,7 +163,7 @@ let StorageService = StorageService_1 = class StorageService {
         }
         if (!clean)
             return false;
-        const expected = this.localSig(clean, exp);
+        const expected = this.localSig(clean, exp, String(scope || '').trim() || undefined);
         const a = Buffer.from(expected);
         const b = Buffer.from(String(sig || ''));
         return a.length === b.length && crypto.timingSafeEqual(a, b);

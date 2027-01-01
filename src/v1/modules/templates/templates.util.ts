@@ -1,3 +1,4 @@
+import { kindWhere, TEMPLATE_KINDS } from './template-kinds';
 // Pure template-library logic: validation, placeholder extraction, search
 // filter construction and pagination. No Nest/Prisma imports so it is unit
 // testable without a database (see templates.util.spec.ts).
@@ -34,6 +35,9 @@ export const TEMPLATE_PAPERS = [
 ] as const;
 export const TEMPLATE_ORIENTATIONS = ['portrait', 'landscape'] as const;
 export const TEMPLATE_SOURCES = ['builtin', 'admin'] as const;
+/** Imported Figma/Canva SVGs carry their (downscaled) images inline. */
+export const TEMPLATE_BODY_MAX = 1_500_000;
+
 export const TEMPLATE_FIELD_TYPES = [
   'text',
   'textarea',
@@ -43,7 +47,19 @@ export const TEMPLATE_FIELD_TYPES = [
   'email',
   'select',
   'checkbox',
+  // Design-studio (Canva-style) fields:
+  //  image — customer photo slot; value is a storage key from
+  //          POST /v1/templates/photo, inlined into the order snapshot.
+  //  style — element position/size/colour/font set by the canvas
+  //          editor, substituted into SVG attributes (x="{{k__x}}").
+  'image',
+  'style',
 ] as const;
+
+/** Storage keys produced by TemplatesService.uploadPhoto. */
+export const TEMPLATE_PHOTO_KEY_RE = /^templates\/photos\/[a-f0-9-]{36}\.jpg$/;
+/** Safe attribute values for style fields: numbers, #hex, font names. */
+export const TEMPLATE_STYLE_VALUE_RE = /^[#\w\s.,%()'-]{0,80}$/u;
 
 export interface TemplateField {
   key: string;
@@ -242,9 +258,9 @@ export function validateTemplateInput(
     !required('body') &&
     (typeof input.body !== 'string' ||
       input.body.trim().length < 20 ||
-      input.body.length > 200_000)
+      input.body.length > TEMPLATE_BODY_MAX)
   ) {
-    errors.push('body must be HTML of 20-200000 characters');
+    errors.push(`body must be HTML of 20-${TEMPLATE_BODY_MAX} characters`);
   }
   if (
     input.style !== undefined &&
@@ -340,6 +356,8 @@ export function paginationMeta(total: number, page: number, limit: number) {
 }
 
 export interface TemplateListQuery {
+  /** A customer's need (template-kinds.ts), e.g. "leave". */
+  kind?: string;
   category?: string;
   subcategory?: string;
   language?: string;
@@ -374,9 +392,21 @@ export function buildTemplateWhere(
   else if (opts.publicOnly !== false && !query.includeInactive)
     where.active = true;
   const category = query.category?.trim().toLowerCase();
-  if (category && !opts.ignoreCategory) where.category = category;
+  if (category && !opts.ignoreCategory) {
+    // "cv,letter,legal" = any of these (admin Documents library).
+    const list = category.split(',').map((c) => c.trim()).filter(Boolean);
+    where.category = list.length > 1 ? { in: list } : list[0];
+  }
   const subcategory = query.subcategory?.trim().toLowerCase();
-  if (subcategory) where.subcategory = subcategory;
+  if (subcategory) {
+    const subs = subcategory.split(',').map((c) => c.trim()).filter(Boolean);
+    where.subcategory = subs.length > 1 ? { in: subs } : subs[0];
+  }
+  const kind =
+    query.kind && Object.hasOwn(TEMPLATE_KINDS, query.kind)
+      ? TEMPLATE_KINDS[query.kind]
+      : undefined;
+  if (kind) Object.assign(where, kindWhere(kind));
   const language = query.language?.trim().toLowerCase();
   if (language) where.language = language;
   const q = query.q?.trim();
@@ -466,6 +496,10 @@ export function validateTemplateValues(
       } else {
         text = normalized;
       }
+    } else if (text && field.type === 'image' && !TEMPLATE_PHOTO_KEY_RE.test(text)) {
+      errors.push(`${field.key} must be an uploaded photo`);
+    } else if (text && field.type === 'style' && !TEMPLATE_STYLE_VALUE_RE.test(text)) {
+      errors.push(`${field.key} has an invalid style value`);
     } else if (text && field.type === 'number' &&
         !Number.isFinite(Number(text))) {
       errors.push(`${field.key} must be a number`);

@@ -16,17 +16,20 @@ exports.DesignStudioController = void 0;
 const common_1 = require("@nestjs/common");
 const platform_express_1 = require("@nestjs/platform-express");
 const throttler_1 = require("@nestjs/throttler");
+const client_ip_1 = require("../../common/client-ip");
 const kiosk_auth_guard_1 = require("../../shared/guards/kiosk-auth.guard");
 const design_studio_service_1 = require("./design-studio.service");
 const create_design_job_dto_1 = require("./dto/create-design-job.dto");
 const reprint_design_job_dto_1 = require("./dto/reprint-design-job.dto");
+const idempotency_interceptor_1 = require("../../common/idempotency.interceptor");
+const order_access_1 = require("../../shared/guards/order-access");
 let DesignStudioController = class DesignStudioController {
     designStudioService;
     constructor(designStudioService) {
         this.designStudioService = designStudioService;
     }
     async createJob(dto) {
-        return this.designStudioService.createDesignJob(dto);
+        return (0, order_access_1.withOrderKey)(await this.designStudioService.createDesignJob(dto));
     }
     async uploadOutput(jobId, file, kind, req) {
         return this.designStudioService.uploadOutput(jobId, req.kiosk?.deviceId, file, kind);
@@ -41,7 +44,7 @@ let DesignStudioController = class DesignStudioController {
         return this.designStudioService.findByIdPublic(jobId);
     }
     async reprint(token, dto) {
-        return this.designStudioService.reprint(token, dto);
+        return (0, order_access_1.withOrderKey)(await this.designStudioService.reprint(token, dto));
     }
     async getTemplates() {
         return this.designStudioService.getTemplates();
@@ -49,7 +52,8 @@ let DesignStudioController = class DesignStudioController {
 };
 exports.DesignStudioController = DesignStudioController;
 __decorate([
-    (0, throttler_1.Throttle)({ default: { limit: 20, ttl: 60000 } }),
+    (0, throttler_1.Throttle)(client_ip_1.CUSTOMER_STEP),
+    (0, common_1.UseInterceptors)(idempotency_interceptor_1.IdempotencyInterceptor),
     (0, common_1.Post)('jobs'),
     (0, common_1.HttpCode)(common_1.HttpStatus.CREATED),
     __param(0, (0, common_1.Body)()),
@@ -88,6 +92,7 @@ __decorate([
     __metadata("design:returntype", Promise)
 ], DesignStudioController.prototype, "getByToken", null);
 __decorate([
+    (0, common_1.UseGuards)(order_access_1.OrderAccessGuard),
     (0, common_1.Get)('job/:jobId'),
     __param(0, (0, common_1.Param)('jobId')),
     __metadata("design:type", Function),
@@ -96,6 +101,7 @@ __decorate([
 ], DesignStudioController.prototype, "getById", null);
 __decorate([
     (0, throttler_1.Throttle)({ default: { limit: 10, ttl: 60000 } }),
+    (0, common_1.UseInterceptors)(idempotency_interceptor_1.IdempotencyInterceptor),
     (0, common_1.Post)('reprint/:token'),
     (0, common_1.HttpCode)(common_1.HttpStatus.OK),
     __param(0, (0, common_1.Param)('token')),

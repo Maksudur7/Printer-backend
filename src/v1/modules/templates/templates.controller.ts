@@ -16,6 +16,8 @@ import {
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
+import { Throttle } from '@nestjs/throttler';
+import { CUSTOMER_STEP } from '../../common/client-ip';
 import { TemplatesService } from './templates.service';
 import {
   CreateTemplateDto,
@@ -54,9 +56,11 @@ export class TemplatesController {
     @Query('limit') limit?: string,
     @Query('includeInactive') includeInactive?: string,
     @Query('active') active?: string,
+    @Query('kind') kind?: string,
   ) {
     const admin = this.assertAdminView(req, includeInactive, active);
     return this.templatesService.list({
+      kind,
       category,
       subcategory,
       language,
@@ -66,6 +70,12 @@ export class TemplatesController {
       includeInactive: admin && parseBooleanQuery(includeInactive),
       active: admin ? parseBooleanQuery(active) : undefined,
     });
+  }
+
+  @Header('Cache-Control', 'public, max-age=300, stale-while-revalidate=600')
+  @Get('picks')
+  picks(@Query('kind') kind?: string, @Query('language') language?: string) {
+    return this.templatesService.picks(String(kind ?? ''), language);
   }
 
   @UseGuards(OptionalAdminGuard)
@@ -127,6 +137,15 @@ export class TemplatesController {
   // Admin asset upload: multipart file (PNG/JPG/PDF/SVG/HTML/JSON,
   // max 20MB) + title/category/subcategory/paper/fields(JSON string).
   // Creates an inactive template by default; activate via PUT :id.
+  // Public: customers add their own photo to a design template. Small,
+  // re-encoded JPEG only; rate-limited per client.
+  @Throttle(CUSTOMER_STEP)
+  @Post('photo')
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 15 * 1024 * 1024 } }))
+  uploadPhoto(@UploadedFile() file: Express.Multer.File) {
+    return this.templatesService.uploadPhoto(file);
+  }
+
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('ADMIN', 'SUPER_ADMIN')
   @Post('upload')

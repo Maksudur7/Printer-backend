@@ -9,6 +9,8 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.PaymentsModule = void 0;
 const common_1 = require("@nestjs/common");
 const payments_service_1 = require("./payments.service");
+const payments_recheck_service_1 = require("./payments-recheck.service");
+const refunds_service_1 = require("./refunds.service");
 const payments_controller_1 = require("./payments.controller");
 const print_gateway_module_1 = require("../print-gateway/print-gateway.module");
 let PaymentsModule = class PaymentsModule {
@@ -18,7 +20,7 @@ exports.PaymentsModule = PaymentsModule = __decorate([
     (0, common_1.Module)({
         imports: [print_gateway_module_1.PrintGatewayModule],
         controllers: [payments_controller_1.PaymentsController],
-        providers: [payments_service_1.PaymentsService],
+        providers: [payments_service_1.PaymentsService, refunds_service_1.RefundsService, payments_recheck_service_1.PaymentsRecheckService],
     })
 ], PaymentsModule);
 //# sourceMappingURL=payments.module.js.map

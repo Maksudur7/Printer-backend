@@ -57,6 +57,7 @@ Admin (`JwtAuthGuard` + `RolesGuard`, ADMIN/SUPER_ADMIN):
 - `GET /v1/templates/export/all` — all templates, id/timestamps stripped
 - `POST /v1/templates/import` — bulk upsert by slug
   (`{templates:[...]}`; invalid rows reported, valid rows written.
+  New templates arrive as drafts; an import never publishes one.
   Send in chunks of ~25–50 — JSON body limit; use the seed script for
   the full library.)
 

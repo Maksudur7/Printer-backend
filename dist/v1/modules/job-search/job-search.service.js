@@ -19,8 +19,10 @@ const prisma_service_1 = require("../../shared/prisma/prisma.service");
 const photo_studio_service_1 = require("../photo-studio/photo-studio.service");
 const design_studio_service_1 = require("../design-studio/design-studio.service");
 const document_studio_service_1 = require("../document-studio/document-studio.service");
+const template_studio_service_1 = require("../template-studio/template-studio.service");
 const customer_service_1 = require("../customer/customer.service");
 const phone_util_1 = require("../../common/utils/phone.util");
+const token_util_1 = require("../../common/utils/token.util");
 const otp_service_1 = require("./otp.service");
 const common_2 = require("@nestjs/common");
 let JobSearchService = JobSearchService_1 = class JobSearchService {
@@ -28,14 +30,16 @@ let JobSearchService = JobSearchService_1 = class JobSearchService {
     photoStudioService;
     designStudioService;
     documentStudioService;
+    templateStudioService;
     customerService;
     otp;
     logger = new common_1.Logger(JobSearchService_1.name);
-    constructor(prisma, photoStudioService, designStudioService, documentStudioService, customerService, otp) {
+    constructor(prisma, photoStudioService, designStudioService, documentStudioService, templateStudioService, customerService, otp) {
         this.prisma = prisma;
         this.photoStudioService = photoStudioService;
         this.designStudioService = designStudioService;
         this.documentStudioService = documentStudioService;
+        this.templateStudioService = templateStudioService;
         this.customerService = customerService;
         this.otp = otp;
     }
@@ -44,12 +48,9 @@ let JobSearchService = JobSearchService_1 = class JobSearchService {
             throw new common_1.BadRequestException('সার্চ কুয়েরি দেওয়া আবশ্যক');
         }
         const q = query.trim();
-        const tokenRegex = /^(PH|DS|DC|PR)-\d{8}-[A-Za-z0-9]{4}$/i;
-        if (tokenRegex.test(q)) {
-            return this.searchByToken(q.toUpperCase());
-        }
-        if (q.startsWith('PH-') || q.startsWith('DS-') || q.startsWith('DC-')) {
-            return this.searchByToken(q.toUpperCase());
+        const normalizedToken = (0, token_util_1.normalizeServiceToken)(q);
+        if ((0, token_util_1.isServiceToken)(normalizedToken) || /^(PH|DS|DC|TP)-/i.test(q)) {
+            return this.searchByToken(normalizedToken);
         }
         try {
             const normalizedPhone = (0, phone_util_1.normalizeBdPhoneNumber)(q);
@@ -69,22 +70,26 @@ let JobSearchService = JobSearchService_1 = class JobSearchService {
         if (!customer)
             throw new common_1.NotFoundException('Customer not found');
         if (customer.pinHash && auth.pin) {
-            await this.customerService.verifyCustomerPin(phone, auth.pin);
-            return;
+            const ok = await this.customerService.verifyCustomerPin(phone, auth.pin);
+            if (ok)
+                return;
+            throw new common_2.UnauthorizedException('Incorrect PIN');
         }
         throw new common_2.UnauthorizedException(customer.pinHash
-            ? 'PIN required: ?pin=XXXX or OTP token'
+            ? 'PIN required: send x-customer-pin header (or POST body pin), or OTP token'
             : 'OTP verification required: POST /v1/search/otp/request');
     }
     sanitizeJob(job) {
         if (!job)
             return job;
         const { customer, order, ...rest } = job;
+        const templateCategory = rest.templateSnapshot?.category;
         for (const k of Object.keys(rest)) {
-            if (/Path$/.test(k) || k === 'designData' || k === 'docData')
+            if (/Path$/.test(k) || ['designData', 'docData', 'values', 'templateSnapshot'].includes(k))
                 delete rest[k];
         }
         return { ...rest,
+            ...(templateCategory ? { templateCategory } : {}),
             order: order ? { id: order.id, orderNumber: order.orderNumber,
                 paymentStatus: order.paymentStatus, printStatus: order.printStatus,
                 totalAmount: order.totalAmount, copyCount: order.copyCount } : null };
@@ -145,10 +150,29 @@ let JobSearchService = JobSearchService_1 = class JobSearchService {
                 };
             }
         }
-        const [photo, design, doc] = await Promise.all([
+        if (prefix === 'TP') {
+            const job = await this.prisma.templateJob?.findUnique({
+                where: { token },
+                include: {
+                    customer: { select: { id: true, name: true, phone: true } },
+                    order: true,
+                },
+            }).catch(() => null);
+            if (job) {
+                return {
+                    type: 'template',
+                    token,
+                    serviceType: 'TEMPLATE_STUDIO',
+                    job: this.sanitizeJob(job),
+                    customer: job.customer ? { maskedPhone: (0, phone_util_1.maskPhoneNumber)(job.customer.phone) } : null,
+                };
+            }
+        }
+        const [photo, design, doc, tpl] = await Promise.all([
             this.prisma.photoJob.findUnique({ where: { token }, include: { customer: true, order: true } }),
             this.prisma.designJob.findUnique({ where: { token }, include: { customer: true, order: true } }),
             this.prisma.documentJob.findUnique({ where: { token }, include: { customer: true, order: true } }),
+            this.prisma.templateJob?.findUnique({ where: { token }, include: { customer: true, order: true } }).catch(() => null),
         ]);
         if (photo)
             return { type: 'photo', serviceType: 'PHOTO_STUDIO', job: this.sanitizeJob(photo) };
@@ -156,6 +180,8 @@ let JobSearchService = JobSearchService_1 = class JobSearchService {
             return { type: 'design', serviceType: 'DESIGN_STUDIO', job: this.sanitizeJob(design) };
         if (doc)
             return { type: 'document', serviceType: 'DOCUMENT_SERVICE', job: this.sanitizeJob(doc) };
+        if (tpl)
+            return { type: 'template', serviceType: 'TEMPLATE_STUDIO', job: this.sanitizeJob(tpl) };
         throw new common_1.NotFoundException(`টোকেন (${token}) দিয়ে কোনো জব পাওয়া যায়নি`);
     }
     async searchByPhone(phone) {
@@ -174,6 +200,10 @@ let JobSearchService = JobSearchService_1 = class JobSearchService {
                     orderBy: { createdAt: 'desc' },
                     take: 15,
                 },
+                templateJobs: {
+                    orderBy: { createdAt: 'desc' },
+                    take: 15,
+                },
                 orders: {
                     orderBy: { createdAt: 'desc' },
                     take: 15,
@@ -183,7 +213,7 @@ let JobSearchService = JobSearchService_1 = class JobSearchService {
         if (!customer) {
             throw new common_1.NotFoundException(`ফোন নম্বর (${phone}) দিয়ে কোনো কাস্টমার বা জব পাওয়া যায়নি`);
         }
-        const { pinHash: _omit, photoJobs, designJobs, documentJobs, orders, ...safeCustomer } = customer;
+        const { pinHash: _omit, photoJobs, designJobs, documentJobs, templateJobs, orders, ...safeCustomer } = customer;
         const strip = (jobs) => jobs.map((j) => this.sanitizeJob(j));
         return {
             type: 'customer',
@@ -191,6 +221,7 @@ let JobSearchService = JobSearchService_1 = class JobSearchService {
                 maskedPhone: (0, phone_util_1.maskPhoneNumber)(customer.phone),
                 photoJobs: strip(photoJobs), designJobs: strip(designJobs),
                 documentJobs: strip(documentJobs),
+                templateJobs: strip(templateJobs ?? []),
                 orders: orders.map((o) => {
                     const { filePath, fileUrl, userEmail, ...rest } = o;
                     return rest;
@@ -198,7 +229,7 @@ let JobSearchService = JobSearchService_1 = class JobSearchService {
         };
     }
     async reprint(dto) {
-        const token = dto.token.trim().toUpperCase();
+        const token = (0, token_util_1.normalizeServiceToken)(dto.token);
         const prefix = token.slice(0, 2);
         if (prefix === 'PH') {
             return this.photoStudioService.reprint(token, {
@@ -220,10 +251,17 @@ let JobSearchService = JobSearchService_1 = class JobSearchService {
                 copyCount: dto.copyCount,
             });
         }
-        const [photo, design, doc] = await Promise.all([
+        if (prefix === 'TP') {
+            return this.templateStudioService.reprint(token, {
+                kioskId: dto.kioskId,
+                copyCount: dto.copyCount,
+            });
+        }
+        const [photo, design, doc, tpl] = await Promise.all([
             this.prisma.photoJob.findUnique({ where: { token } }),
             this.prisma.designJob.findUnique({ where: { token } }),
             this.prisma.documentJob.findUnique({ where: { token } }),
+            this.prisma.templateJob?.findUnique({ where: { token } }).catch(() => null),
         ]);
         if (photo) {
             return this.photoStudioService.reprint(token, {
@@ -244,17 +282,24 @@ let JobSearchService = JobSearchService_1 = class JobSearchService {
                 copyCount: dto.copyCount,
             });
         }
+        if (tpl) {
+            return this.templateStudioService.reprint(token, {
+                kioskId: dto.kioskId,
+                copyCount: dto.copyCount,
+            });
+        }
         throw new common_1.NotFoundException(`টোকেন (${token}) দিয়ে কোনো জব পাওয়া যায়নি`);
     }
 };
 exports.JobSearchService = JobSearchService;
 exports.JobSearchService = JobSearchService = JobSearchService_1 = __decorate([
     (0, common_1.Injectable)(),
-    __param(5, (0, common_2.Optional)()),
+    __param(6, (0, common_2.Optional)()),
     __metadata("design:paramtypes", [prisma_service_1.PrismaService,
         photo_studio_service_1.PhotoStudioService,
         design_studio_service_1.DesignStudioService,
         document_studio_service_1.DocumentStudioService,
+        template_studio_service_1.TemplateStudioService,
         customer_service_1.CustomerService,
         otp_service_1.OtpService])
 ], JobSearchService);

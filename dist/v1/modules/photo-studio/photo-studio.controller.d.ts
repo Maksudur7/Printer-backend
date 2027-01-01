@@ -9,10 +9,12 @@ export declare class PhotoStudioController {
     upload(file: Express.Multer.File, dto: CreatePhotoJobDto): Promise<{
         success: boolean;
         totalAmount: number;
-        jobId: any;
-        token: any;
-        orderId: any;
-        customer: any;
+        jobId: string;
+        token: string;
+        orderId: string;
+        customer: {
+            id: any;
+        } | null;
         job: any;
     }>;
     uploadOutput(jobId: string, file: Express.Multer.File, kind: string | undefined, needsReview: string | undefined, req: any): Promise<{
@@ -20,13 +22,66 @@ export declare class PhotoStudioController {
         jobId: string;
         kind: string;
         path: string;
-        status: any;
+        status: import("@prisma/client").$Enums.PhotoJobStatus;
         needsReview: boolean;
         downloadUrl: string | null;
     }>;
     listNeedsReview(req: any): Promise<{
-        jobs: any;
-        count: any;
+        jobs: {
+            id: any;
+            token: any;
+            status: any;
+            kioskId: any;
+            preset: any;
+            layoutPreset: any;
+            copyCount: any;
+            unitPrice: any;
+            totalAmount: any;
+            paperType: any;
+            customerName: any;
+            customerPhone: any;
+            orderId: any;
+            orderNumber: any;
+            paymentStatus: any;
+            printStatus: any;
+            previewUrl: string | null;
+            processedUrl: string | null;
+            sheetUrl: string | null;
+            originalUrl: string | null;
+            restoreUrl: string | null;
+            bgColor: any;
+            bgRemoved: boolean;
+            createdAt: any;
+            updatedAt: any;
+        }[];
+        count: number;
+        stalled: {
+            id: any;
+            token: any;
+            status: any;
+            kioskId: any;
+            preset: any;
+            layoutPreset: any;
+            copyCount: any;
+            unitPrice: any;
+            totalAmount: any;
+            paperType: any;
+            customerName: any;
+            customerPhone: any;
+            orderId: any;
+            orderNumber: any;
+            paymentStatus: any;
+            printStatus: any;
+            previewUrl: string | null;
+            processedUrl: string | null;
+            sheetUrl: string | null;
+            originalUrl: string | null;
+            restoreUrl: string | null;
+            bgColor: any;
+            bgRemoved: boolean;
+            createdAt: any;
+            updatedAt: any;
+        }[];
     }>;
     approveReviewJob(jobId: string, req: any): Promise<{
         success: boolean;
@@ -54,6 +109,9 @@ export declare class PhotoStudioController {
             processedUrl: string | null;
             sheetUrl: string | null;
             originalUrl: string | null;
+            restoreUrl: string | null;
+            bgColor: any;
+            bgRemoved: boolean;
             createdAt: any;
             updatedAt: any;
         };
@@ -89,9 +147,17 @@ export declare class PhotoStudioController {
             processedUrl: string | null;
             sheetUrl: string | null;
             originalUrl: string | null;
+            restoreUrl: string | null;
+            bgColor: any;
+            bgRemoved: boolean;
             createdAt: any;
             updatedAt: any;
         };
+    }>;
+    touchUp(jobId: string, file: Express.Multer.File, req: any): Promise<{
+        success: boolean;
+        jobId: string;
+        status: string;
     }>;
     rejectReviewJob(jobId: string, reason: string | undefined, req: any): Promise<{
         success: boolean;
@@ -119,6 +185,9 @@ export declare class PhotoStudioController {
             processedUrl: string | null;
             sheetUrl: string | null;
             originalUrl: string | null;
+            restoreUrl: string | null;
+            bgColor: any;
+            bgRemoved: boolean;
             createdAt: any;
             updatedAt: any;
         };
@@ -126,7 +195,7 @@ export declare class PhotoStudioController {
     triggerProcess(jobId: string): Promise<{
         success: boolean;
         message: string;
-        jobId: any;
+        jobId: string;
         status: string;
     }>;
     getJobById(jobId: string): Promise<any>;
@@ -134,16 +203,80 @@ export declare class PhotoStudioController {
     reprint(token: string, dto: ReprintPhotoJobDto): Promise<{
         success: boolean;
         message: string;
-        reprintCount: any;
-        orderId: any;
+        reprintCount: number;
+        orderId: string;
         requiresPayment: boolean;
         totalAmount: number;
-        job: any;
+        job: {
+            orderId: string | null;
+            kioskId: string;
+            status: import("@prisma/client").$Enums.PhotoJobStatus;
+            id: string;
+            createdAt: Date;
+            updatedAt: Date;
+            copyCount: number;
+            totalAmount: import("@prisma/client-runtime-utils").Decimal;
+            token: string;
+            customerId: string | null;
+            originalImagePath: string;
+            processedImagePath: string | null;
+            sheetImagePath: string | null;
+            thumbnailPath: string | null;
+            bgColor: string;
+            bgRemoved: boolean;
+            previewFlagged: boolean;
+            restoreImagePath: string | null;
+            suitType: string | null;
+            layoutPreset: string;
+            govtPreset: string | null;
+            brightness: number;
+            contrast: number;
+            saturation: number;
+            sharpness: number;
+            smoothing: number;
+            paperType: import("@prisma/client").$Enums.PaperType;
+            printerName: string | null;
+            unitPrice: import("@prisma/client-runtime-utils").Decimal;
+            reprintCount: number;
+            lastReprintAt: Date | null;
+        };
     }>;
     updateSettings(jobId: string, dto: UpdateSettingsDto): Promise<{
         success: boolean;
         message: string;
-        job: any;
+        job: {
+            orderId: string | null;
+            kioskId: string;
+            status: import("@prisma/client").$Enums.PhotoJobStatus;
+            id: string;
+            createdAt: Date;
+            updatedAt: Date;
+            copyCount: number;
+            totalAmount: import("@prisma/client-runtime-utils").Decimal;
+            token: string;
+            customerId: string | null;
+            originalImagePath: string;
+            processedImagePath: string | null;
+            sheetImagePath: string | null;
+            thumbnailPath: string | null;
+            bgColor: string;
+            bgRemoved: boolean;
+            previewFlagged: boolean;
+            restoreImagePath: string | null;
+            suitType: string | null;
+            layoutPreset: string;
+            govtPreset: string | null;
+            brightness: number;
+            contrast: number;
+            saturation: number;
+            sharpness: number;
+            smoothing: number;
+            paperType: import("@prisma/client").$Enums.PaperType;
+            printerName: string | null;
+            unitPrice: import("@prisma/client-runtime-utils").Decimal;
+            reprintCount: number;
+            lastReprintAt: Date | null;
+        };
     }>;
     aiHealth(): Promise<any>;
     aiProcess(file: Express.Multer.File, res: Response, bg_color_hex?: string, backdrop_style?: string, suit_type?: string, target_width_px?: string, target_height_px?: string, auto_retouch?: string, brightness?: string, contrast?: string, warmth?: string, sharpness?: string, response_format?: string, preset?: string, photo_type?: string, copies?: string, paper?: string, include_debug?: string, kioskId?: string, deviceId?: string): Promise<void>;

@@ -136,6 +136,62 @@ describe('public AI proxy bounds', () => {
     ).resolves.toMatchObject({ contentType: 'image/jpeg' });
   });
 
+  it.each([
+    [400, 400],
+    [413, 413],
+    [401, 503],
+    [503, 503],
+    [504, 504],
+    [500, 502],
+    [404, 502],
+  ])('maps AI status %i to %i without leaking the body', async (ai, ours) => {
+    const svc = makeService();
+    global.fetch = jest.fn(async () => ({
+      ok: false,
+      status: ai,
+      headers: new Headers(),
+      text: async () => 'Traceback: secret internal path',
+    })) as any;
+    const err = await svc
+      .processPortraitViaAiDetailed(jpegFile(), {})
+      .catch((e) => e);
+    expect(err.getStatus()).toBe(ours);
+    expect(JSON.stringify(err.getResponse())).not.toContain('secret');
+  });
+
+  it('passes the AI validation code through on 400', async () => {
+    const svc = makeService();
+    global.fetch = jest.fn(async () => ({
+      ok: false,
+      status: 400,
+      headers: new Headers(),
+      text: async () =>
+        JSON.stringify({ error: { code: 'image_too_small', message: 'small' } }),
+    })) as any;
+    await expect(
+      svc.processPortraitViaAiDetailed(jpegFile(), {}),
+    ).rejects.toMatchObject({
+      status: 400,
+      response: expect.objectContaining({ code: 'image_too_small' }),
+    });
+  });
+
+  it.each([
+    ['TimeoutError', 504],
+    ['TypeError', 503],
+  ])('maps a %s from fetch to %i and frees the slot', async (name, status) => {
+    process.env.AI_PROXY_MAX_CONCURRENT = '1';
+    const svc = makeService();
+    global.fetch = jest.fn(async () => {
+      throw Object.assign(new Error('boom'), { name });
+    }) as any;
+    for (let i = 0; i < 2; i++) {
+      await expect(
+        svc.processPortraitViaAiDetailed(jpegFile(), {}),
+      ).rejects.toMatchObject({ status });
+    }
+  });
+
   it('kiosk binding: unknown kiosk rejected; required when flag on', async () => {
     const svc = makeService();
     global.fetch = jest.fn(async () => ({

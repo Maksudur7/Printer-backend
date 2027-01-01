@@ -24,6 +24,7 @@ const OWNER_MODELS: Array<{ model: string; fields: string[] }> = [
     model: 'photoJob',
     fields: [
       'originalImagePath',
+      'restoreImagePath',
       'processedImagePath',
       'sheetImagePath',
       'thumbnailPath',
@@ -58,6 +59,8 @@ export async function findFileOwnerKioskId(
         OR: fields.flatMap((field) => [
           { [field]: base },
           { [field]: { endsWith: `/${base}` } },
+          // Rows saved on a Windows server before paths were normalised.
+          { [field]: { endsWith: `\\${base}` } },
         ]),
       },
       select: { kioskId: true },
@@ -85,7 +88,11 @@ export async function findFileOwnerKioskId(
   try {
     const asset = await prisma.template?.findFirst?.({
       where: {
-        OR: [{ assetPath: base }, { assetPath: { endsWith: `/${base}` } }],
+        OR: [
+          { assetPath: base },
+          { assetPath: { endsWith: `/${base}` } },
+          { assetPath: { endsWith: `\\${base}` } },
+        ],
       },
       select: { id: true },
     });

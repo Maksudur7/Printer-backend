@@ -35,6 +35,8 @@ lerna-debug.log*
 !.vscode/extensions.json
 
 # dotenv environment variable files
+.env
+.env.local
 .env.development.local
 .env.test.local
 .env.production.local
@@ -60,6 +62,8 @@ response.json
 test_kiosk.json
 check-orders.js
 test_db.js
+/deploy/.env
+/deploy/backups-copy/
 
 # generated 19MB seed (npm run templates:generate rebuilds)
 prisma/seeds/templates.json
