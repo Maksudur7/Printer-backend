@@ -3,7 +3,7 @@
 // suggested wording (new ones get both from seed-templates.mjs). Only `body`,
 // `fields` and `style` change; CVs an admin edited or uploaded are left alone.
 //   node scripts/update-cv-templates.mjs           # report only
-//   node scripts/update-cv-templates.mjs --write   # update the database
+//   node scripts/update-cv-templates.mjs --write [--backup file.json]
 import 'dotenv/config';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
@@ -29,6 +29,8 @@ function oldBody(t) {
 }
 
 const write = process.argv.includes('--write');
+const backupAt = process.argv.indexOf('--backup');
+const backup = backupAt > 0 ? resolve(process.argv[backupAt + 1]) : join(root, 'scripts/cv-templates.backup.json');
 const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: process.env.DATABASE_URL }) });
 try {
   const rows = await prisma.template.findMany({
@@ -42,7 +44,7 @@ try {
     console.log('Nothing written. Run again with --write to update them.');
   } else if (outdated.length) {
     // What was there, to put back if needed. `wx` never overwrites a backup.
-    writeFileSync(join(root, 'scripts/cv-templates.backup.json'), JSON.stringify(outdated), { flag: 'wx' });
+    writeFileSync(backup, JSON.stringify(outdated), { flag: 'wx' });
     for (let i = 0; i < outdated.length; i += 100) {
       await prisma.$transaction(outdated.slice(i, i + 100).map((r) => {
         const { body, fields, style } = next.get(r.slug);

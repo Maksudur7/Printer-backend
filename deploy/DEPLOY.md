@@ -52,6 +52,21 @@ changes no existing row.
   `db`, then `docker compose exec -T db pg_restore -U smartprint -d smartprint --no-owner < old.dump`,
   and only then start the rest.
 
+After the move, give the built-in CVs their photo place (a report first, then
+the change; CVs edited by an admin are left alone, and a backup file is written):
+
+```bash
+docker compose run --rm migrate node scripts/update-cv-templates.mjs
+docker compose run --rm -v "$PWD:/out" migrate node scripts/update-cv-templates.mjs --write --backup /out/cv-templates.backup.json
+```
+
+## 4b. Adding a shop
+
+Admin panel, **দোকান / মেশিন**, **নতুন দোকান**. The next window shows the server
+address, website address and secret: type them into the shop PC's first setup.
+The secret is shown once. To change an exposed one, open the shop and press
+**নতুন সিক্রেট বানান**; the PC stops printing until the new one is typed in.
+
 ## 5. Payment companies
 
 | | Address to give them |
