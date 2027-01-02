@@ -1,6 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.PRINTER_ROLES = exports.FEATURE_LOCK_KEYS = exports.NO_LOCKS = exports.LOCKABLE_FEATURES = exports.DEFAULT_PAYMENT_METHODS = exports.SHOP_PAYMENT_METHODS = void 0;
+exports.PRINTER_ROLES = exports.FEATURE_LOCK_KEYS = exports.NO_LOCKS = exports.LOCKABLE_FEATURES = exports.NEW_SHOP_COMMISSION = exports.DEFAULT_PAYMENT_METHODS = exports.SHOP_PAYMENT_METHODS = void 0;
 exports.parsePriceOverrides = parsePriceOverrides;
 exports.validatePriceOverrides = validatePriceOverrides;
 exports.parsePaymentMethods = parsePaymentMethods;
@@ -204,6 +204,7 @@ function assertPaymentMethodEnabled(enabled, method) {
         });
     }
 }
+exports.NEW_SHOP_COMMISSION = 0;
 function sanitizeSoftwareVersion(v) {
     if (typeof v !== 'string')
         return undefined;

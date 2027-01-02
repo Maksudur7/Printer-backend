@@ -19,6 +19,7 @@ export declare function applyPriceOverrides(config: ResolvedAppConfig, overrides
 export declare function shopMethodFor(method: unknown): ShopPaymentMethod | null;
 export declare function isPaymentMethodEnabled(enabled: unknown, method: unknown): boolean;
 export declare function assertPaymentMethodEnabled(enabled: unknown, method: unknown): void;
+export declare const NEW_SHOP_COMMISSION = 0;
 export declare function sanitizeSoftwareVersion(v: unknown): string | undefined;
 export declare const LOCKABLE_FEATURES: readonly ["photo", "upload", "design", "document", "templates", "suit", "reprint"];
 export type LockableFeature = (typeof LOCKABLE_FEATURES)[number];

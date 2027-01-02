@@ -123,7 +123,7 @@ let KioskService = KioskService_1 = class KioskService {
         const kiosk = existing
             ? await this.prisma.kiosk.update({ where: { deviceId },
                 data: { ...data, deletedAt: null, lastHeartbeat: null, paperLevel: null, inkLevel: null } })
-            : await this.prisma.kiosk.create({ data });
+            : await this.prisma.kiosk.create({ data: { commissionRate: shop_config_1.NEW_SHOP_COMMISSION, ...data } });
         return { ...publicKiosk(kiosk), ...KioskService_1.pcSetup(apiSecret) };
     }
     static pcSetup(apiSecret) {

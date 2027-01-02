@@ -261,6 +261,7 @@ let PrintGateway = PrintGateway_1 = class PrintGateway {
                     name: name || `Kiosk ${deviceId}`,
                     status: 'ONLINE',
                     qrCodeUrl,
+                    commissionRate: shop_config_1.NEW_SHOP_COMMISSION,
                     lastHeartbeat: new Date(),
                     ...(softwareVersion ? { softwareVersion } : {}),
                 },
@@ -862,6 +863,7 @@ let PrintGateway = PrintGateway_1 = class PrintGateway {
                     deviceId: kioskDeviceId,
                     name: `Kiosk ${kioskDeviceId}`,
                     status: 'ONLINE',
+                    commissionRate: shop_config_1.NEW_SHOP_COMMISSION,
                 },
             });
             if (data.type === 'photo' || data.token?.startsWith('PH-')) {
