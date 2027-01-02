@@ -17,5 +17,7 @@ jobs:
         with: { node-version: 22, cache: npm }
       - run: npm ci
       - run: npx tsc --noEmit
+      # The template library is too big for git; one test reads it.
+      - run: npm run templates:generate
       - run: npm test
       - run: npm run build
