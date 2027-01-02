@@ -50,6 +50,7 @@ describe('day-end math', () => {
     expect(s.shopDue).toBe(0);
     expect(s.platformDueToShop).toBe(250);
     expect(s.ordersPaid).toBe(2);
+    expect([s.cashOrders, s.gatewayOrders]).toEqual([1, 1]);
 
     // All cash: shop owes the full commission.
     const cashOnly = summarizeDayEnd(
@@ -59,6 +60,14 @@ describe('day-end math', () => {
     );
     expect(cashOnly.shopDue).toBe(150);
     expect(cashOnly.platformDueToShop).toBe(0);
+
+    // A free shop owes nothing, and 0 is not read as "not set".
+    const free = summarizeDayEnd(
+      [{ amount: 1000, method: 'CASH', orderId: 'o1', kioskId: 'k1' }],
+      0,
+      'k1',
+    );
+    expect([free.commissionRate, free.commissionAmount, free.shopDue]).toEqual([0, 0, 0]);
   });
 
   it('merge keeps per-kiosk commission rates', () => {
@@ -74,6 +83,7 @@ describe('day-end math', () => {
     );
     const t = mergeDayEnd([a, b]);
     expect(t.commissionAmount).toBe(300);
+    expect(t.cashOrders).toBe(2);
     expect(t.shopDue).toBe(300);
     expect(t.commissionRate).toBeNull();
   });

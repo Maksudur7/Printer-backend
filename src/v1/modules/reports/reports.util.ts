@@ -72,6 +72,8 @@ export interface DayEndSummary {
   commissionRate: number | null; // percent; null when mixed kiosks
   ordersPaid: number;
   paymentsCount: number;
+  cashOrders: number;
+  gatewayOrders: number;
   cashCollected: number;
   gatewayCollected: number;
   grossCollected: number;
@@ -123,6 +125,8 @@ export function summarizeDayEnd(
     commissionRate: money(commissionRate),
     ordersPaid: orderIds.size,
     paymentsCount: payments.length,
+    cashOrders: payments.filter((p) => p.method === 'CASH').length,
+    gatewayOrders: payments.filter((p) => p.method !== 'CASH').length,
     cashCollected: fromPaisa(cashPaisa),
     gatewayCollected: fromPaisa(gatewayPaisa),
     grossCollected: gross,
@@ -154,6 +158,8 @@ export function mergeDayEnd(rows: DayEndSummary[]): DayEndSummary {
     commissionRate: rows.length === 1 ? rows[0].commissionRate : null,
     ordersPaid: rows.reduce((a, r) => a + r.ordersPaid, 0),
     paymentsCount: rows.reduce((a, r) => a + r.paymentsCount, 0),
+    cashOrders: rows.reduce((a, r) => a + r.cashOrders, 0),
+    gatewayOrders: rows.reduce((a, r) => a + r.gatewayOrders, 0),
     cashCollected: sum('cashCollected'),
     gatewayCollected: sum('gatewayCollected'),
     grossCollected: sum('grossCollected'),
