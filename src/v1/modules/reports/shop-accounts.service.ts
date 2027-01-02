@@ -82,11 +82,14 @@ export class ShopAccountsService {
     ]);
     const perKiosk = shops
       .map((shop) => {
-        const a = shopAccount(taken.filter((r) => r.kioskId === shop.deviceId), []);
+        const rows = taken.filter((r) => r.kioskId === shop.deviceId);
+        const a = shopAccount(rows, []);
         const total = addMoney(a.cash, a.online);
+        const cashOrders = rows.reduce((n, r) => n + (r.cash ? r.orders : 0), 0);
         return {
           kioskId: shop.deviceId, kioskName: shop.name, removed: !!shop.deletedAt,
           commissionRate: null, ordersPaid: a.orders, paymentsCount: a.orders,
+          cashOrders, gatewayOrders: a.orders - cashOrders,
           cashCollected: a.cash, gatewayCollected: a.online, grossCollected: total,
           byMethod: {}, byService: {},
           commissionAmount: a.commission, shopShare: subMoney(total, a.commission),

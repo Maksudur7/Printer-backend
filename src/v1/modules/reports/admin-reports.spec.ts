@@ -68,6 +68,10 @@ describe('the month report', () => {
     expect(r.perKiosk.map((s) => s.kioskName)).toEqual(['A', 'B']);
     expect(r.perKiosk[0]).toMatchObject({ grossCollected: 300, commissionAmount: 40, platformDueToShop: 60, shopDue: 0 });
     expect(r).toMatchObject({ month: '2026-12', ordersPaid: 5, grossCollected: 300, commissionAmount: 40 });
+    // Every number is a number: a missing field would add up to NaN.
+    const numbers = [r, ...r.perKiosk].flatMap((x) => Object.values(x)).filter((v) => typeof v === 'number');
+    expect(numbers.every(Number.isFinite)).toBe(true);
+    expect(r.cashOrders + r.gatewayOrders).toBe(r.ordersPaid);
     await expect(svc.month('13/2026')).rejects.toMatchObject({ status: 400 });
   });
 });
