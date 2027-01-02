@@ -76,6 +76,8 @@ export declare class ReportsController {
         commissionRate: number | null;
         ordersPaid: number;
         paymentsCount: number;
+        cashOrders: number;
+        gatewayOrders: number;
         cashCollected: number;
         gatewayCollected: number;
         grossCollected: number;
@@ -99,6 +101,8 @@ export declare class ReportsController {
             commissionRate: number | null;
             ordersPaid: number;
             paymentsCount: number;
+            cashOrders: number;
+            gatewayOrders: number;
             cashCollected: number;
             gatewayCollected: number;
             grossCollected: number;
@@ -113,6 +117,8 @@ export declare class ReportsController {
         commissionRate: number | null;
         ordersPaid: number;
         paymentsCount: number;
+        cashOrders: number;
+        gatewayOrders: number;
         cashCollected: number;
         gatewayCollected: number;
         grossCollected: number;
