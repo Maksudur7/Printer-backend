@@ -284,6 +284,10 @@ export function assertPaymentMethodEnabled(
   }
 }
 
+/** A new shop is free until an admin sets a percent for it. Written out
+ *  because the database column's own default is still 15. */
+export const NEW_SHOP_COMMISSION = 0;
+
 /** Agent-reported version string: keep it short and printable, drop
  *  anything else instead of failing the heartbeat/register. */
 export function sanitizeSoftwareVersion(v: unknown): string | undefined {

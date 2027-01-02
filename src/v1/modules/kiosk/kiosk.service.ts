@@ -18,6 +18,7 @@ import {
   validatePaymentMethods,
   validatePriceOverrides,
   validatePrinterRole,
+  NEW_SHOP_COMMISSION,
 } from '../config/shop-config';
 import { printerRolesMap, syncPrinters } from './printer-sync';
 
@@ -108,7 +109,7 @@ export class KioskService {
     const kiosk = existing
       ? await this.prisma.kiosk.update({ where: { deviceId },
           data: { ...data, deletedAt: null, lastHeartbeat: null, paperLevel: null, inkLevel: null } })
-      : await this.prisma.kiosk.create({ data });
+      : await this.prisma.kiosk.create({ data: { commissionRate: NEW_SHOP_COMMISSION, ...data } });
     // apiSecret returned exactly once, at provisioning time.
     return { ...publicKiosk(kiosk), ...KioskService.pcSetup(apiSecret) };
   }

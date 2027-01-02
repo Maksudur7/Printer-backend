@@ -18,7 +18,7 @@ export class CreateKioskDto {
     @IsOptional()
     contactPhone?: string;
 
-    // Platform commission percent for this shop (default 15).
+    // Platform commission percent for this shop (free when left out).
     @IsNumber()
     @Min(0)
     @Max(100)

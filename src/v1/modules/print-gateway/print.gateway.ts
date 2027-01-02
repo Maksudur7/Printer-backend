@@ -17,7 +17,7 @@ import { timingSafeEqualStr } from '../../shared/guards/kiosk-auth.guard';
 import { StorageService } from '../../shared/storage/storage.service';
 import { designSheets } from '../design-studio/design-pricing';
 import { normalizeBdPhoneNumber } from '../../common/utils/phone.util';
-import { sanitizeSoftwareVersion } from '../config/shop-config';
+import { NEW_SHOP_COMMISSION, sanitizeSoftwareVersion } from '../config/shop-config';
 import { syncPrinters } from '../kiosk/printer-sync';
 import { isDuplicateSocketEvent } from '../../common/socket-dedupe';
 import { sendSms, smsConfigured } from '../../shared/sms/sms';
@@ -282,6 +282,7 @@ export class PrintGateway implements OnGatewayInit, OnGatewayConnection, OnGatew
           name: name || `Kiosk ${deviceId}`,
           status: 'ONLINE',
           qrCodeUrl,
+          commissionRate: NEW_SHOP_COMMISSION,
           lastHeartbeat: new Date(),
           ...(softwareVersion ? { softwareVersion } : {}),
         } as any,
@@ -1030,6 +1031,7 @@ export class PrintGateway implements OnGatewayInit, OnGatewayConnection, OnGatew
           deviceId: kioskDeviceId,
           name: `Kiosk ${kioskDeviceId}`,
           status: 'ONLINE',
+          commissionRate: NEW_SHOP_COMMISSION,
         },
       });
 

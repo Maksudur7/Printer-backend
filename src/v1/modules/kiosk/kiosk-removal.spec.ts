@@ -105,6 +105,22 @@ describe('removing a shop', () => {
     expect(data).toMatchObject({ deletedAt: null, name: 'New name' });
     expect(data.apiSecret).toHaveLength(64);
     expect(result.apiSecret).toBe(data.apiSecret);
+    // Its own percent comes back too.
+    expect(data).not.toHaveProperty('commissionRate');
+  });
+});
+
+describe('a new shop', () => {
+  const made = async (over = {}) => {
+    const { prisma, service } = setup(null);
+    prisma.kiosk.create.mockImplementation(async ({ data }: any) => data);
+    await service.create({ deviceId: 'NEW', name: 'New', ...over } as any);
+    return prisma.kiosk.create.mock.calls[0][0].data.commissionRate;
+  };
+
+  it('is free unless a percent is given', async () => {
+    expect(await made()).toBe(0);
+    expect(await made({ commissionRate: 12.5 })).toBe(12.5);
   });
 });
 
