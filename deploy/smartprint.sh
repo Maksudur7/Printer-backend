@@ -294,6 +294,7 @@ cmd_restore() {
     die "Ferot ana jay ni. Uporer backup ta diye abar chalan: smartprint restore FILE"
   dc run --rm -T --no-deps backend sh -c \
     'find /app/uploads -mindepth 1 -delete && tar -C /app/uploads -xf -' < "$from/uploads.tar"
+  dc run --rm -T --no-deps migrate >/dev/null # the backup may be older than the code
   start
   echo "Ferot ana hoyeche."
 }
