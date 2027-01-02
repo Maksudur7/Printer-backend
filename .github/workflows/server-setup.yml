@@ -15,6 +15,8 @@ jobs:
   setup:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    # A fault that shows only now and then needs more than one try.
+    strategy: { fail-fast: false, matrix: { machine: [1, 2, 3, 4] } }
     env:
       SMARTPRINT_CURL: '-k' # "localhost" gets a certificate only Caddy trusts
       SMARTPRINT_YES: '1'
@@ -86,11 +88,17 @@ jobs:
           smartprint check | grep -E 'Dokan +1'
 
       # As notes on the run, which can be read without signing in.
+      - name: Needed a second try
+        if: always()
+        run: |
+          [ ! -s /opt/smartprint/retry.log ] || printf '::warning title=retry::%s\n' \
+            "$(tail -c 3500 /opt/smartprint/retry.log | sed 's/%/%25/g' | sed ':a;N;$!ba;s/\n/%0A/g')"
       - name: What went wrong
         if: failure()
         run: |
           DC="sudo docker compose -f /opt/smartprint/app/Printer-backend/deploy/docker-compose.yml"
           note() { printf '::error title=%s::%s\n' "$1" "$(tail -c 3500 | sed 's/%/%25/g' | sed ':a;N;$!ba;s/\n/%0A/g')"; }
+          sudo bash -x /opt/smartprint/app/Printer-backend/deploy/smartprint.sh setup < /dev/null 2>&1 | note again
           for f in build start templates; do sudo cat /opt/smartprint/$f.log 2>/dev/null | note "$f.log"; done
           { $DC ps -a; free -m; df -h /; } 2>&1 | note state
           for part in migrate backend web caddy; do $DC logs --no-color --tail 25 $part 2>&1 | note $part; done

@@ -34,6 +34,21 @@ inside() {
     "fetch('$1').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))" >/dev/null 2>&1
 }
 
+# Everything below downloads something, and one dropped connection should not
+# end a half-hour setup. What was finished is kept, so a new try is quick.
+#   tries LOG COMMAND...
+tries() {
+  local log=$1 n
+  shift
+  for n in 1 2 3; do
+    "$@" > "$log" 2>&1 && return 0
+    { echo "--- $(date) try $n: $*"; tail -25 "$log"; } >> "$HOME_DIR/retry.log"
+    [ "$n" = 3 ] || { echo "   abar cheshta korchi..."; sleep $((n * 10)); }
+  done
+  tail -25 "$log"
+  return 1
+}
+
 setting() { sed -n "s/^$1=//p" "$DEPLOY/.env" 2>/dev/null | tail -1; }
 put() {
   local file=$DEPLOY/.env
@@ -59,6 +74,7 @@ install_tools() {
   say "1/6 Dorkari software"
   export DEBIAN_FRONTEND=noninteractive
   if ! docker compose version >/dev/null 2>&1 || ! command -v cron >/dev/null; then
+    echo 'Acquire::Retries "3";' > /etc/apt/apt.conf.d/80smartprint-retries
     apt-get update -q >/dev/null
     docker compose version >/dev/null 2>&1 ||
       apt-get install -yq docker.io docker-compose-v2 docker-buildx >/dev/null
@@ -163,13 +179,13 @@ build() {
   local part log=$HOME_DIR/build.log
   for part in migrate backend ai web; do
     echo "   $part..."
-    dc build "$part" > "$log" 2>&1 || { tail -25 "$log"; die "$part toiri hoy ni. Uporer lekhar chobi din. Puro ta: $log"; }
+    tries "$log" dc build "$part" || die "$part toiri hoy ni. Uporer lekhar chobi din. Puro ta: $log"
   done
 }
 
 start() {
   say "5/6 Chalu kora"
-  dc up -d --remove-orphans > "$HOME_DIR/start.log" 2>&1 || { tail -25 "$HOME_DIR/start.log"; die "Chalu hoy ni. Uporer lekhar chobi din."; }
+  tries "$HOME_DIR/start.log" dc up -d --remove-orphans || die "Chalu hoy ni. Uporer lekhar chobi din."
   local end=$((SECONDS + 420))
   until web /health >/dev/null 2>&1 && web / >/dev/null 2>&1; do
     if [ $SECONDS -ge $end ]; then
@@ -187,8 +203,9 @@ start() {
 first_data() {
   say "6/6 Design ar admin"
   if [ "$(sql 'SELECT count(*) FROM "Template"')" = 0 ]; then
-    dc run --rm -T --no-deps migrate sh -c 'npm run templates:generate && npm run templates:seed' \
-      > "$HOME_DIR/templates.log" 2>&1 || { tail -15 "$HOME_DIR/templates.log"; die "Design gulo bose ni. Abar chalan: sudo smartprint setup"; }
+    tries "$HOME_DIR/templates.log" dc run --rm -T --no-deps migrate \
+      sh -c 'npm run templates:generate && npm run templates:seed' ||
+      die "Design gulo bose ni. Abar chalan: sudo smartprint setup"
   fi
   echo "Design: $(sql 'SELECT count(*) FROM "Template"')"
   if [ "$(sql "SELECT count(*) FROM \"User\" WHERE role = 'SUPER_ADMIN'")" = 0 ]; then
