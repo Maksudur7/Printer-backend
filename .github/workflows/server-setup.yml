@@ -1,0 +1,92 @@
+# Runs deploy/smartprint.sh on an empty Ubuntu machine, the way the owner
+# does, then uses what it made. The photo AI is a stand-in here; its own
+# repository builds and tries the real one.
+name: server-setup
+
+on:
+  push:
+    paths: ['deploy/**', 'Dockerfile', '.dockerignore', 'prisma/**', 'scripts/**', 'package-lock.json', '.github/workflows/server-setup.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  setup:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      SMARTPRINT_CURL: '-k' # "localhost" gets a certificate only Caddy trusts
+      SMARTPRINT_YES: '1'
+      SITE: https://localhost
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: smartprint/Printer-backend }
+      - uses: actions/checkout@v4
+        with: { repository: Maksudur7/printer-frontend, path: smartprint/printer-frontend }
+      - name: Stand-in for the photo AI, and the answers the owner would type
+        run: |
+          mkdir smartprint/image-edit-ai-
+          printf 'FROM python:3.13-slim\nRUN mkdir -p /srv /app/.rembg && echo ok > /srv/health\nCMD ["python", "-m", "http.server", "8000", "-d", "/srv"]\n' > smartprint/image-edit-ai-/Dockerfile
+          tar czf smartprint-server.tar.gz smartprint
+          cd smartprint/Printer-backend/deploy
+          sed 's/^DOMAIN=.*/DOMAIN=localhost/' .env.example > .env
+
+      - name: Setup
+        run: sudo -E bash smartprint/Printer-backend/deploy/smartprint.sh setup < /dev/null
+      - name: Check
+        run: smartprint check
+
+      - name: Admin, shop, one address for all
+        run: |
+          DC="sudo docker compose -f /opt/smartprint/app/Printer-backend/deploy/docker-compose.yml"
+          PASS=$(openssl rand -hex 12)
+          printf 'yes\n%s\n%s\n' "$PASS" "$PASS" | $DC run --rm -T --no-deps backend node scripts/create-super-admin.mjs ci@example.com
+          curl -fsSk -H 'Content-Type: application/json' -d "{\"email\":\"ci@example.com\",\"password\":\"$PASS\"}" $SITE/api/v1/auth/login > login.json
+          TOKEN=$(jq -er .token login.json)
+          echo "::add-mask::$TOKEN"
+          echo "TOKEN=$TOKEN" >> "$GITHUB_ENV"
+          curl -fsSk -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+            -d '{"name":"CI shop","deviceId":"CI-SHOP"}' $SITE/api/v1/kiosk/register > shop.json
+          jq -e --arg s "$SITE" '[.. | strings] | index($s) != null' shop.json
+          # The shop software: same address, without /api.
+          curl -fsSk "$SITE/socket.io/?EIO=4&transport=polling" | grep -q '"sid"'
+          curl -fsSk $SITE/v1/pricing > /dev/null
+          curl -fsSk $SITE/v1/kiosk/all | jq -e 'tostring | contains("CI-SHOP") and (contains("wifiPassword") | not)'
+          curl -fsSk $SITE/templates | grep -qi '<html'
+          test "$(curl -sk -o /dev/null -w '%{http_code}' $SITE/api/v1/admin/backup/stats)" = 401
+
+      - name: Word files, Bangla fonts, night backup
+        run: |
+          DC="sudo docker compose -f /opt/smartprint/app/Printer-backend/deploy/docker-compose.yml"
+          $DC exec -T backend sh -c 'soffice --version && fc-list :lang=bn family | head -3 | grep .'
+          $DC exec -T backend sh -c 'cd /tmp && echo "বাংলা লেখা" > a.txt && soffice --headless --convert-to pdf a.txt >/dev/null 2>&1 && test -s a.pdf'
+          curl -fsSk -X POST -H "Authorization: Bearer $TOKEN" $SITE/api/v1/admin/backup/run
+          $DC exec -T backend sh -c 'ls backups | grep "sql.gz$"'
+          $DC exec -T backend node -e 'if (new Date().getTimezoneOffset() !== -360) process.exit(1)'
+
+      - name: Backup, lose something, restore
+        run: |
+          DC="sudo docker compose -f /opt/smartprint/app/Printer-backend/deploy/docker-compose.yml"
+          shops() { $DC exec -T db psql -U smartprint -tAc 'SELECT count(*) FROM "Kiosk"' | tr -d '[:space:]'; }
+          $DC exec -T backend sh -c 'echo photo > uploads/kept.txt'
+          smartprint backup
+          FILE=$(ls ~/smartprint-backup-*.tar | head -1)
+          $DC exec -T db psql -U smartprint -c 'DELETE FROM "Kiosk"'
+          $DC exec -T backend sh -c 'rm uploads/kept.txt; echo later > uploads/later.txt'
+          test "$(shops)" = 0
+          smartprint restore "$FILE"
+          test "$(shops)" = 1
+          $DC exec -T backend sh -c 'test -f uploads/kept.txt && ! test -f uploads/later.txt'
+
+      - name: Update
+        run: |
+          smartprint update smartprint-server.tar.gz
+          test -d /opt/smartprint/app.old
+          smartprint check | grep -E 'Dokan +1'
+
+      - name: What went wrong
+        if: failure()
+        run: |
+          sudo docker compose -f /opt/smartprint/app/Printer-backend/deploy/docker-compose.yml logs --tail 60 || true
+          sudo tail -40 /opt/smartprint/build.log || true

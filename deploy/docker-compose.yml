@@ -1,10 +1,15 @@
-# The whole product on one server. See DEPLOY.md.
-# Expects the repositories side by side:
+# The whole product on one server. smartprint.sh starts it; see DEPLOY.md.
+# Expects the code side by side:
 #   Printer-backend/  printer-frontend/  image-edit-ai-/
 name: smartprint
 
+# Without a limit the logs fill the disk in a few months.
+x-logs: &logs
+  logging: { driver: json-file, options: { max-size: 10m, max-file: '5' } }
+
 services:
   db:
+    <<: *logs
     image: postgres:17
     restart: unless-stopped
     environment:
@@ -20,6 +25,7 @@ services:
 
   # Brings the database up to date, then stops.
   migrate:
+    <<: *logs
     build: { context: .., target: build }
     command: npx prisma migrate deploy
     environment: &database
@@ -27,6 +33,7 @@ services:
     depends_on: { db: { condition: service_healthy } }
 
   backend:
+    <<: *logs
     build: { context: .., target: server }
     restart: unless-stopped
     env_file: .env
@@ -34,9 +41,11 @@ services:
       <<: *database
       NODE_ENV: production
       PORT: '5000'
+      TZ: Asia/Dhaka # the nightly backup is at 02:00 and the cleanup at 03:00
+      # Customers and shop PCs use the same address (see Caddyfile).
       FRONTEND_URL: https://${DOMAIN:?set DOMAIN in deploy/.env}
-      APP_URL: https://api.${DOMAIN}
-      BACKEND_URL: https://api.${DOMAIN}
+      APP_URL: https://${DOMAIN}
+      BACKEND_URL: https://${DOMAIN}
       AI_VISION_URL: http://ai:8000
       TRUST_PROXY: '1' # Caddy, below
     volumes: ['uploads:/app/uploads', 'backups:/app/backups']
@@ -44,15 +53,21 @@ services:
       migrate: { condition: service_completed_successfully }
 
   ai:
+    <<: *logs
     build: ../../image-edit-ai-
     restart: unless-stopped
+    # One photo needs about 3 GB. For a difficult one the service would load a
+    # larger model (7 GB) and the database would be killed; it sees this limit
+    # and leaves that step out, and the shop is asked to check the photo.
+    mem_limit: ${AI_MEMORY:-4500m}
     environment:
       AI_VISION_API_KEY: ${AI_VISION_API_KEY:?set AI_VISION_API_KEY in deploy/.env}
       MAX_CONCURRENT_JOBS: '1'
-    # Models are downloaded on first use; keep them.
+    # Models are downloaded at the first start; keep them.
     volumes: ['ai-models:/app/.rembg']
 
   web:
+    <<: *logs
     build:
       context: ../../printer-frontend
       args:
@@ -64,6 +79,7 @@ services:
     depends_on: [backend]
 
   caddy:
+    <<: *logs
     image: caddy:2
     restart: unless-stopped
     ports: ['80:80', '443:443']
